@@ -7,12 +7,13 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use futures::StreamExt;
+use secrecy::ExposeSecret;
 use serde_json::Map;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use super::sessions::Lease;
-use super::websocket::{self, Connection, Continuation, WsError};
+use super::websocket::{self, Connection, Continuation, SESSION_CLOSED, WsError};
 use super::{
     ABORTED, OpenAiCodexResponsesApi, OpenAiCodexResponsesOptions, cancellable, node_timeout,
 };
@@ -36,8 +37,6 @@ use crate::text::js_trim;
 use crate::transcript::TranscriptContext;
 use crate::types::diagnostic::{AssistantMessageDiagnostic, DiagnosticErrorInfo};
 use crate::types::model::Model;
-
-const SESSION_CLOSED: &str = "WebSocket session closed";
 
 type StaticRegex = LazyLock<Option<regex::Regex>>;
 
@@ -158,6 +157,7 @@ impl OpenAiCodexResponsesApi {
         let mut request = match self.prepare(model, context, options).await {
             Ok(request) => request,
             Err(error) => {
+                bind_unprepared_credentials(model, &options.base, sender);
                 let level = super::configuration_update_effort(model, options.reasoning_effort);
                 publish_effort(sender, level.map(str::to_owned)).await?;
                 return Err(error);
@@ -168,6 +168,7 @@ impl OpenAiCodexResponsesApi {
             && let Some(mut lease) = self
                 .sessions
                 .acquire(&options.base, &ws.account, &request.url)
+                .await
         {
             let mut turn = WsTurn {
                 remaining: MAX_RESPONSE_BYTES,
@@ -241,16 +242,14 @@ impl OpenAiCodexResponsesApi {
         let mut retried_missing = false;
         let owner = std::sync::Arc::clone(&lease.owner);
         let signal = turn.signal;
+        // Bind reused handshake and current request credentials before any
+        // metadata is published, and retain them across retries and fallback.
+        if let Some(connection) = lease.connection.as_ref() {
+            sender.redactor_mut().merge(connection.handshake.clone());
+        }
+        let headers = bind_headers(turn.ws_headers, sender);
+        publish_effort(sender, effort.take()).await?;
         loop {
-            // A fresh retry must not inherit a previous socket's credentials.
-            *sender.redactor_mut() = lease
-                .connection
-                .as_ref()
-                .map_or_else(CredentialRedactor::unconfigured, |connection| {
-                    connection.handshake.clone()
-                });
-            let headers = bind_headers(turn.ws_headers, sender);
-            publish_effort(sender, effort.take()).await?;
             let mut started = false;
             let outcome = tokio::select! {
                 biased;
@@ -258,16 +257,16 @@ impl OpenAiCodexResponsesApi {
                 () = owner.cancelled() => return Err(String::from(SESSION_CLOSED)),
                 outcome = self.websocket_turn(turn, sender, &mut started, lease, &headers) => outcome,
             };
-            let error = match outcome {
-                Ok(reason) => return Ok(Some(reason)),
-                Err(error) => error,
-            };
             if signal.is_cancelled() {
-                return Err(error.message());
+                return Err(String::from(ABORTED));
             }
             if owner.is_cancelled() {
                 return Err(String::from(SESSION_CLOSED));
             }
+            let error = match outcome {
+                Ok(reason) => return Ok(Some(reason)),
+                Err(error) => error,
+            };
             let phase = if sender.has_blocks() {
                 AttemptPhase::HasBlocks
             } else if started {
@@ -306,20 +305,24 @@ impl OpenAiCodexResponsesApi {
         let mut connection = if let Some(connection) = lease.connection.take() {
             connection
         } else {
+            let mut handshake = CredentialRedactor::unconfigured();
+            extend_redactor(&mut handshake, turn.ws_headers, headers);
             let socket = websocket::connect(
                 &self.http,
                 &turn.request.url,
                 headers,
-                sender.redactor_mut(),
+                &mut handshake,
                 turn.signal,
                 turn.options.base.websocket_connect_timeout_ms,
             )
-            .await?;
+            .await;
+            sender.redactor_mut().merge(handshake.clone());
+            let socket = socket?;
             Connection {
                 socket,
                 opened: tokio::time::Instant::now(),
                 url: turn.request.url.clone(),
-                handshake: sender.redactor().clone(),
+                handshake,
                 continuation: None,
             }
         };
@@ -336,7 +339,9 @@ impl OpenAiCodexResponsesApi {
         let frame = websocket::response_create_frame(body).map_err(WsError::Protocol)?;
         lease.request(body, reused, cached, sender.redactor());
         websocket::send_frame(&mut connection.socket, &frame).await?;
-        let reason = Self::websocket_fold(turn, &mut connection.socket, sender, started).await?;
+        let reason =
+            Self::websocket_fold(turn, &mut connection.socket, sender, started, &lease.owner)
+                .await?;
         if cached && lease.pooled() {
             let mut reply = sender
                 .snapshot()
@@ -350,10 +355,8 @@ impl OpenAiCodexResponsesApi {
                 reply,
             )?;
         }
-        if turn.signal.is_cancelled() {
-            return Err(WsError::Aborted);
-        }
-        lease.release(connection);
+        check_cancelled(turn.signal, &lease.owner)?;
+        lease.release(connection).await;
         Ok(reason)
     }
 
@@ -362,6 +365,7 @@ impl OpenAiCodexResponsesApi {
         socket: &mut websocket::Socket,
         sender: &mut AssistantStreamSender,
         started: &mut bool,
+        owner: &CancellationToken,
     ) -> Result<DoneReason, WsError> {
         let model = turn.model;
         let options = turn.options;
@@ -374,9 +378,7 @@ impl OpenAiCodexResponsesApi {
         let idle_timeout_ms = options.base.timeout_ms.unwrap_or_default();
         loop {
             // Coalesced messages can all be ready in the same outer select poll.
-            if signal.is_cancelled() {
-                return Err(WsError::Aborted);
-            }
+            check_cancelled(signal, owner)?;
             let text =
                 websocket::next_message(socket, idle_timeout_ms, &mut turn.remaining).await?;
             let event: Value = crate::json::from_str(&text).map_err(|error| {
@@ -388,6 +390,7 @@ impl OpenAiCodexResponsesApi {
                 )));
             }
             on_provider_stream_event(&options.base, &event, model).await;
+            check_cancelled(signal, owner)?;
             match map_event(&event) {
                 EventMapping::Ignore => {}
                 EventMapping::Error { message, code } => {
@@ -416,10 +419,57 @@ impl OpenAiCodexResponsesApi {
             }
         }
         state.finish_checks().map_err(WsError::Transport)?;
-        if signal.is_cancelled() {
-            return Err(WsError::Aborted);
-        }
+        check_cancelled(signal, owner)?;
         state.finish_turn().map_err(WsError::Transport)
+    }
+}
+
+fn check_cancelled(signal: &CancellationToken, owner: &CancellationToken) -> Result<(), WsError> {
+    if signal.is_cancelled() {
+        Err(WsError::Aborted)
+    } else if owner.is_cancelled() {
+        Err(WsError::SessionClosed)
+    } else {
+        Ok(())
+    }
+}
+
+fn extend_redactor(
+    redactor: &mut CredentialRedactor,
+    source: &Map<String, Value>,
+    headers: &[(&str, Vec<u8>)],
+) {
+    redactor.extend_confidential_headers(header_pairs(source));
+    if headers.iter().any(|(_, bytes)| !bytes.is_ascii()) {
+        redactor.extend_confidential_headers(
+            headers
+                .iter()
+                .map(|(name, bytes)| (*name, String::from_utf8_lossy(bytes))),
+        );
+    }
+}
+
+fn bind_unprepared_credentials(
+    model: &Model,
+    base: &StreamOptions,
+    sender: &mut AssistantStreamSender,
+) {
+    let redactor = sender.redactor_mut();
+    if let Some(token) = base
+        .api_key
+        .as_ref()
+        .map(ExposeSecret::expose_secret)
+        .filter(|s| !s.is_empty())
+    {
+        let bearer = format!("Bearer {token}");
+        redactor.extend_confidential_headers([("authorization", bearer.as_str())]);
+    }
+    for source in [model.headers.as_ref(), base.headers.as_ref()]
+        .into_iter()
+        .flatten()
+    {
+        let headers = byte_string_headers(source);
+        extend_redactor(redactor, source, &headers);
     }
 }
 
@@ -429,15 +479,7 @@ fn bind_headers<'a>(
     sender: &mut AssistantStreamSender,
 ) -> Vec<(&'a str, Vec<u8>)> {
     let headers = byte_string_headers(source);
-    let redactor = sender.redactor_mut();
-    redactor.extend_confidential_headers(header_pairs(source));
-    if headers.iter().any(|(_, bytes)| !bytes.is_ascii()) {
-        redactor.extend_confidential_headers(
-            headers
-                .iter()
-                .map(|(name, bytes)| (*name, String::from_utf8_lossy(bytes))),
-        );
-    }
+    extend_redactor(sender.redactor_mut(), source, &headers);
     headers
 }
 

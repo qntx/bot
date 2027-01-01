@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt;
-use ovo_ai::api::openai_codex_responses::OpenAiCodexResponsesApi;
+use ovo_ai::api::openai_codex_responses::{OpenAiCodexResponsesApi, OpenAiCodexResponsesOptions};
 use ovo_ai::http::client::{HttpClient, HttpClientConfig};
 use ovo_ai::options::{CacheRetention, StreamOptions, Transport};
 use ovo_ai::provider::ChatApi;
@@ -12,11 +12,14 @@ use ovo_ai::stream::AssistantStream;
 use ovo_ai::transcript::normalize_context;
 use ovo_ai::types::content::StopReason;
 use ovo_ai::types::context::Context;
-use ovo_ai::types::model::Model;
+use ovo_ai::types::model::{Model, ModelThinkingLevel};
 use ovo_testkit::support::vector;
 use proptest::prelude::*;
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
+use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_util::sync::CancellationToken;
 
 use super::codex::token;
@@ -923,6 +926,728 @@ async fn codex_idle_control_frames_preserve_reuse_and_evict_others() {
         assert_eq!(evict_stats.delta_requests, 0, "{name}");
         assert_eq!(evict_stats.full_context_requests, 2, "{name}");
     }
+}
+
+fn raw_ws_frame(fin: bool, opcode: u8, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(payload.len() + 10);
+    out.push((u8::from(fin) << 7) | (opcode & 0x0f));
+    if let Ok(len7) = u8::try_from(payload.len())
+        && len7 <= 125
+    {
+        out.push(len7);
+    } else if let Ok(len16) = u16::try_from(payload.len()) {
+        out.push(126);
+        out.extend_from_slice(&len16.to_be_bytes());
+    } else {
+        out.push(127);
+        out.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+    }
+    out.extend_from_slice(payload);
+    out
+}
+
+async fn accept_raw_ws(listener: &TcpListener) -> TcpStream {
+    let (mut socket, _) = tokio::time::timeout(LIMIT, listener.accept())
+        .await
+        .unwrap_or_else(|e| panic!("accept timeout: {e}"))
+        .unwrap_or_else(|e| panic!("accept: {e}"));
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 2048];
+    let split = loop {
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos;
+        }
+        let n = tokio::time::timeout(LIMIT, socket.read(&mut chunk))
+            .await
+            .unwrap_or_else(|e| panic!("upgrade read timeout: {e}"))
+            .unwrap_or_else(|e| panic!("upgrade read: {e}"));
+        assert!(n > 0, "unexpected EOF reading upgrade");
+        buf.extend_from_slice(&chunk[..n]);
+    };
+    let head = String::from_utf8_lossy(&buf[..split]);
+    let key = head
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.trim()
+                .eq_ignore_ascii_case("sec-websocket-key")
+                .then(|| value.trim())
+        })
+        .unwrap_or_else(|| panic!("missing sec-websocket-key"));
+    let accept = derive_accept_key(key.as_bytes());
+    let response = format!(
+        "HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: upgrade\r\nsec-websocket-accept: {accept}\r\n\r\n"
+    );
+    socket
+        .write_all(response.as_bytes())
+        .await
+        .unwrap_or_else(|e| panic!("101: {e}"));
+    socket
+}
+
+async fn read_raw_client_frame(socket: &mut TcpStream) -> (u8, Vec<u8>) {
+    let mut head = [0u8; 2];
+    tokio::time::timeout(LIMIT, socket.read_exact(&mut head))
+        .await
+        .unwrap_or_else(|e| panic!("frame head timeout: {e}"))
+        .unwrap_or_else(|e| panic!("frame head: {e}"));
+    let opcode = head[0] & 0x0f;
+    let masked = head[1] & 0x80 != 0;
+    assert!(masked, "client frame must be masked");
+    let len = match head[1] & 0x7f {
+        126 => {
+            let mut ext = [0u8; 2];
+            socket
+                .read_exact(&mut ext)
+                .await
+                .unwrap_or_else(|e| panic!("ext16: {e}"));
+            usize::from(u16::from_be_bytes(ext))
+        }
+        127 => {
+            let mut ext = [0u8; 8];
+            socket
+                .read_exact(&mut ext)
+                .await
+                .unwrap_or_else(|e| panic!("ext64: {e}"));
+            usize::try_from(u64::from_be_bytes(ext)).unwrap_or_else(|e| panic!("len usize: {e}"))
+        }
+        n => usize::from(n),
+    };
+    let mut mask = [0u8; 4];
+    socket
+        .read_exact(&mut mask)
+        .await
+        .unwrap_or_else(|e| panic!("mask: {e}"));
+    let mut payload = vec![0u8; len];
+    if len > 0 {
+        socket
+            .read_exact(&mut payload)
+            .await
+            .unwrap_or_else(|e| panic!("payload: {e}"));
+        for (i, byte) in payload.iter_mut().enumerate() {
+            *byte ^= mask[i % 4];
+        }
+    }
+    (opcode, payload)
+}
+
+fn completed_json(id: &str) -> String {
+    json!({"type":"response.completed","response":{"id":id,"status":"completed","output":[]}})
+        .to_string()
+}
+
+fn raw_model(uri: String) -> Model {
+    let vectors = vector("vectors/ai/codex-sessions.json");
+    let mut m: Model =
+        serde_json::from_value(vectors["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
+    m.base_url = uri;
+    m
+}
+
+#[tokio::test]
+async fn codex_stale_fragmented_frame_cannot_complete_next_turn() {
+    let part1 = br#"{"type":"response.completed","#;
+    let part2 = br#""response":{"id":"stale","status":"completed","output":[]}}"#;
+    let cases: [(&str, Vec<u8>, bool); 4] = [
+        (
+            "same-batch-fragmented-text",
+            raw_ws_frame(false, 0x1, part1),
+            true,
+        ),
+        (
+            "fragmented-text-then-ping",
+            [
+                raw_ws_frame(false, 0x1, part1),
+                raw_ws_frame(true, 0x9, &[1]),
+            ]
+            .concat(),
+            true,
+        ),
+        (
+            "fragmented-binary",
+            raw_ws_frame(false, 0x2, b"partial-binary"),
+            false,
+        ),
+        ("partial-text-header", vec![0x81], false),
+    ];
+
+    for (name, trailing, send_continuation) in cases {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let uri = format!("http://{}", listener.local_addr().expect("addr"));
+        let model = raw_model(uri);
+        let api = new_api();
+        let finished = Arc::new(Notify::new());
+        let done_notify = Arc::clone(&finished);
+
+        let server = tokio::spawn(async move {
+            let mut ws0 = accept_raw_ws(&listener).await;
+            let (op, _) = read_raw_client_frame(&mut ws0).await;
+            assert_eq!(op, 0x1, "{name}: turn 0 request");
+            let mut batch = raw_ws_frame(true, 0x1, completed_json("reply-0").as_bytes());
+            batch.extend_from_slice(&trailing);
+            ws0.write_all(&batch).await.expect("send batch");
+            ws0.flush().await.expect("flush batch");
+            if send_continuation {
+                // If turn 1 mistakenly reuses ws0, deliver the stale tail.
+                // A close frame (0x8) proves eviction; keep waiting for ws1.
+                let cont = raw_ws_frame(true, 0x0, part2);
+                let mut ws0_closed = false;
+                loop {
+                    tokio::select! {
+                        biased;
+                        () = done_notify.notified() => break,
+                        accepted = listener.accept() => {
+                            let (mut ws1, _) = accepted.expect("ws1 accept");
+                            handle_raw_ws1(&mut ws1, "reply-1").await;
+                            return 2usize;
+                        }
+                        req = read_raw_client_frame(&mut ws0), if !ws0_closed => {
+                            if req.0 == 0x1 {
+                                drop(ws0.write_all(&cont).await);
+                                drop(ws0.flush().await);
+                                return 1usize;
+                            }
+                            if req.0 == 0x8 {
+                                ws0_closed = true;
+                            }
+                        }
+                    }
+                }
+            }
+            let (mut ws1, _) = tokio::time::timeout(LIMIT, listener.accept())
+                .await
+                .expect("expected fresh ws1")
+                .expect("ws1 accept");
+            handle_raw_ws1(&mut ws1, "reply-1").await;
+            2usize
+        });
+
+        let base = options("account", SESSION);
+        let first = tokio::time::timeout(LIMIT, start(&api, &model, base.clone()).result())
+            .await
+            .expect("turn 0");
+        assert_eq!(first.stop_reason, StopReason::Stop, "{name}: turn 0");
+        assert_eq!(first.response_id.as_deref(), Some("reply-0"), "{name}");
+
+        let mut second_opts = base;
+        second_opts.transport = Some(Transport::WebsocketCached);
+        let second = tokio::time::timeout(LIMIT, start(&api, &model, second_opts).result())
+            .await
+            .expect("turn 1");
+        finished.notify_one();
+        let upgrades = server.await.expect("server task");
+        assert_eq!(upgrades, 2, "{name}: stale socket must be evicted");
+        assert_eq!(
+            second.response_id.as_deref(),
+            Some("reply-1"),
+            "{name}: turn 1 must not complete with stale frame"
+        );
+        let stats = api.websocket_debug_stats(SESSION).expect("stats");
+        assert_eq!(stats.connections_reused, 0, "{name}");
+        assert_eq!(stats.delta_requests, 0, "{name}");
+        assert_eq!(stats.full_context_requests, 2, "{name}");
+    }
+}
+
+async fn handle_raw_ws1(socket: &mut TcpStream, reply_id: &str) {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 2048];
+    let split = loop {
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos;
+        }
+        let n = socket
+            .read(&mut chunk)
+            .await
+            .unwrap_or_else(|e| panic!("ws1 read: {e}"));
+        assert!(n > 0, "ws1 eof");
+        buf.extend_from_slice(&chunk[..n]);
+    };
+    let head = String::from_utf8_lossy(&buf[..split]);
+    let key = head
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.trim()
+                .eq_ignore_ascii_case("sec-websocket-key")
+                .then(|| value.trim())
+        })
+        .unwrap_or_else(|| panic!("ws1 key"));
+    let accept = derive_accept_key(key.as_bytes());
+    let response = format!(
+        "HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: upgrade\r\nsec-websocket-accept: {accept}\r\n\r\n"
+    );
+    socket
+        .write_all(response.as_bytes())
+        .await
+        .unwrap_or_else(|e| panic!("ws1 101: {e}"));
+    let (op, _) = read_raw_client_frame(socket).await;
+    assert_eq!(op, 0x1, "ws1 request frame");
+    let frame = raw_ws_frame(true, 0x1, completed_json(reply_id).as_bytes());
+    socket
+        .write_all(&frame)
+        .await
+        .unwrap_or_else(|e| panic!("ws1 reply: {e}"));
+    socket
+        .flush()
+        .await
+        .unwrap_or_else(|e| panic!("ws1 flush: {e}"));
+}
+
+#[tokio::test]
+async fn codex_retry_preserves_prior_handshake_redaction() {
+    let vectors = vector("vectors/ai/codex-sessions.json");
+    for trigger in [
+        json!({"type":"error","code":"previous_response_not_found"}),
+        json!({"type":"error","code":"websocket_connection_limit_reached"}),
+    ] {
+        let secret1 = uuid::Uuid::now_v7().to_string();
+        let secret2 = uuid::Uuid::now_v7().to_string();
+        let mut conn0 = script(0);
+        conn0.turns = vec![vec![completed("reply-0")], vec![text_frame(&trigger)]];
+        let conn1 = ConnectionScript {
+            frames: vec![FrameScript::Close {
+                code: Some(1011),
+                reason: Some(format!("echo {secret1} {secret2}")),
+            }],
+            ..script(1)
+        };
+        let server = Loopback::start(
+            vec![conn0, conn1],
+            vec![ResponseScript {
+                sse: vectors["sse"].as_str().map(str::to_owned),
+                ..ResponseScript::default()
+            }],
+        )
+        .await;
+        let model = model(&vectors, &server);
+        let api = new_api();
+        let marked = |marker: &str| {
+            let mut base = options("account", SESSION);
+            base.headers = Some(serde_json::from_value(json!({"x-private": marker})).unwrap());
+            base
+        };
+        repeat(&api, &server, &model, marked(&secret1), None).await;
+        let mut stream = start(&api, &model, marked(&secret2));
+        while tokio::time::timeout(LIMIT, stream.next())
+            .await
+            .expect("next")
+            .is_some()
+        {}
+        let partial = format!("{:?}", stream.partial());
+        let result = stream.result().await;
+        let stats = api.websocket_debug_stats(SESSION).expect("stats");
+        let published = format!(
+            "{api:?} {stats:?} {} {partial} {result:?} {}",
+            json!(stats),
+            json!(result)
+        );
+        for marker in [&secret1, &secret2] {
+            assert!(
+                !published.contains(marker),
+                "retry ({trigger}) leaked credential: {published}"
+            );
+        }
+        assert!(
+            stats
+                .last_websocket_error
+                .as_deref()
+                .is_some_and(|msg| msg.contains("<redacted>")),
+            "retry ({trigger}) should preserve redacted diagnostic: {stats:?}"
+        );
+    }
+}
+
+fn effort_model(base: &Model, mapped: &str) -> Model {
+    let mut value = serde_json::to_value(base).unwrap_or_else(|e| panic!("model json: {e}"));
+    value["compat"] = json!({"supportsMidConvoEffort": true});
+    value["thinkingLevelMap"] = json!({"high": mapped});
+    serde_json::from_value(value).unwrap_or_else(|e| panic!("effort model: {e}"))
+}
+
+#[tokio::test]
+async fn codex_effort_is_redacted_before_start() {
+    let vectors = vector("vectors/ai/codex-sessions.json");
+    let current = uuid::Uuid::now_v7().to_string();
+    let original = uuid::Uuid::now_v7().to_string();
+
+    let server = Loopback::start(vec![script(0), script(1), script(2)], vec![]).await;
+    let base_model = model(&vectors, &server);
+    let marked = |marker: &str| {
+        let mut opts = OpenAiCodexResponsesOptions::default();
+        opts.base = options("account", SESSION);
+        opts.base.headers = Some(serde_json::from_value(json!({"x-private": marker})).unwrap());
+        opts.reasoning_effort = Some(ModelThinkingLevel::High);
+        opts
+    };
+
+    // Sub-case A: current credential echoed in effort.
+    let api_a = new_api();
+    let model_a = effort_model(&base_model, &format!("effort-{current}"));
+    let context: Context = serde_json::from_value(
+        json!({"messages":[{"role":"user","content":"repeat","timestamp":0}]}),
+    )
+    .expect("context");
+    let mut stream_a = api_a.stream_with(&model_a, normalize_context(&context), marked(&current));
+    let first_a = tokio::time::timeout(LIMIT, stream_a.next())
+        .await
+        .expect("start timeout")
+        .expect("start event");
+    assert_eq!(json!(first_a)["type"], "start");
+    let partial_a = stream_a.partial().clone();
+    assert!(
+        !format!("{partial_a:?} {}", json!(partial_a)).contains(&current),
+        "current effort leaked at start: {partial_a:?}"
+    );
+    let result_a = stream_a.result().await;
+    assert!(
+        !format!("{result_a:?} {}", json!(result_a)).contains(&current),
+        "current effort leaked at completion: {result_a:?}"
+    );
+
+    // Sub-case B: reused handshake credential + current credential echoed in effort.
+    let mut conn0 = script(0);
+    conn0.turns = vec![vec![completed("reply-0")], vec![completed("reply-1")]];
+    let reuse_server = Loopback::start(vec![conn0, script(1)], vec![]).await;
+    let reuse_base = model(&vectors, &reuse_server);
+    let api_b = new_api();
+    let first_model = effort_model(&reuse_base, "clean-first");
+    let first_res = api_b
+        .stream_with(&first_model, normalize_context(&context), marked(&original))
+        .result()
+        .await;
+    assert_eq!(first_res.stop_reason, StopReason::Stop);
+    let second_model = effort_model(&reuse_base, &format!("effort-{original}-{current}"));
+    let mut stream_b =
+        api_b.stream_with(&second_model, normalize_context(&context), marked(&current));
+    let first_b = tokio::time::timeout(LIMIT, stream_b.next())
+        .await
+        .expect("start timeout")
+        .expect("start event");
+    assert_eq!(json!(first_b)["type"], "start");
+    let partial_b = stream_b.partial().clone();
+    let result_b = stream_b.result().await;
+    assert_eq!(
+        api_b
+            .websocket_debug_stats(SESSION)
+            .expect("stats")
+            .connections_reused,
+        1,
+        "sub-case B must reuse socket 0"
+    );
+    for marker in [&original, &current] {
+        assert!(
+            !format!("{partial_b:?} {}", json!(partial_b)).contains(marker),
+            "reused effort leaked at start: {partial_b:?}"
+        );
+        assert!(
+            !format!("{result_b:?} {}", json!(result_b)).contains(marker),
+            "reused effort leaked at completion: {result_b:?}"
+        );
+    }
+
+    // Sub-case C: clean control preserves exact effort.
+    let clean_model = effort_model(&base_model, "custom-high");
+    let api_c = new_api();
+    let mut stream_c =
+        api_c.stream_with(&clean_model, normalize_context(&context), marked(&current));
+    let first_c = tokio::time::timeout(LIMIT, stream_c.next())
+        .await
+        .expect("start timeout")
+        .expect("start event");
+    assert_eq!(json!(first_c)["type"], "start");
+    assert_eq!(
+        stream_c.partial().provider_thinking_level.as_deref(),
+        Some("custom-high"),
+        "clean control at start"
+    );
+    let result_c = stream_c.result().await;
+    assert_eq!(
+        result_c.provider_thinking_level.as_deref(),
+        Some("custom-high"),
+        "clean control at completion"
+    );
+
+    // Sub-case D: prepare() error path must also redact effort before returning.
+    let mut bad_model = effort_model(&base_model, &format!("effort-{current}"));
+    bad_model.base_url = String::from("http://example.invalid/codex?bad=1");
+    let api_d = new_api();
+    let result_d = api_d
+        .stream_with(&bad_model, normalize_context(&context), marked(&current))
+        .result()
+        .await;
+    assert_eq!(result_d.stop_reason, StopReason::Error);
+    assert!(
+        !format!("{result_d:?} {}", json!(result_d)).contains(&current),
+        "prepare error effort leaked: {result_d:?}"
+    );
+}
+
+#[tokio::test]
+async fn codex_ready_callback_close_websocket_sessions_terminates_as_session_closed() {
+    let vectors = vector("vectors/ai/codex-sessions.json");
+    let added = text_frame(&json!({
+        "type": "response.output_item.added",
+        "output_index": 0,
+        "item": { "type": "message", "id": "msg_1", "role": "assistant", "content": [] }
+    }));
+    let ignored = text_frame(&json!({"type": ""}));
+    for transport in [
+        Some(Transport::Auto),
+        Some(Transport::WebsocketCached),
+        None,
+        Some(Transport::Websocket),
+    ] {
+        for (case_name, frames_0, close_on_type, scope_all) in [
+            (
+                "on-completed",
+                vec![completed("reply-0")],
+                "response.completed",
+                false,
+            ),
+            (
+                "on-added-coalesced",
+                vec![added.clone(), completed("reply-0")],
+                "response.output_item.added",
+                false,
+            ),
+            (
+                "on-ignored-coalesced",
+                vec![ignored.clone(), added.clone(), completed("reply-0")],
+                "",
+                true,
+            ),
+        ] {
+            let first_conn = ConnectionScript {
+                frames: frames_0,
+                frame_delay_ms: Some(0),
+                ..ConnectionScript::default()
+            };
+            let server = Loopback::start(vec![first_conn, script(1)], vec![]).await;
+            let model = model(&vectors, &server);
+            let api = new_api();
+            let mut base = options("account", SESSION);
+            base.transport = transport;
+            let closer = api.clone();
+            let fired = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let fired_cb = Arc::clone(&fired);
+            base.on_provider_stream_event = Some(Arc::new(move |event, _| {
+                if event["type"].as_str() == Some(close_on_type) {
+                    fired_cb.store(true, std::sync::atomic::Ordering::SeqCst);
+                    closer.close_websocket_sessions((!scope_all).then_some(SESSION));
+                }
+                Box::pin(std::future::ready(()))
+            }));
+            let mut stream = start(&api, &model, base.clone());
+            let mut kinds = Vec::new();
+            while let Some(event) = tokio::time::timeout(LIMIT, stream.next())
+                .await
+                .unwrap_or_else(|_| panic!("no next event"))
+            {
+                kinds.push(json!(event)["type"].clone());
+            }
+            let result = stream.result().await;
+            assert!(fired.load(std::sync::atomic::Ordering::SeqCst));
+            assert_eq!(
+                kinds.last(),
+                Some(&json!("error")),
+                "{transport:?}/{case_name}: expected error terminal, got {kinds:?}"
+            );
+            assert_eq!(
+                result.stop_reason,
+                StopReason::Error,
+                "{transport:?}/{case_name}: expected Error stop_reason"
+            );
+            assert_eq!(
+                result.error_message.as_deref(),
+                Some("WebSocket session closed"),
+                "{transport:?}/{case_name}: expected session-closed error message"
+            );
+            let mut check_msg = base;
+            check_msg.on_provider_stream_event = None;
+            let next_res = start(&api, &model, check_msg).result().await;
+            assert_eq!(next_res.stop_reason, StopReason::Stop);
+            assert_eq!(
+                server.recording().upgrades.len(),
+                2,
+                "{transport:?}/{case_name}: next turn must open a fresh socket"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn codex_idle_keepalive_services_pongs_across_tcp_splits() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let uri = format!("http://{}", listener.local_addr().expect("addr"));
+    let model = raw_model(uri);
+    let api = new_api();
+    let idle_ready = Arc::new(Notify::new());
+    let server_ready = Arc::clone(&idle_ready);
+    let pongs_verified = Arc::new(Notify::new());
+    let server_pongs_verified = Arc::clone(&pongs_verified);
+
+    let server = tokio::spawn(async move {
+        let mut ws = accept_raw_ws(&listener).await;
+        let (op0, _) = read_raw_client_frame(&mut ws).await;
+        assert_eq!(op0, 0x1, "turn 0 request");
+        ws.write_all(&raw_ws_frame(
+            true,
+            0x1,
+            completed_json("reply-0").as_bytes(),
+        ))
+        .await
+        .expect("turn 0 reply");
+        ws.flush().await.expect("turn 0 flush");
+        server_ready.notified().await;
+
+        // First Ping sent 1 byte at a time while connection is idle.
+        for byte in raw_ws_frame(true, 0x9, &[1, 2, 3, 4]) {
+            ws.write_all(&[byte]).await.expect("ping1 byte");
+            ws.flush().await.expect("ping1 flush");
+            tokio::task::yield_now().await;
+        }
+        let (pong1_op, pong1_payload) = read_raw_client_frame(&mut ws).await;
+        assert_eq!(pong1_op, 0xA, "expected pong for split ping 1 while idle");
+        assert_eq!(pong1_payload, vec![1, 2, 3, 4]);
+
+        // Second split-TCP Ping followed by Pong while still idle.
+        for byte in raw_ws_frame(true, 0x9, &[5, 6]) {
+            ws.write_all(&[byte]).await.expect("ping2 byte");
+            ws.flush().await.expect("ping2 flush");
+            tokio::task::yield_now().await;
+        }
+        ws.write_all(&raw_ws_frame(true, 0xA, &[9]))
+            .await
+            .expect("pong");
+        ws.flush().await.expect("pong flush");
+        let (pong2_op, pong2_payload) = read_raw_client_frame(&mut ws).await;
+        assert_eq!(pong2_op, 0xA, "expected pong for split ping 2 while idle");
+        assert_eq!(pong2_payload, vec![5, 6]);
+
+        server_pongs_verified.notify_one();
+
+        // Turn 1 must reuse the exact same idle socket.
+        let (op1, req) = read_raw_client_frame(&mut ws).await;
+        assert_eq!(op1, 0x1, "turn 1 request on reused socket");
+        let req_json: Value = serde_json::from_slice(&req).expect("req json");
+        assert_eq!(req_json["previous_response_id"], "reply-0");
+        ws.write_all(&raw_ws_frame(
+            true,
+            0x1,
+            completed_json("reply-1").as_bytes(),
+        ))
+        .await
+        .expect("turn 1 reply");
+        ws.flush().await.expect("turn 1 flush");
+    });
+
+    let base = options("account", SESSION);
+    let first = tokio::time::timeout(LIMIT, start(&api, &model, base.clone()).result())
+        .await
+        .expect("turn 0");
+    assert_eq!(first.stop_reason, StopReason::Stop);
+    idle_ready.notify_one();
+
+    // Wait for the server to verify both idle Pongs BEFORE starting turn 1.
+    tokio::time::timeout(LIMIT, pongs_verified.notified())
+        .await
+        .expect("server did not receive idle pongs before turn 1");
+    let mut second_opts = base;
+    second_opts.transport = Some(Transport::WebsocketCached);
+    let second = tokio::time::timeout(LIMIT, start(&api, &model, second_opts).result())
+        .await
+        .expect("turn 1");
+    assert_eq!(second.stop_reason, StopReason::Stop);
+    assert_eq!(second.response_id.as_deref(), Some("reply-1"));
+    tokio::time::timeout(LIMIT, server)
+        .await
+        .expect("server timeout")
+        .expect("server panic");
+    let stats = api.websocket_debug_stats(SESSION).expect("stats");
+    assert_eq!(stats.connections_created, 1);
+    assert_eq!(stats.connections_reused, 1);
+    assert_eq!(stats.delta_requests, 1);
+    assert_eq!(stats.last_previous_response_id.as_deref(), Some("reply-0"));
+}
+
+#[tokio::test]
+async fn codex_idle_peer_close_evicts_and_acknowledges() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let uri = format!("http://{}", listener.local_addr().expect("addr"));
+    let model = raw_model(uri);
+    let api = new_api();
+    let idle_ready = Arc::new(Notify::new());
+    let server_ready = Arc::clone(&idle_ready);
+    let close_acked = Arc::new(Notify::new());
+    let server_close_acked = Arc::clone(&close_acked);
+
+    let server = tokio::spawn(async move {
+        let mut ws0 = accept_raw_ws(&listener).await;
+        let (op0, _) = read_raw_client_frame(&mut ws0).await;
+        assert_eq!(op0, 0x1, "turn 0 request");
+        ws0.write_all(&raw_ws_frame(
+            true,
+            0x1,
+            completed_json("reply-0").as_bytes(),
+        ))
+        .await
+        .expect("turn 0 reply");
+        ws0.flush().await.expect("turn 0 flush");
+        server_ready.notified().await;
+
+        let mut payload = 1000u16.to_be_bytes().to_vec();
+        payload.extend_from_slice(b"bye");
+        ws0.write_all(&raw_ws_frame(true, 0x8, &payload))
+            .await
+            .expect("send close");
+        ws0.flush().await.expect("flush close");
+        let (ack_op, ack) = read_raw_client_frame(&mut ws0).await;
+        assert_eq!(ack_op, 0x8, "idle task must acknowledge peer close");
+        assert_eq!(ack, 1000u16.to_be_bytes(), "close ack carries status only");
+        server_close_acked.notify_one();
+
+        let mut ws1 = accept_raw_ws(&listener).await;
+        let (op1, req) = read_raw_client_frame(&mut ws1).await;
+        assert_eq!(op1, 0x1, "turn 1 request on fresh socket");
+        let req_json: Value = serde_json::from_slice(&req).expect("req json");
+        assert!(req_json.get("previous_response_id").is_none());
+        ws1.write_all(&raw_ws_frame(
+            true,
+            0x1,
+            completed_json("reply-1").as_bytes(),
+        ))
+        .await
+        .expect("turn 1 reply");
+        ws1.flush().await.expect("turn 1 flush");
+    });
+
+    let base = options("account", SESSION);
+    let first = tokio::time::timeout(LIMIT, start(&api, &model, base.clone()).result())
+        .await
+        .expect("turn 0");
+    assert_eq!(first.stop_reason, StopReason::Stop);
+    idle_ready.notify_one();
+    tokio::time::timeout(LIMIT, close_acked.notified())
+        .await
+        .expect("idle peer close was not acknowledged");
+
+    let mut second_opts = base;
+    second_opts.transport = Some(Transport::WebsocketCached);
+    let second = tokio::time::timeout(LIMIT, start(&api, &model, second_opts).result())
+        .await
+        .expect("turn 1");
+    assert_eq!(second.stop_reason, StopReason::Stop);
+    assert_eq!(second.response_id.as_deref(), Some("reply-1"));
+    tokio::time::timeout(LIMIT, server)
+        .await
+        .expect("server timeout")
+        .expect("server panic");
+    let stats = api.websocket_debug_stats(SESSION).expect("stats");
+    assert_eq!(stats.connections_created, 2);
+    assert_eq!(stats.connections_reused, 0);
+    assert_eq!(stats.delta_requests, 0);
+    assert_eq!(stats.full_context_requests, 2);
 }
 
 proptest! {

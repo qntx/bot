@@ -6,12 +6,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use serde_json::Value;
+use tokio::sync::oneshot;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
-use tokio_util::task::AbortOnDropHandle;
 
 use super::OpenAiCodexResponsesApi;
-use super::websocket::{self, Connection};
+use super::websocket::{self, Connection, IdleCommand};
 use crate::auth::redact::CredentialRedactor;
 use crate::options::{CacheRetention, StreamOptions};
 
@@ -64,9 +64,18 @@ struct Key {
 }
 
 struct Idle {
-    connection: Connection,
+    opened: Instant,
     deadline: Instant,
-    timer: AbortOnDropHandle<()>,
+    url: String,
+    cmd: Option<oneshot::Sender<IdleCommand<reqwest::Upgraded>>>,
+}
+
+impl Idle {
+    fn close(mut self, reason: &'static str) {
+        if let Some(cmd) = self.cmd.take() {
+            drop(cmd.send(IdleCommand::Close(reason)));
+        }
+    }
 }
 
 struct Entry {
@@ -126,8 +135,8 @@ impl OpenAiCodexResponsesApi {
                 entry.idle
             })
             .collect();
-        for mut idle in removed {
-            websocket::close(&mut idle.connection.socket, "debug_close");
+        for idle in removed {
+            idle.close("debug_close");
         }
     }
 }
@@ -137,17 +146,22 @@ impl Sessions {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn remove_owned(&self, key: &Key, owner: &Arc<CancellationToken>) -> Option<Box<Idle>> {
+    fn remove_owned(&self, key: &Key, owner: &Arc<CancellationToken>) -> bool {
         let mut pool = self.lock();
-        if Arc::ptr_eq(&pool.entries.get(key)?.owner, owner) {
-            return pool.entries.remove(key)?.idle;
+        let owns = pool
+            .entries
+            .get(key)
+            .is_some_and(|entry| Arc::ptr_eq(&entry.owner, owner));
+        if owns {
+            pool.entries.remove(key);
         }
-        None
+        drop(pool);
+        owns
     }
 
     /// `None` selects sticky SSE. A contending turn has a session for
     /// diagnostics but no right to publish or evict a connection.
-    pub(super) fn acquire<'a>(
+    pub(super) async fn acquire<'a>(
         &'a self,
         base: &'a StreamOptions,
         account: &str,
@@ -166,40 +180,58 @@ impl Sessions {
         let Some(session) = lease.session else {
             return Some(lease);
         };
-        let mut pool = self.lock();
-        if let Some(stats) = pool.stats.get_mut(session)
-            && stats.websocket_fallback_active == Some(true)
-        {
-            stats.sse_fallbacks += 1;
-            return None;
-        }
-        let key = Key {
-            session: session.to_owned(),
-            account: account.to_owned(),
-        };
-        if let Some(entry) = pool.entries.get(&key)
-            && entry.idle.is_none()
-        {
-            return Some(lease);
-        }
-        let reservation = Entry {
-            owner: Arc::clone(&lease.owner),
-            idle: None,
-        };
-        let old = pool.entries.insert(key.clone(), reservation);
-        drop(pool);
-        lease.key = Some(key);
-        if let Some(mut idle) = old.and_then(|entry| entry.idle) {
-            if idle.connection.opened.elapsed() >= MAX_AGE {
-                websocket::close(&mut idle.connection.socket, "connection_age_limit");
-            } else if Instant::now() >= idle.deadline || idle.timer.is_finished() {
-                websocket::close(&mut idle.connection.socket, "idle_timeout");
-            } else if idle.connection.reusable(url) {
-                lease.connection = Some(idle.connection);
+        let (key, old) = {
+            let mut pool = self.lock();
+            if let Some(stats) = pool.stats.get_mut(session)
+                && stats.websocket_fallback_active == Some(true)
+            {
+                stats.sse_fallbacks += 1;
+                return None;
             }
+            let key = Key {
+                session: session.to_owned(),
+                account: account.to_owned(),
+            };
+            if let Some(entry) = pool.entries.get(&key)
+                && entry.idle.is_none()
+            {
+                return Some(lease);
+            }
+            let reservation = Entry {
+                owner: Arc::clone(&lease.owner),
+                idle: None,
+            };
+            let old = pool.entries.insert(key.clone(), reservation);
+            drop(pool);
+            (key, old)
+        };
+        // Install the lease key before awaiting so dropping acquire cleans up
+        // the reservation.
+        lease.key = Some(key);
+        if let Some(idle) = old.and_then(|entry| entry.idle) {
+            lease.connection = take_reusable(idle, url).await;
         }
         Some(lease)
     }
+}
+
+async fn take_reusable(mut idle: Box<Idle>, url: &str) -> Option<Connection> {
+    if idle.opened.elapsed() >= MAX_AGE {
+        idle.close("connection_age_limit");
+        return None;
+    }
+    if Instant::now() >= idle.deadline {
+        idle.close("idle_timeout");
+        return None;
+    }
+    if idle.url != url {
+        idle.close("done");
+        return None;
+    }
+    let cmd = idle.cmd.take()?;
+    let (reply_tx, reply_rx) = oneshot::channel();
+    cmd.send(IdleCommand::Take(reply_tx)).ok()?;
+    reply_rx.await.ok().flatten()
 }
 
 /// A fresh owner identity per acquisition also fences an already-woken idle timer.
@@ -216,30 +248,51 @@ impl Lease<'_> {
         self.key.is_some()
     }
 
-    pub(super) fn release(&mut self, connection: Connection) {
-        let Some(key) = self.key.take() else { return };
-        let timer_key = key.clone();
-        let weak = Arc::downgrade(&self.sessions.0);
-        let owner = Arc::clone(&self.owner);
+    pub(super) async fn release(&mut self, mut connection: Connection) {
+        let Some(key) = self.key.take() else {
+            connection.socket.close_async("done").await;
+            return;
+        };
+        if connection.socket.has_unsolicited_data_or_error() {
+            self.sessions.remove_owned(&key, &self.owner);
+            connection.socket.close_async("done").await;
+            return;
+        }
+        let (cmd_tx, cmd_rx) = oneshot::channel();
         let deadline = Instant::now() + IDLE;
-        let timer = AbortOnDropHandle::new(tokio::spawn(async move {
-            tokio::time::sleep_until(deadline).await;
-            if let Some(pool) = weak.upgrade()
-                && let Some(mut idle) = Sessions(pool).remove_owned(&timer_key, &owner)
-            {
-                websocket::close(&mut idle.connection.socket, "idle_timeout");
-            }
-        }));
         let idle = Box::new(Idle {
+            opened: connection.opened,
+            deadline,
+            url: connection.url.clone(),
+            cmd: Some(cmd_tx),
+        });
+        let installed = {
+            let mut pool = self.sessions.lock();
+            if let Some(entry) = pool.entries.get_mut(&key)
+                && Arc::ptr_eq(&entry.owner, &self.owner)
+            {
+                entry.idle = Some(idle);
+                true
+            } else {
+                false
+            }
+        };
+        if !installed {
+            connection.socket.close_async("done").await;
+            return;
+        }
+        let weak = Arc::downgrade(&self.sessions.0);
+        let evict_key = key;
+        let evict_owner = Arc::clone(&self.owner);
+        tokio::spawn(websocket::drive_idle(
             connection,
             deadline,
-            timer,
-        });
-        if let Some(entry) = self.sessions.lock().entries.get_mut(&key)
-            && Arc::ptr_eq(&entry.owner, &self.owner)
-        {
-            entry.idle = Some(idle);
-        }
+            cmd_rx,
+            move || {
+                weak.upgrade()
+                    .is_some_and(|pool| Sessions(pool).remove_owned(&evict_key, &evict_owner))
+            },
+        ));
     }
 
     fn update(&self, record: impl FnOnce(&mut OpenAiCodexWebSocketDebugStats)) {

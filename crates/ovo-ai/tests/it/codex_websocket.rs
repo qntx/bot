@@ -23,7 +23,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::codex::token;
 use super::support::recorded;
-use super::ws_loopback::{ConnectionScript, FrameScript, Loopback, Recording, ResponseScript};
+use super::ws_loopback::{
+    CloseOrder, ConnectionScript, FrameScript, Loopback, Recording, ResponseScript,
+};
 
 mod boundaries;
 
@@ -160,9 +162,19 @@ fn connection_scripts(case: &Value) -> Vec<ConnectionScript> {
         .map_or_default(|connections| {
             connections
                 .iter()
-                .map(|script| {
-                    serde_json::from_value(script.clone())
-                        .unwrap_or_else(|e| panic!("connection script: {e}"))
+                .enumerate()
+                .map(|(index, script)| {
+                    let mut script: ConnectionScript = serde_json::from_value(script.clone())
+                        .unwrap_or_else(|e| panic!("connection script: {e}"));
+                    script.close_order = if case["wsConnections"][index]["closes"]
+                        .as_array()
+                        .is_some_and(|closes| !closes.is_empty())
+                    {
+                        CloseOrder::AfterClientClose
+                    } else {
+                        CloseOrder::Immediate
+                    };
+                    script
                 })
                 .collect()
         })
@@ -245,10 +257,10 @@ async fn replay_case(http: &Arc<HttpClient>, identity: &Value, case: &Value, acc
     let api = OpenAiCodexResponsesApi::new(Arc::clone(http));
     let stream = start_case_stream(&api, &model, context, base);
     let outcome = collect(stream, &signal, abort_after_start).await;
+    api.close_websocket_sessions(None);
     assert_events(name, case, &outcome.events);
     assert_callbacks(name, case, &capture);
     assert_message(name, case, outcome.message);
-    api.close_websocket_sessions(None);
     assert_wire(name, case, &server, account).await;
 }
 

@@ -62,6 +62,16 @@ pub(crate) enum FrameScript {
     Eof,
 }
 
+/// When a scripted server close frame is transmitted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+pub(crate) enum CloseOrder {
+    /// Send the close frame immediately after preceding frames.
+    #[default]
+    Immediate,
+    /// Wait for the client's close frame first (matches pi's microtask close ordering).
+    AfterClientClose,
+}
+
 /// One scripted connection behavior; consecutive slots serve consecutive
 /// upgrade attempts and the last one repeats, like pi's scripted socket.
 #[derive(Clone, Debug, Default, serde::Deserialize)]
@@ -90,6 +100,10 @@ pub(crate) struct ConnectionScript {
     /// Rust-only: omit the `Connection` response header.
     #[serde(default)]
     pub omit_connection: bool,
+    /// Rust-only: whether to wait for the client's close frame before sending
+    /// a scripted server close.
+    #[serde(default)]
+    pub close_order: CloseOrder,
 }
 
 /// One scripted POST response.
@@ -456,21 +470,11 @@ async fn pump_frames(
     let mut request = first.ok().flatten();
     while request.is_some() {
         let frames = turns.next().unwrap_or(&script.frames);
-        if !send_frames(&mut writer, frames, gap).await {
+        if !send_frames(&mut writer, frames, gap, &shared, index, script.close_order).await {
             break;
         }
         if frames.iter().any(|frame| matches!(frame, FrameScript::Eof)) {
-            // Observe a close already in flight before sending FIN.
-            poll_recording(
-                &shared,
-                std::time::Duration::from_millis(500),
-                |recording| {
-                    recording.client_frames[index]
-                        .iter()
-                        .any(|frame| frame["type"] == "close")
-                },
-            )
-            .await;
+            wait_for_client_close(&shared, index).await;
             reader_task.abort();
             break;
         }
@@ -480,14 +484,31 @@ async fn pump_frames(
     drop(reader_task.await);
 }
 
+/// Observe a close already in flight before sending a peer close or FIN.
+async fn wait_for_client_close(shared: &Shared, index: usize) {
+    poll_recording(shared, std::time::Duration::from_millis(500), |recording| {
+        recording.client_frames[index]
+            .iter()
+            .any(|frame| frame["type"] == "close")
+    })
+    .await;
+}
+
 async fn send_frames(
     writer: &mut (impl futures::Sink<Message> + Unpin),
     frames: &[FrameScript],
     gap: std::time::Duration,
+    shared: &Shared,
+    index: usize,
+    close_order: CloseOrder,
 ) -> bool {
     for frame in frames {
         if matches!(frame, FrameScript::Eof) {
             break;
+        }
+        if close_order == CloseOrder::AfterClientClose && matches!(frame, FrameScript::Close { .. })
+        {
+            wait_for_client_close(shared, index).await;
         }
         if !gap.is_zero() {
             tokio::time::sleep(gap).await;
