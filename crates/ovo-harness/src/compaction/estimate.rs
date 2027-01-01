@@ -112,6 +112,11 @@ pub fn estimate_tokens(message: &Map<String, Value>) -> u64 {
     ceil_tokens(counted_chars(message))
 }
 
+fn parse_usage_value(value: &Value) -> Option<Usage> {
+    let text = json::to_string_pretty_exact(value).ok()?;
+    json::from_str(&text).ok()
+}
+
 fn usage_from_raw(message: &Map<String, Value>) -> Option<Usage> {
     if message.get("role").and_then(Value::as_str) != Some("assistant") {
         return None;
@@ -122,9 +127,7 @@ fn usage_from_raw(message: &Map<String, Value>) -> Option<Usage> {
     ) {
         return None;
     }
-    let value = message.get("usage")?;
-    let text = json::to_string(value).ok()?;
-    let usage: Usage = json::from_str(&text).ok()?;
+    let usage = parse_usage_value(message.get("usage")?)?;
     (calculate_context_tokens(&usage) > 0).then_some(usage)
 }
 
@@ -164,7 +167,7 @@ pub fn estimate_context_tokens(messages: &[ContextMessage]) -> ContextUsageEstim
         let tokens = messages
             .iter()
             .map(|message| estimate_tokens(message.as_map()))
-            .sum();
+            .fold(0u64, u64::saturating_add);
         return ContextUsageEstimate {
             tokens,
             usage_tokens: 0,
@@ -177,9 +180,9 @@ pub fn estimate_context_tokens(messages: &[ContextMessage]) -> ContextUsageEstim
         .iter()
         .skip(index.saturating_add(1))
         .map(|message| estimate_tokens(message.as_map()))
-        .sum();
+        .fold(0u64, u64::saturating_add);
     ContextUsageEstimate {
-        tokens: usage_tokens + trailing_tokens,
+        tokens: usage_tokens.saturating_add(trailing_tokens),
         usage_tokens,
         trailing_tokens,
         last_usage_index: Some(index),
@@ -229,7 +232,7 @@ pub fn estimate_projected_context_tokens(
     let mut tokens = current_system.as_ref().map_or(0, estimate_tokens);
     for message in &projection.messages {
         if message.role() != Some("system") {
-            tokens += estimate_tokens(message.as_map());
+            tokens = tokens.saturating_add(estimate_tokens(message.as_map()));
         }
     }
     ContextUsageEstimate {
@@ -431,6 +434,37 @@ mod tests {
         assert_eq!(estimate.trailing_tokens, 2);
         assert_eq!(estimate.tokens, 152);
         assert_eq!(estimate.last_usage_index, Some(1));
+    }
+
+    #[test]
+    fn estimate_context_tokens_saturates_extreme_usage() {
+        use crate::compaction::testutil::{assistant_message, context_message, user_message};
+        let half = 1u64 << 63;
+        let summed = [
+            context_message(serde_json::json!({
+                "role":"assistant",
+                "content":[{"type":"text","text":"a"}],
+                "api":"anthropic-messages","provider":"anthropic","model":"claude-sonnet-4-5",
+                "usage":{"input":half,"output":half,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},
+                "stopReason":"stop","timestamp":1
+            })),
+            user_message("12345678"),
+        ];
+        let estimate = estimate_context_tokens(&summed);
+        assert_eq!(estimate.usage_tokens, u64::MAX);
+        assert_eq!(estimate.trailing_tokens, 2);
+        assert_eq!(estimate.tokens, u64::MAX);
+        assert_eq!(estimate.last_usage_index, Some(0));
+
+        let direct = [
+            assistant_message("a", u64::MAX, 0, 0, 0),
+            user_message("12345678"),
+        ];
+        let estimate = estimate_context_tokens(&direct);
+        assert_eq!(estimate.usage_tokens, u64::MAX);
+        assert_eq!(estimate.trailing_tokens, 2);
+        assert_eq!(estimate.tokens, u64::MAX);
+        assert_eq!(estimate.last_usage_index, Some(0));
     }
 
     #[test]

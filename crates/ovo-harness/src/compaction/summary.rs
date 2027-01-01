@@ -331,11 +331,11 @@ pub(super) fn response_failure(
 #[must_use]
 pub fn combine_usage(first: &Usage, second: &Usage) -> Usage {
     Usage {
-        input: first.input + second.input,
-        output: first.output + second.output,
-        cache_read: first.cache_read + second.cache_read,
-        cache_write: first.cache_write + second.cache_write,
-        total_tokens: first.total_tokens + second.total_tokens,
+        input: first.input.saturating_add(second.input),
+        output: first.output.saturating_add(second.output),
+        cache_read: first.cache_read.saturating_add(second.cache_read),
+        cache_write: first.cache_write.saturating_add(second.cache_write),
+        total_tokens: first.total_tokens.saturating_add(second.total_tokens),
         cost: ovo_ai::types::usage::UsageCost {
             input: first.cost.input + second.cost.input,
             output: first.cost.output + second.cost.output,
@@ -348,17 +348,32 @@ pub fn combine_usage(first: &Usage, second: &Usage) -> Usage {
             ),
         },
         cache_write1h: if first.cache_write1h.is_some() || second.cache_write1h.is_some() {
-            Some(first.cache_write1h.unwrap_or(0) + second.cache_write1h.unwrap_or(0))
+            Some(
+                first
+                    .cache_write1h
+                    .unwrap_or(0)
+                    .saturating_add(second.cache_write1h.unwrap_or(0)),
+            )
         } else {
             None
         },
         reasoning: if first.reasoning.is_some() || second.reasoning.is_some() {
-            Some(first.reasoning.unwrap_or(0) + second.reasoning.unwrap_or(0))
+            Some(
+                first
+                    .reasoning
+                    .unwrap_or(0)
+                    .saturating_add(second.reasoning.unwrap_or(0)),
+            )
         } else {
             None
         },
         image_output: if first.image_output.is_some() || second.image_output.is_some() {
-            Some(first.image_output.unwrap_or(0) + second.image_output.unwrap_or(0))
+            Some(
+                first
+                    .image_output
+                    .unwrap_or(0)
+                    .saturating_add(second.image_output.unwrap_or(0)),
+            )
         } else {
             None
         },

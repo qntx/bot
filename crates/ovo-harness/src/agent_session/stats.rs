@@ -303,10 +303,10 @@ struct Accumulator {
 
 impl Accumulator {
     fn add_usage(&mut self, usage: &Usage) {
-        self.totals.input += usage.input;
-        self.totals.output += usage.output;
-        self.totals.cache_read += usage.cache_read;
-        self.totals.cache_write += usage.cache_write;
+        self.totals.input = self.totals.input.saturating_add(usage.input);
+        self.totals.output = self.totals.output.saturating_add(usage.output);
+        self.totals.cache_read = self.totals.cache_read.saturating_add(usage.cache_read);
+        self.totals.cache_write = self.totals.cache_write.saturating_add(usage.cache_write);
         self.cost += usage.cost.total;
     }
 
@@ -437,10 +437,12 @@ fn compute_stats(manager: &SessionManager, context_window: Option<u64>) -> Sessi
         tool_results: acc.tool_results,
         total_messages,
         tokens: TokenTotals {
-            total: acc.totals.input
-                + acc.totals.output
-                + acc.totals.cache_read
-                + acc.totals.cache_write,
+            total: acc
+                .totals
+                .input
+                .saturating_add(acc.totals.output)
+                .saturating_add(acc.totals.cache_read)
+                .saturating_add(acc.totals.cache_write),
             ..acc.totals
         },
         cost: acc.cost,
