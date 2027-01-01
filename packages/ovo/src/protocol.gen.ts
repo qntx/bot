@@ -524,7 +524,7 @@ export type NestedToolCalls = {
 	complete: boolean,
 };
 
-export type PromptDisposition = "started" | "queued";
+export type PromptDisposition = "started" | "queued" | "handled";
 
 export type PromptDispositionData = {
 	disposition: PromptDisposition,
@@ -541,7 +541,7 @@ export type QueuedDispositionData = {
 	disposition: QueuedInputDisposition,
 };
 
-export type QueuedInputDisposition = "queued";
+export type QueuedInputDisposition = "queued" | "handled";
 
 /**  All 33 commands accepted on stdin in RPC mode. */
 export type RpcCommand = { type: "prompt"; id?: string; message: string; images?: RpcImageAttachment[]; streamingBehavior?: StreamingBehavior } | { type: "steer"; id?: string; message: string; images?: RpcImageAttachment[] } | { type: "follow_up"; id?: string; message: string; images?: RpcImageAttachment[] } | { type: "abort"; id?: string } | { type: "clear_queue"; id?: string } | { type: "new_session"; id?: string; parentSession?: string } | { type: "get_state"; id?: string } | { type: "set_model"; id?: string; provider: string; modelId: string } | { type: "cycle_model"; id?: string } | { type: "get_available_models"; id?: string } | { type: "set_thinking_level"; id?: string; level: ModelThinkingLevel } | { type: "cycle_thinking_level"; id?: string } | { type: "get_available_thinking_levels"; id?: string } | { type: "set_steering_mode"; id?: string; mode: QueueMode } | { type: "set_follow_up_mode"; id?: string; mode: QueueMode } | { type: "compact"; id?: string; customInstructions?: string } | { type: "set_auto_compaction"; id?: string; enabled: boolean } | { type: "set_auto_retry"; id?: string; enabled: boolean } | { type: "abort_retry"; id?: string } | { type: "bash"; id?: string; command: string; excludeFromContext?: boolean } | { type: "abort_bash"; id?: string } | { type: "get_session_stats"; id?: string } | { type: "export_html"; id?: string; outputPath?: string } | { type: "switch_session"; id?: string; sessionPath: string } | { type: "fork"; id?: string; entryId: string } | { type: "clone"; id?: string } | { type: "get_fork_messages"; id?: string } | { type: "get_entries"; id?: string; since?: string } | { type: "get_tree"; id?: string } | { type: "get_last_assistant_text"; id?: string } | { type: "set_session_name"; id?: string; name: string } | { type: "get_messages"; id?: string } | { type: "get_commands"; id?: string };

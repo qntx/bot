@@ -25,6 +25,8 @@ use specta::datatype::{DataType, Fields, NamedReferenceType, Primitive, Referenc
 use specta::{Format, FormatError, Type, Types};
 use specta_typescript::Typescript;
 
+use crate::protocol::{PromptDisposition, QueuedInputDisposition};
+
 /// Errors returned when rendering the RPC protocol TypeScript bindings.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -195,21 +197,6 @@ pub fn render_protocol_types() -> Result<String, ProtocolExportError> {
 #[allow(dead_code, reason = "wire schema definition for specta export")]
 enum RpcImageAttachment {
     Image(ImageContent),
-}
-
-#[derive(Serialize, Type)]
-#[serde(rename_all = "lowercase")]
-#[allow(dead_code, reason = "wire schema definition for specta export")]
-enum PromptDisposition {
-    Started,
-    Queued,
-}
-
-#[derive(Serialize, Type)]
-#[serde(rename_all = "lowercase")]
-#[allow(dead_code, reason = "wire schema definition for specta export")]
-enum QueuedInputDisposition {
-    Queued,
 }
 
 #[derive(Serialize, Type)]

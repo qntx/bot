@@ -365,7 +365,7 @@ export class OvoRpcClient {
     return this.#wait(timeoutMs, "collect");
   }
 
-  /** One deadline covers both prompt acceptance and subsequent event collection. */
+  /** Collect through settlement under one deadline, or return [] immediately for handled input. */
   async promptAndWait(
     message: string,
     images?: ReadonlyArray<ImageContent>,
@@ -414,7 +414,12 @@ export class OvoRpcClient {
         },
       };
       // The response and the new run's first events can share a single read.
-      const arm = (): void => {
+      const arm = (data?: RpcData<"prompt">): void => {
+        if (data?.disposition === "handled") {
+          cleanup();
+          resolve([]);
+          return;
+        }
         this.#waiters.add(waiter);
       };
       if (frame) {

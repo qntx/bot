@@ -201,9 +201,18 @@ fn enabled(name: &str, fields: &mut HashMap<String, Field>) -> Result<bool, Comm
 }
 
 #[derive(Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "lowercase")]
-enum PromptDisposition {
+pub(crate) enum PromptDisposition {
     Started,
+    Queued,
+    Handled,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum QueuedInputDisposition {
     Queued,
     Handled,
 }
@@ -1042,13 +1051,13 @@ impl Replies {
         };
         match outcome {
             ovo_harness::QueueOutcome::Handled => {
-                Ok(Some(disposition(PromptDisposition::Handled)?))
+                Ok(Some(disposition(QueuedInputDisposition::Handled)?))
             }
             ovo_harness::QueueOutcome::Queued { expansion_error } => {
                 if let Some(error) = expansion_error {
                     self.expansion(error).await;
                 }
-                Ok(Some(disposition(PromptDisposition::Queued)?))
+                Ok(Some(disposition(QueuedInputDisposition::Queued)?))
             }
         }
     }

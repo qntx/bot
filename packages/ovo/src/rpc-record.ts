@@ -345,7 +345,7 @@ const event = tagged<Wire.JsonSessionEvent>({
   agent_settled: payload({ aborted: bool }),
 });
 
-const queued = shape<Wire.QueuedDispositionData>({ disposition: oneOf("queued") });
+const queued = shape<Wire.QueuedDispositionData>({ disposition: oneOf("queued", "handled") });
 const cancelled = shape<Wire.CancelledData>({ cancelled: bool });
 const nodeFields = shape<Omit<Wire.RpcTreeNode, "children"> & { children: unknown[] }>({
   entry: record,
@@ -370,7 +370,7 @@ function treeNode(root: unknown): root is Wire.RpcTreeNode {
 }
 
 const dataChecks: { [K in Command]: Check<RpcData<K>> } = {
-  prompt: shape({ disposition: oneOf("started", "queued") }),
+  prompt: shape({ disposition: oneOf("started", "queued", "handled") }),
   steer: queued,
   follow_up: queued,
   abort: absent,

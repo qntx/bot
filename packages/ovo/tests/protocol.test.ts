@@ -43,7 +43,11 @@ function summarizeResponse(res: RpcResponse): {
     return { kind: "error", command: res.command, detail: msg };
   }
   if (res.command === "prompt") {
-    const disposition: "started" | "queued" = res.data.disposition;
+    const disposition: "started" | "queued" | "handled" = res.data.disposition;
+    return { kind: "success", command: res.command, detail: disposition };
+  }
+  if (res.command === "steer" || res.command === "follow_up") {
+    const disposition: "queued" | "handled" = res.data.disposition;
     return { kind: "success", command: res.command, detail: disposition };
   }
   if (res.command === "fork") {
@@ -81,6 +85,17 @@ function eventChange(
 
 /// parity: SDK-PROTOCOL-TYPES
 describe("protocol types", () => {
+  /// parity: EXT-COMPOSE
+  test.each(["prompt", "steer", "follow_up"] as const)("narrows handled %s", (command) => {
+    const response: RpcResponse = {
+      type: "response",
+      command,
+      success: true,
+      data: { disposition: "handled" },
+    };
+    expect(summarizeResponse(response).detail).toBe("handled");
+  });
+
   /// parity: EXT-EVENTS
   test("narrows the selected text only for applied forks", () => {
     const fork = { command: "fork", type: "response", success: true } as const;

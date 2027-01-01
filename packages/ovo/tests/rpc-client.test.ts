@@ -390,6 +390,27 @@ describe("OvoRpcClient", () => {
     expect(harness.clientWritable.locked).toBe(false);
   });
 
+  /// parity: EXT-COMPOSE
+  test.each([
+    ["prompt", "prompt", "handled"],
+    ["steer", "steer", "handled"],
+    ["followUp", "follow_up", "handled"],
+    ["promptAndWait", "prompt", []],
+  ] as const)(
+    "completes handled %s without settlement and accepts abort",
+    async (method, type, expected) => {
+      vi.useFakeTimers();
+      const h = createHarness();
+      const result = h.client[method]("first");
+      await expect(h.readCommand()).resolves.toStrictEqual({ type, id: "req_1", message: "first" });
+      await h.sendJson(reply("req_1", type, { disposition: "handled" }));
+      await expect(result).resolves.toStrictEqual(expected);
+      expect(vi.getTimerCount()).toBe(0);
+      await roundTrip(h, h.client.abort(), { id: "req_2", type: "abort" });
+      await h.client.close();
+    },
+  );
+
   /// parity: EXT-EVENTS
   test.each([{ cancelled: true }, { cancelled: false, text: "root" }])(
     "keeps the connection open after a fork reply %j",
