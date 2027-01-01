@@ -214,15 +214,7 @@ fn recorded_event(event: &AssistantMessageEvent, partial: &AssistantMessage) -> 
             let mut value: Value = ovo_ai::json::to_string(event)
                 .and_then(|text| ovo_ai::json::from_str(&text))
                 .unwrap_or_else(|error| panic!("event: {error}"));
-            let mut partial: Value =
-                ovo_ai::json::to_string(&Message::Assistant(Box::new(partial.clone())))
-                    .and_then(|text| ovo_ai::json::from_str(&text))
-                    .unwrap_or_else(|error| panic!("partial: {error}"));
-            partial
-                .as_object_mut()
-                .unwrap_or_else(|| panic!("partial object"))
-                .shift_remove("timestamp");
-            let block = partial
+            let block = super::support::recorded_partial(partial)
                 .get("content")
                 .and_then(Value::as_array)
                 .and_then(|content| content.get(*content_index))

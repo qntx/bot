@@ -25,20 +25,24 @@ pub(super) fn recorded(event: &AssistantMessageEvent, partial: &AssistantMessage
             json!({ "type": value["type"], "reason": value["reason"] })
         }
         AssistantMessageEvent::ToolcallStart { .. } => {
-            let mut partial: Value =
-                ovo_ai::json::to_string(&Message::Assistant(Box::new(partial.clone())))
-                    .and_then(|text| ovo_ai::json::from_str(&text))
-                    .unwrap_or_else(|e| panic!("partial: {e}"));
-            if let Some(object) = partial.as_object_mut() {
-                object.shift_remove("timestamp");
-            }
-            if let Some(object) = value.as_object_mut() {
-                object.insert(String::from("partial"), partial);
-            }
+            value["partial"] = recorded_partial(partial);
             value
         }
         _ => value,
     }
+}
+
+#[cfg(feature = "http")]
+pub(super) fn recorded_partial(partial: &AssistantMessage) -> Value {
+    let mut snapshot: Value =
+        ovo_ai::json::to_string(&Message::Assistant(Box::new(partial.clone())))
+            .and_then(|text| ovo_ai::json::from_str(&text))
+            .unwrap_or_else(|e| panic!("partial: {e}"));
+    snapshot
+        .as_object_mut()
+        .unwrap_or_else(|| panic!("partial object"))
+        .shift_remove("timestamp");
+    snapshot
 }
 
 /// Apply a vector case's `payloadPatch` (`delete` then `set` in JS order) to
