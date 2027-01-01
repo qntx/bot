@@ -1117,6 +1117,14 @@ enum JsonAssistantMessageEvent {
     },
 }
 
+#[derive(Serialize, Type)]
+#[serde(tag = "source", rename_all = "camelCase")]
+#[allow(dead_code, reason = "wire schema definition for specta export")]
+enum SummarizationRetrySource {
+    BranchSummary,
+    Compaction { reason: CompactionReason },
+}
+
 /// Wire schema for `JsonSessionEvent` (all 23 RPC/JSON-mode events).
 #[derive(Serialize, Type)]
 #[serde(tag = "type")]
@@ -1184,7 +1192,7 @@ enum JsonSessionEvent {
     #[serde(rename = "entry_appended")]
     EntryAppended { entry: Map<String, Value> },
     #[serde(rename = "thinking_level_changed")]
-    ThinkingLevelChanged { level: String },
+    ThinkingLevelChanged { level: ModelThinkingLevel },
     #[serde(rename = "compaction_start")]
     CompactionStart { reason: CompactionReason },
     #[serde(rename = "compaction_end", rename_all = "camelCase")]
@@ -1205,11 +1213,7 @@ enum JsonSessionEvent {
         error_message: String,
     },
     #[serde(rename = "summarization_retry_attempt_start")]
-    SummarizationRetryAttemptStart {
-        source: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        reason: Option<CompactionReason>,
-    },
+    SummarizationRetryAttemptStart(SummarizationRetrySource),
     #[serde(rename = "summarization_retry_finished")]
     SummarizationRetryFinished,
     #[serde(rename = "session_info_changed")]

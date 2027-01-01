@@ -1,7 +1,9 @@
 import { describe, expect, test } from "vite-plus/test";
 
 import type {
+  CompactionReason,
   JsonSessionEvent,
+  ModelThinkingLevel,
   RpcCommand,
   RpcResponse,
   RpcSessionState,
@@ -55,6 +57,22 @@ function summarizeResponse(res: RpcResponse): {
     return { kind: "success", command: res.command, detail: String("data" in res) };
   }
   return { kind: "success", command: res.command, detail: "ok" };
+}
+
+function eventChange(
+  event: JsonSessionEvent,
+): CompactionReason | ModelThinkingLevel | "branchSummary" | undefined {
+  if (event.type === "thinking_level_changed") {
+    return event.level;
+  }
+  if (event.type === "summarization_retry_attempt_start") {
+    if (event.source === "compaction") {
+      const reason: CompactionReason = event.reason;
+      return reason;
+    }
+    return event.source;
+  }
+  return undefined;
 }
 
 /// parity: SDK-PROTOCOL-TYPES
@@ -341,7 +359,23 @@ describe("protocol types", () => {
     expect(summaries.find((entry) => entry.command === "cycle_model")?.detail).toBe("null");
     expect(summaries.find((entry) => entry.command === "abort")?.detail).toBe("false");
 
+    const retry = "summarization_retry_attempt_start";
+    const invalidEvents: JsonSessionEvent[] = [
+      // @ts-expect-error -- only levels emitted by model selection are valid
+      { type: "thinking_level_changed", level: "bogus" },
+      // @ts-expect-error -- compaction always carries its trigger
+      { type: retry, source: "compaction" },
+      // @ts-expect-error -- a branch summary has no compaction trigger
+      { type: retry, source: "branchSummary", reason: "manual" },
+      // @ts-expect-error -- retry sources are a closed set
+      { type: retry, source: "other" },
+    ];
+    expect(invalidEvents).toHaveLength(4);
+
     const events: JsonSessionEvent[] = [
+      { type: "thinking_level_changed", level: "high" },
+      { type: retry, source: "compaction", reason: "threshold" },
+      { type: retry, source: "branchSummary" },
       { type: "agent_start" },
       { type: "turn_start" },
       {
@@ -381,5 +415,10 @@ describe("protocol types", () => {
       { type: "agent_settled", aborted: false },
     ];
     expect(events.map((event) => event.type)).toContain("agent_settled");
+    expect(events.slice(0, 3).map(eventChange)).toStrictEqual([
+      "high",
+      "threshold",
+      "branchSummary",
+    ]);
   });
 });
