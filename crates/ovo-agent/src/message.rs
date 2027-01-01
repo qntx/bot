@@ -206,7 +206,7 @@ impl specta::Type for AgentMessage {
         #[serde(rename = "AgentMessage", untagged)]
         #[allow(dead_code, reason = "wire schema definition for specta export")]
         enum AgentMessageWire {
-            Llm(Message),
+            Llm(Box<Message>),
             Custom(CustomAgentMessage),
         }
         AgentMessageWire::definition(types)

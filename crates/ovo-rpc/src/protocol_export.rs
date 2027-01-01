@@ -97,9 +97,11 @@ fn rewrite_numbers(dt: &mut DataType) {
         ) => {
             *dt = DataType::Reference(specta_typescript::define("number"));
         }
-        DataType::Primitive(_) | DataType::Generic(_) => {}
+        DataType::Primitive(_)
+        | DataType::Generic(_)
+        | DataType::Reference(Reference::Opaque(_)) => {}
         DataType::Reference(Reference::Named(named)) => match &mut named.inner {
-            NamedReferenceType::Inline { dt, .. } => rewrite_numbers(dt),
+            NamedReferenceType::Inline { dt: inner, .. } => rewrite_numbers(inner),
             NamedReferenceType::Reference { generics, .. } => {
                 for (_, ty) in generics {
                     rewrite_numbers(ty);
@@ -107,7 +109,6 @@ fn rewrite_numbers(dt: &mut DataType) {
             }
             NamedReferenceType::Recursive(_) => {}
         },
-        DataType::Reference(Reference::Opaque(_)) => {}
         DataType::List(list) => rewrite_numbers(&mut list.ty),
         DataType::Map(map) => {
             rewrite_numbers(map.key_ty_mut());
@@ -162,9 +163,9 @@ fn rewrite_fields(fields: &mut Fields) {
 pub fn render_types(types: &Types) -> Result<String, ProtocolExportError> {
     let mut seen = BTreeSet::new();
     for ndt in types.into_unsorted_iter() {
-        let name = ndt.name.to_string();
-        if !seen.insert(name.clone()) {
-            return Err(ProtocolExportError::DuplicateTypeName(name));
+        let name = ndt.name.as_ref();
+        if !seen.insert(name) {
+            return Err(ProtocolExportError::DuplicateTypeName(name.to_owned()));
         }
     }
     let rendered = Typescript::new()
@@ -376,6 +377,10 @@ struct RpcTreeNode {
     label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     label_timestamp: Option<String>,
+    #[expect(
+        clippy::use_self,
+        reason = "specta derive wraps definitions in an inner scope where Self fails with E0401"
+    )]
     children: Vec<RpcTreeNode>,
 }
 
@@ -704,7 +709,7 @@ enum RpcResponse {
         command: (),
         #[specta(type = LiteralTrue)]
         success: (),
-        data: RpcSessionState,
+        data: Box<RpcSessionState>,
     },
     SetModel {
         #[specta(optional)]
@@ -715,7 +720,7 @@ enum RpcResponse {
         command: (),
         #[specta(type = LiteralTrue)]
         success: (),
-        data: Model,
+        data: Box<Model>,
     },
     CycleModel {
         #[specta(optional)]
@@ -726,7 +731,7 @@ enum RpcResponse {
         command: (),
         #[specta(type = LiteralTrue)]
         success: (),
-        data: Option<CycledModelData>,
+        data: Option<Box<CycledModelData>>,
     },
     GetAvailableModels {
         #[specta(optional)]
@@ -800,7 +805,7 @@ enum RpcResponse {
         command: (),
         #[specta(type = LiteralTrue)]
         success: (),
-        data: CompactionResult,
+        data: Box<CompactionResult>,
     },
     SetAutoCompaction {
         #[specta(optional)]
@@ -841,7 +846,7 @@ enum RpcResponse {
         command: (),
         #[specta(type = LiteralTrue)]
         success: (),
-        data: BashResult,
+        data: Box<BashResult>,
     },
     AbortBash {
         #[specta(optional)]
@@ -862,7 +867,7 @@ enum RpcResponse {
         command: (),
         #[specta(type = LiteralTrue)]
         success: (),
-        data: SessionStats,
+        data: Box<SessionStats>,
     },
     ExportHtml {
         #[specta(optional)]
@@ -1098,17 +1103,17 @@ enum JsonAssistantMessageEvent {
     #[serde(rename = "toolcall_end", rename_all = "camelCase")]
     ToolcallEnd {
         content_index: usize,
-        tool_call: JsonToolCallBlock,
+        tool_call: Box<JsonToolCallBlock>,
     },
     #[serde(rename = "done")]
     Done {
         reason: DoneReason,
-        message: JsonAssistantSnapshot,
+        message: Box<JsonAssistantSnapshot>,
     },
     #[serde(rename = "error")]
     Error {
         reason: ErrorReason,
-        error: JsonAssistantSnapshot,
+        error: Box<JsonAssistantSnapshot>,
     },
 }
 
@@ -1128,18 +1133,18 @@ enum JsonSessionEvent {
     TurnStart,
     #[serde(rename = "turn_end", rename_all = "camelCase")]
     TurnEnd {
-        message: AgentMessage,
+        message: Box<AgentMessage>,
         tool_results: Vec<JsonToolResultMessage>,
     },
     #[serde(rename = "message_start")]
-    MessageStart { message: AgentMessage },
+    MessageStart { message: Box<AgentMessage> },
     #[serde(rename = "message_update", rename_all = "camelCase")]
     MessageUpdate {
         usage: Usage,
-        assistant_message_event: JsonAssistantMessageEvent,
+        assistant_message_event: Box<JsonAssistantMessageEvent>,
     },
     #[serde(rename = "message_end")]
-    MessageEnd { message: AgentMessage },
+    MessageEnd { message: Box<AgentMessage> },
     #[serde(rename = "tool_execution_start", rename_all = "camelCase")]
     ToolExecutionStart {
         tool_call_id: String,
@@ -1151,13 +1156,13 @@ enum JsonSessionEvent {
         tool_call_id: String,
         tool_name: String,
         args: Value,
-        partial_result: AgentToolResult,
+        partial_result: Box<AgentToolResult>,
     },
     #[serde(rename = "tool_execution_end", rename_all = "camelCase")]
     ToolExecutionEnd {
         tool_call_id: String,
         tool_name: String,
-        result: AgentToolResult,
+        result: Box<AgentToolResult>,
         is_error: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         duration_ms: Option<u64>,
@@ -1186,7 +1191,7 @@ enum JsonSessionEvent {
     CompactionEnd {
         reason: CompactionReason,
         #[serde(skip_serializing_if = "Option::is_none")]
-        result: Option<CompactionResult>,
+        result: Option<Box<CompactionResult>>,
         aborted: bool,
         will_retry: bool,
         #[serde(skip_serializing_if = "Option::is_none")]

@@ -21,7 +21,10 @@ const PROTOCOL_PATH: &str = concat!(
 fn protocol_types_are_current() {
     let generated = render_protocol_types().expect("protocol type export failed");
     let repeated = render_protocol_types().expect("repeated protocol type export failed");
-    assert_eq!(generated, repeated, "protocol type export must be deterministic");
+    assert_eq!(
+        generated, repeated,
+        "protocol type export must be deterministic"
+    );
 
     for forbidden in [
         "export type SessionEvent =",
@@ -84,6 +87,10 @@ mod second {
     }
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde serialize_with requires a reference"
+)]
 fn custom_ser<S: serde::Serializer>(_: &u32, s: S) -> Result<S::Ok, S::Error> {
     s.serialize_u32(0)
 }
@@ -110,7 +117,10 @@ fn rejects_duplicate_type_names_and_unmapped_serde() {
 
     let bad_serde = Types::default().register::<UnmappedSerde>();
     assert!(
-        matches!(render_types(&bad_serde), Err(ProtocolExportError::Export(_))),
+        matches!(
+            render_types(&bad_serde),
+            Err(ProtocolExportError::Export(_))
+        ),
         "unmapped serde attribute must fail"
     );
 }
