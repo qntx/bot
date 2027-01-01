@@ -89,13 +89,25 @@ const thinkingPart = (text: string, extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 
+type ScriptedResponse = {
+  status?: number;
+  statusText?: string;
+  body?: string;
+  sse?: string;
+  headers?: Array<[string, string]>;
+  fetchError?: string;
+};
+
 type Case = {
   name: string;
   context?: unknown;
   sse?: string;
   status?: number;
   body?: string;
-  abort?: "before";
+  responses?: ScriptedResponse[];
+  maxRetries?: number;
+  maxRetryDelayMs?: number;
+  abort?: "before" | "on-response";
 };
 
 const CASES: Case[] = [
@@ -244,7 +256,286 @@ const CASES: Case[] = [
       chunk([{ functionCall: { name: "read", args: {} }, thoughtSignature: "c2lnZWQ" }], "STOP"),
     ].join(""),
   },
+  {
+    name: "retry-429-over-cap-61",
+    maxRetries: 1,
+    responses: [
+      {
+        status: 429,
+        headers: [["retry-after", "61"]],
+        body: JSON.stringify({
+          error: { code: 429, message: "first limit", status: "RESOURCE_EXHAUSTED" },
+        }),
+      },
+      {
+        status: 429,
+        headers: [["retry-after", "61"]],
+        body: JSON.stringify({
+          error: { code: 429, message: "second limit", status: "RESOURCE_EXHAUSTED" },
+        }),
+      },
+    ],
+  },
+  {
+    name: "retry-429-over-cap-120",
+    maxRetries: 1,
+    responses: [
+      {
+        status: 429,
+        headers: [["retry-after", "120"]],
+        body: JSON.stringify({
+          error: { code: 429, message: "first limit", status: "RESOURCE_EXHAUSTED" },
+        }),
+      },
+      {
+        status: 429,
+        headers: [["retry-after", "120"]],
+        body: JSON.stringify({
+          error: { code: 429, message: "second limit", status: "RESOURCE_EXHAUSTED" },
+        }),
+      },
+    ],
+  },
+  {
+    name: "retry-429-no-retries",
+    maxRetries: 0,
+    responses: [
+      {
+        status: 429,
+        headers: [["retry-after", "120"]],
+        body: JSON.stringify({
+          error: { code: 429, message: "limit", status: "RESOURCE_EXHAUSTED" },
+        }),
+      },
+    ],
+  },
+  {
+    name: "retry-429-then-success",
+    maxRetries: 1,
+    responses: [
+      {
+        status: 429,
+        headers: [["retry-after", "120"]],
+        body: JSON.stringify({
+          error: { code: 429, message: "limit", status: "RESOURCE_EXHAUSTED" },
+        }),
+      },
+      { sse: chunk([textPart("recovered")], "STOP") },
+    ],
+  },
+  {
+    name: "retry-429-cancel-on-response",
+    maxRetries: 1,
+    abort: "on-response",
+    responses: [
+      {
+        status: 429,
+        body: JSON.stringify({
+          error: { code: 429, message: "limit", status: "RESOURCE_EXHAUSTED" },
+        }),
+      },
+      { sse: chunk([textPart("ok")], "STOP") },
+    ],
+  },
+  {
+    name: "retry-status-408-then-success",
+    maxRetries: 1,
+    responses: [
+      {
+        status: 408,
+        body: JSON.stringify({
+          error: { code: 408, message: "timeout", status: "DEADLINE_EXCEEDED" },
+        }),
+      },
+      { sse: chunk([textPart("ok")], "STOP") },
+    ],
+  },
+  {
+    name: "retry-status-409-then-success",
+    maxRetries: 1,
+    responses: [
+      {
+        status: 409,
+        body: JSON.stringify({ error: { code: 409, message: "conflict", status: "ABORTED" } }),
+      },
+      { sse: chunk([textPart("ok")], "STOP") },
+    ],
+  },
+  {
+    name: "retry-status-500-then-success",
+    maxRetries: 1,
+    responses: [
+      {
+        status: 500,
+        body: JSON.stringify({ error: { code: 500, message: "server error", status: "INTERNAL" } }),
+      },
+      { sse: chunk([textPart("ok")], "STOP") },
+    ],
+  },
+  {
+    name: "no-retry-status-400",
+    maxRetries: 1,
+    responses: [
+      {
+        status: 400,
+        body: JSON.stringify({
+          error: { code: 400, message: "bad request", status: "INVALID_ARGUMENT" },
+        }),
+      },
+      { sse: chunk([textPart("ok")], "STOP") },
+    ],
+  },
+  {
+    name: "retry-429-ignores-x-should-retry-false",
+    maxRetries: 1,
+    responses: [
+      {
+        status: 429,
+        headers: [["x-should-retry", "false"]],
+        body: JSON.stringify({
+          error: { code: 429, message: "limit", status: "RESOURCE_EXHAUSTED" },
+        }),
+      },
+      { sse: chunk([textPart("ok")], "STOP") },
+    ],
+  },
+  {
+    name: "retry-429-malformed-json",
+    maxRetries: 1,
+    responses: [
+      {
+        status: 429,
+        headers: [
+          ["content-type", "application/json"],
+          ["retry-after", "1"],
+        ],
+        body: "not json",
+      },
+      { sse: chunk([textPart("ok")], "STOP") },
+    ],
+  },
+  {
+    name: "retry-429-malformed-json-repeated-content-type",
+    maxRetries: 1,
+    responses: [
+      {
+        status: 429,
+        headers: [
+          ["content-type", "text/plain"],
+          ["content-type", "application/json"],
+          ["retry-after", "1"],
+        ],
+        body: "not json",
+      },
+      { sse: chunk([textPart("ok")], "STOP") },
+    ],
+  },
+  {
+    name: "retry-429-bom-0",
+    maxRetries: 1,
+    responses: [
+      {
+        status: 429,
+        body: JSON.stringify({
+          error: { code: 429, message: "limit", status: "RESOURCE_EXHAUSTED" },
+        }),
+      },
+      { sse: chunk([textPart("ok")], "STOP") },
+    ],
+  },
+  {
+    name: "retry-429-bom-1",
+    maxRetries: 1,
+    responses: [
+      {
+        status: 429,
+        body: `\uFEFF${JSON.stringify({ error: { code: 429, message: "limit", status: "RESOURCE_EXHAUSTED" } })}`,
+      },
+      { sse: chunk([textPart("ok")], "STOP") },
+    ],
+  },
+  {
+    name: "retry-429-bom-2",
+    maxRetries: 1,
+    responses: [
+      {
+        status: 429,
+        body: `\uFEFF\uFEFF${JSON.stringify({ error: { code: 429, message: "limit", status: "RESOURCE_EXHAUSTED" } })}`,
+      },
+      { sse: chunk([textPart("ok")], "STOP") },
+    ],
+  },
+  {
+    name: "retry-429-bom-3",
+    maxRetries: 1,
+    responses: [
+      {
+        status: 429,
+        body: `\uFEFF\uFEFF\uFEFF${JSON.stringify({ error: { code: 429, message: "limit", status: "RESOURCE_EXHAUSTED" } })}`,
+      },
+      { sse: chunk([textPart("ok")], "STOP") },
+    ],
+  },
+  {
+    name: "retry-429-text-no-retries",
+    maxRetries: 0,
+    responses: [
+      {
+        status: 429,
+        statusText: "Too Many Requests",
+        headers: [["content-type", "text/plain"]],
+        body: "rate limited",
+      },
+    ],
+  },
+  {
+    name: "retry-429-text-one-retry",
+    maxRetries: 1,
+    responses: [
+      {
+        status: 429,
+        statusText: "Too Many Requests",
+        headers: [["content-type", "text/plain"]],
+        body: "rate limited",
+      },
+      { sse: chunk([textPart("ok")], "STOP") },
+    ],
+  },
+  {
+    name: "sse-error-chunk-no-http-retry",
+    maxRetries: 1,
+    responses: [
+      {
+        sse: `data: ${JSON.stringify({ error: { code: 503, status: "UNAVAILABLE", message: "overloaded" } })}\r\n\r\n`,
+      },
+    ],
+  },
+  {
+    name: "connection-failure-no-retry-even-with-budget",
+    maxRetries: 1,
+    responses: [{ fetchError: "fetch failed" }, { sse: chunk([textPart("ok")], "STOP") }],
+  },
 ];
+
+function respondEntry(entry: ScriptedResponse): Response {
+  const headers = new Headers();
+  if (entry.headers !== undefined) {
+    for (const [name, value] of entry.headers) {
+      headers.append(name, value);
+    }
+  }
+  if (!headers.has("content-type")) {
+    headers.set(
+      "content-type",
+      entry.status === undefined ? "text/event-stream" : "application/json",
+    );
+  }
+  return new Response(entry.status === undefined ? (entry.sse ?? "") : (entry.body ?? ""), {
+    status: entry.status ?? 200,
+    ...(entry.statusText === undefined ? {} : { statusText: entry.statusText }),
+    headers,
+  });
+}
 
 function respond(testCase: Case): Response {
   if (testCase.status !== undefined) {
@@ -302,13 +593,26 @@ function snapshotToolcallStart(stream: StreamResult): void {
 
 const results: Array<Record<string, unknown>> = [];
 for (const testCase of CASES) {
+  let requestCount = 0;
   // oxlint-disable-next-line require-await -- fetch must return a promise; the response is ready
-  const fetch: typeof globalThis.fetch = async () => respond(testCase);
+  const fetch: typeof globalThis.fetch = async () => {
+    const index = requestCount;
+    requestCount += 1;
+    if (testCase.responses !== undefined) {
+      const entry = testCase.responses[Math.min(index, testCase.responses.length - 1)] ?? {};
+      if (entry.fetchError !== undefined) {
+        throw new TypeError(entry.fetchError);
+      }
+      return respondEntry(entry);
+    }
+    return respond(testCase);
+  };
   const controller = new AbortController();
   if (testCase.abort === "before") {
     controller.abort();
   }
   const providerEvents: Array<Record<string, unknown>> = [];
+  const responseCallbacks: Array<{ status: number; headers: Record<string, string> }> = [];
   const stream = streamGoogle(
     MODEL,
     normalizeContext(
@@ -317,9 +621,18 @@ for (const testCase of CASES) {
     ),
     {
       apiKey: "google-test-key",
-      maxRetries: 0,
+      maxRetries: testCase.maxRetries ?? 0,
+      ...(testCase.maxRetryDelayMs === undefined
+        ? {}
+        : { maxRetryDelayMs: testCase.maxRetryDelayMs }),
       fetch,
       signal: controller.signal,
+      onResponse: (metadata: { status: number; headers: Record<string, string> }) => {
+        responseCallbacks.push({ status: metadata.status, headers: metadata.headers });
+        if (testCase.abort === "on-response" && metadata.status >= 400) {
+          controller.abort();
+        }
+      },
       onProviderStreamEvent: (data: Record<string, unknown>) => {
         providerEvents.push(data);
       },
@@ -357,8 +670,17 @@ for (const testCase of CASES) {
     }
     return value;
   };
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- scrub preserves the shape
-  results.push(scrub({ ...testCase, events, providerEvents, message }) as Record<string, unknown>);
+  results.push(
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- scrub preserves the shape
+    scrub({
+      ...testCase,
+      requestCount,
+      responseCallbacks,
+      events,
+      providerEvents,
+      message,
+    }) as Record<string, unknown>,
+  );
 }
 
 const document = {

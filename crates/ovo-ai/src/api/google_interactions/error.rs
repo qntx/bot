@@ -2,13 +2,9 @@
 //! Reduce the complete non-success response before applying retry policy.
 //! Only the selected diagnostic, never quota fields or partial bytes, is public.
 
-mod deadline;
 mod json;
 mod message;
 
-use std::sync::LazyLock;
-
-use regex::Regex;
 use serde_json::Value;
 
 use self::message::{Limit, Message, Rate};
@@ -16,12 +12,13 @@ use crate::http::client::now_ms;
 use crate::http::error_body::{MAX_PROVIDER_ERROR_BODY_CHARS, display_body, truncate_error_text};
 use crate::http::headers::HeaderRecord;
 use crate::http::retry::{
-    RetryDecision, jitter, provider_retry_with_delay, retry_delay_cap_message,
+    RetryDecision, fetch_server_delay_ms, jitter, provider_retry_with_delay,
+    retry_delay_cap_message,
 };
 use crate::options::StreamOptions;
 use crate::stream::AssistantStreamSender;
 use crate::stream::recovery::Recovery;
-use crate::text::{js_number_from_str, js_number_to_string, js_trim_start};
+use crate::text::{js_number_from_str, js_number_to_string};
 
 #[derive(Clone, Copy, Default)]
 enum Reason {
@@ -68,48 +65,21 @@ impl Candidates {
     }
 }
 
-/// pi uses `parseFloat` here, not the whole-string `Number` used for quota.
-/// Only NaN falls through to `Date.parse`; infinity and overflow use backoff.
-fn server_delay_ms(headers: &HeaderRecord, prefix: &Regex) -> Option<f64> {
-    let number = |value: &str| {
-        prefix
-            .find(js_trim_start(value))
-            .map(|m| js_number_from_str(m.as_str()))
-    };
-    if let Some(ms) = headers
-        .get("retry-after-ms")
-        .and_then(number)
-        .filter(|ms| ms.is_finite())
-    {
-        return Some(ms);
-    }
-    let value = headers.get("retry-after")?;
-    let delay = match number(value) {
-        Some(seconds) => seconds * 1000.0,
-        None => deadline::parse(value)? as f64 - now_ms(),
-    };
-    delay.is_finite().then_some(delay)
-}
-
 fn retry_decision(
     status: u16,
     headers: &HeaderRecord,
     base: &StreamOptions,
     attempt: u32,
-) -> Result<RetryDecision, String> {
-    static FLOAT_PREFIX: LazyLock<Result<Regex, regex::Error>> = LazyLock::new(|| {
-        Regex::new(r"^[+-]?(?:Infinity|(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)")
-    });
-    let prefix = FLOAT_PREFIX.as_ref().map_err(ToString::to_string)?;
-    Ok(provider_retry_with_delay(
+) -> RetryDecision {
+    provider_retry_with_delay(
         Some(u32::from(status)),
         headers,
         attempt,
         base.max_retries.unwrap_or_default() - attempt,
         base.max_retry_delay_ms,
-        || server_delay_ms(headers, prefix),
+        || fetch_server_delay_ms(headers, now_ms()),
         &jitter,
-    ))
+    )
 }
 
 pub(super) async fn retry_delay(
@@ -152,7 +122,7 @@ pub(super) async fn retry_delay(
     let decision = if status == 429 && hint.is_some() {
         RetryDecision::GiveUp
     } else {
-        retry_decision(status, headers, base, attempt)?
+        retry_decision(status, headers, base, attempt)
     };
     let (mut diagnostic, mut recovery) = match decision {
         RetryDecision::Retry { delay_ms } => return Ok(delay_ms),
