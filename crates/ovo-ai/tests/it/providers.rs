@@ -109,7 +109,7 @@ fn credential(value: &Value) -> Option<ApiKeyCredential> {
 }
 
 /// An `AuthResult` as pi's resolver returns it.
-fn recorded(result: Option<&AuthResult>) -> Value {
+fn recorded_auth(result: Option<&AuthResult>) -> Value {
     let Some(result) = result else {
         return Value::Null;
     };
@@ -254,7 +254,7 @@ async fn static_chat_credentials() {
                 continue;
             }
             let got = match result {
-                Ok(resolved) => recorded(resolved.as_ref()),
+                Ok(resolved) => recorded_auth(resolved.as_ref()),
                 Err(error) => panic!("{id}/{name}: resolve: {error}"),
             };
             assert!(
@@ -2326,7 +2326,7 @@ async fn cloudflare_workers_resolution_ignores_gateway_id() {
     })
     .await
     .unwrap_or_else(|error| panic!("workers resolve: {error}"));
-    let got = recorded(result.as_ref());
+    let got = recorded_auth(result.as_ref());
     assert!(
         js_value_eq(&got, &resolution["result"]),
         "workers resolution drops the gateway id\n  got:  {got}\n  want: {}",

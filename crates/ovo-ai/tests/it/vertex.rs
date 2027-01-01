@@ -9,6 +9,8 @@ use ovo_ai::api::google_shared::{GoogleApiThinkingLevel, GoogleThinking};
 use ovo_testkit::support::vector;
 use serde_json::{Map, Value};
 
+use super::support::stream_options;
+
 fn thinking_level(level: &str) -> GoogleApiThinkingLevel {
     match level {
         "THINKING_LEVEL_UNSPECIFIED" => GoogleApiThinkingLevel::Unspecified,
@@ -24,14 +26,7 @@ fn thinking_level(level: &str) -> GoogleApiThinkingLevel {
 /// `GoogleVertexOptions` from a vector case's options.
 fn vertex_options(options: &Value) -> ovo_ai::api::google_vertex::GoogleVertexOptions {
     let mut value = ovo_ai::api::google_vertex::GoogleVertexOptions::default();
-    value.base.api_key = options["apiKey"]
-        .as_str()
-        .map(|k| secrecy::SecretString::from(k.to_owned()));
-    value.base.temperature = options["temperature"].as_f64();
-    value.base.max_tokens = options["maxTokens"].as_u64();
-    value.base.session_id = options["sessionId"].as_str().map(str::to_owned);
-    value.base.headers = options["headers"].as_object().cloned();
-    value.base.env = options["env"].as_object().cloned();
+    value.base = stream_options(options);
     value.project = options["project"].as_str().map(str::to_owned);
     value.location = options["location"].as_str().map(str::to_owned);
     value.tool_choice = options["toolChoice"].as_str().map(str::to_owned);
@@ -80,17 +75,8 @@ fn payload_hook(case: &Value) -> Option<ovo_ai::options::OnPayload> {
 
 /// `SimpleStreamOptions` from a vector case's options.
 fn simple_options(options: &Value) -> ovo_ai::options::SimpleStreamOptions {
-    let mut base = ovo_ai::options::StreamOptions::default();
-    base.api_key = options["apiKey"]
-        .as_str()
-        .map(|k| secrecy::SecretString::from(k.to_owned()));
-    base.temperature = options["temperature"].as_f64();
-    base.max_tokens = options["maxTokens"].as_u64();
-    base.session_id = options["sessionId"].as_str().map(str::to_owned);
-    base.headers = options["headers"].as_object().cloned();
-    base.env = options["env"].as_object().cloned();
     let mut value = ovo_ai::options::SimpleStreamOptions::default();
-    value.base = base;
+    value.base = stream_options(options);
     value.reasoning = options
         .get("reasoning")
         .and_then(|level| serde_json::from_value(level.clone()).ok());

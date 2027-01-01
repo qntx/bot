@@ -206,37 +206,27 @@ fn base_options(case: &Value) -> StreamOptions {
     options
 }
 
-fn recorded(event: &AssistantMessageEvent, partial: &AssistantMessage) -> Value {
-    let value: Value = ovo_ai::json::to_string(event)
-        .and_then(|text| ovo_ai::json::from_str(&text))
-        .unwrap_or_else(|error| panic!("event: {error}"));
+fn recorded_event(event: &AssistantMessageEvent, partial: &AssistantMessage) -> Value {
     match event {
-        AssistantMessageEvent::Done { .. } | AssistantMessageEvent::Error { .. } => {
-            json!({ "type": value["type"], "reason": value["reason"] })
-        }
         AssistantMessageEvent::ToolcallStart { content_index }
         | AssistantMessageEvent::ToolcallDelta { content_index, .. }
         | AssistantMessageEvent::ToolcallEnd { content_index, .. } => {
-            let mut partial: Value =
-                ovo_ai::json::to_string(&Message::Assistant(Box::new(partial.clone())))
-                    .and_then(|text| ovo_ai::json::from_str(&text))
-                    .unwrap_or_else(|error| panic!("partial: {error}"));
-            partial
-                .as_object_mut()
-                .unwrap_or_else(|| panic!("partial object"))
-                .shift_remove("timestamp");
-            let block = partial
+            let mut value: Value = ovo_ai::json::to_string(event)
+                .and_then(|text| ovo_ai::json::from_str(&text))
+                .unwrap_or_else(|error| panic!("event: {error}"));
+            let block = super::support::recorded_partial(partial)
                 .get("content")
                 .and_then(Value::as_array)
                 .and_then(|content| content.get(*content_index))
                 .cloned()
                 .unwrap_or(Value::Null);
-            let mut fields = value.as_object().cloned().unwrap_or_default();
-            fields.shift_remove("partial");
-            fields.insert("block".into(), block);
-            Value::Object(fields)
+            if let Some(fields) = value.as_object_mut() {
+                fields.shift_remove("partial");
+                fields.insert("block".into(), block);
+            }
+            value
         }
-        _ => value,
+        _ => super::support::recorded(event, partial),
     }
 }
 
@@ -377,7 +367,7 @@ async fn run_case(vectors: &Value, case: &Value) {
     };
     let mut events = Vec::new();
     while let Some(event) = stream.next().await {
-        events.push(recorded(&event, stream.partial()));
+        events.push(recorded_event(&event, stream.partial()));
     }
     let mut message = message_value(stream.result().await);
     let mut expected_message = case["message"].clone();
