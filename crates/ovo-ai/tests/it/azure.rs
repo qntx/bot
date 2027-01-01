@@ -9,7 +9,7 @@ use futures::StreamExt;
 use ovo_ai::api::azure_openai_responses::{AzureOpenAiResponsesApi, AzureOpenAiResponsesOptions};
 use ovo_ai::auth::env::{Env, MapEnv};
 use ovo_ai::http::client::{HttpClient, HttpClientConfig};
-use ovo_ai::options::{CacheRetention, SimpleStreamOptions, StreamOptions};
+use ovo_ai::options::{SimpleStreamOptions, StreamOptions};
 use ovo_ai::provider::Provider;
 use ovo_ai::transcript::normalize_context;
 use ovo_ai::types::context::Context;
@@ -19,37 +19,14 @@ use serde_json::{Map, Value};
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+use super::support::{expected_header_pairs, header_pairs, stream_options};
+
 fn vectors() -> Vec<Value> {
     vector_cases("vectors/ai/azure-request.json")
 }
 
 fn http() -> Arc<HttpClient> {
     Arc::new(HttpClient::new(HttpClientConfig::default()))
-}
-
-/// The stream option fields the vectors set.
-fn stream_options(options: &Value) -> StreamOptions {
-    let mut value = StreamOptions::default();
-    value.api_key = options["apiKey"]
-        .as_str()
-        .map(|key| secrecy::SecretString::from(key.to_owned()));
-    value.temperature = options["temperature"].as_f64();
-    value.max_tokens = options["maxTokens"].as_u64();
-    value.max_retries = options["maxRetries"]
-        .as_u64()
-        .and_then(|count| u32::try_from(count).ok());
-    value.cache_retention = options["cacheRetention"]
-        .as_str()
-        .map(|retention| match retention {
-            "long" => CacheRetention::Long,
-            "none" => CacheRetention::None,
-            _ => CacheRetention::Short,
-        });
-    value.session_id = options["sessionId"].as_str().map(str::to_owned);
-    value.env = options["env"].as_object().cloned();
-    value.headers = options["headers"].as_object().cloned();
-    value.sampling_params = options["samplingParams"].as_object().cloned();
-    value
 }
 
 fn decoded<T: serde::de::DeserializeOwned>(options: &Value, key: &str) -> Option<T> {
@@ -153,32 +130,6 @@ fn model_and_context(case: &Value) -> (Model, Context) {
     (model, context)
 }
 
-fn header_pairs(headers: &Map<String, Value>, skip_user_agent: bool) -> Vec<(String, String)> {
-    let mut pairs: Vec<(String, String)> = headers
-        .iter()
-        .filter(|(name, _)| !skip_user_agent || !name.eq_ignore_ascii_case("user-agent"))
-        .map(|(name, value)| {
-            (
-                name.to_lowercase(),
-                value.as_str().unwrap_or_default().to_owned(),
-            )
-        })
-        .collect();
-    pairs.sort();
-    pairs
-}
-
-fn expected_header_pairs(request: &Value) -> Vec<(String, String)> {
-    let mut pairs: Vec<(String, String)> = request["headers"]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .map(|(name, value)| (name.clone(), value.as_str().unwrap_or_default().to_owned()))
-        .collect();
-    pairs.sort();
-    pairs
-}
-
 fn assert_hook_seen(case: &Value, hook_seen: &Arc<Mutex<Vec<Value>>>) {
     let name = case["name"].as_str().unwrap_or("?");
     if let Some(expected_hook) = case.get("hookSeen") {
@@ -231,7 +182,7 @@ async fn replay_responses(case: &Value) {
     let expected = expected_header_pairs(&case["request"]);
     let keeps_user_agent = expected.iter().any(|(header, _)| header == "user-agent");
     assert_eq!(
-        header_pairs(&request.headers, !keeps_user_agent),
+        header_pairs(&request.headers, keeps_user_agent),
         expected,
         "{name}: headers"
     );

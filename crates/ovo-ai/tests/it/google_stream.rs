@@ -21,6 +21,7 @@ use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::provider_retry::{self, GOOGLE};
+use super::support::{recorded, scrub_google};
 
 #[tokio::test]
 async fn google_retry_error_redacts_effective_key() {
@@ -92,81 +93,6 @@ async fn google_retry_error_redacts_effective_key_in_header_names() {
 async fn google_retry_error_redacts_effective_key_in_fetch_bytes() {
     for api in GOOGLE {
         provider_retry::fetch_bytes(api).await;
-    }
-}
-
-/// An event as the generator records it: terminal events keep type and reason.
-fn recorded(
-    event: &AssistantMessageEvent,
-    partial: &ovo_ai::types::message::AssistantMessage,
-) -> Value {
-    let mut value: Value = ovo_ai::json::to_string(event)
-        .and_then(|text| ovo_ai::json::from_str(&text))
-        .unwrap_or_else(|e| panic!("event: {e}"));
-    match event {
-        AssistantMessageEvent::Done { .. } | AssistantMessageEvent::Error { .. } => {
-            serde_json::json!({ "type": value["type"], "reason": value["reason"] })
-        }
-        AssistantMessageEvent::ToolcallStart { .. } => {
-            let mut partial: Value =
-                ovo_ai::json::to_string(&Message::Assistant(Box::new(partial.clone())))
-                    .and_then(|text| ovo_ai::json::from_str(&text))
-                    .unwrap_or_else(|e| panic!("partial: {e}"));
-            if let Some(object) = partial.as_object_mut() {
-                object.shift_remove("timestamp");
-            }
-            if let Some(object) = value.as_object_mut() {
-                object.insert(String::from("partial"), partial);
-            }
-            value
-        }
-        _ => value,
-    }
-}
-
-/// The generator scrubs the wall-clock part of adapter-generated tool-call
-/// ids (`<name>_<ms>_<n>`) to `<name>_<ts>_<n>`; apply the same scrub to the
-/// replayed values before comparing. The `sdkHttpResponse` header set is a
-/// transport artifact — the generator's synthetic `Response` carries only
-/// `content-type` while a real server adds `content-length`/`date` — so the
-/// comparison keeps only `content-type`.
-fn scrub(value: &Value) -> Value {
-    match value {
-        Value::Array(entries) => Value::Array(entries.iter().map(scrub).collect()),
-        Value::Object(map) => {
-            if let Some(Value::Object(headers)) = map.get("headers")
-                && map.len() == 1
-                && headers.contains_key("content-type")
-            {
-                // An `sdkHttpResponse` object: keep only `content-type`.
-                let mut kept = serde_json::Map::new();
-                kept.insert(
-                    String::from("headers"),
-                    serde_json::json!({ "content-type": headers["content-type"] }),
-                );
-                return Value::Object(kept);
-            }
-            Value::Object(
-                map.iter()
-                    .map(|(key, entry)| (key.clone(), scrub(entry)))
-                    .collect(),
-            )
-        }
-        Value::String(text) => {
-            let parts: Vec<&str> = text.split('_').collect();
-            if parts.len() == 3
-                && !parts[0].is_empty()
-                && parts[1].chars().all(|c| c.is_ascii_digit())
-                && !parts[1].is_empty()
-                && parts[2].chars().all(|c| c.is_ascii_digit())
-                && !parts[2].is_empty()
-            {
-                Value::String(format!("{}_<ts>_<n>", parts[0]))
-            } else {
-                Value::String(text.clone())
-            }
-        }
-        other => other.clone(),
     }
 }
 
@@ -388,7 +314,7 @@ async fn replay_google_case(case: &Value, default_model: &Value, default_context
         case["requestCount"].as_u64().unwrap_or_default() as usize,
         "{name}: requestCount"
     );
-    let events = scrub(&Value::Array(events));
+    let events = scrub_google(&Value::Array(events));
     let captured_callbacks = response_callbacks
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -487,7 +413,7 @@ fn assert_google_replay_outputs(
         case["events"]
     );
     compare_google_callbacks(name, case, captured_callbacks, events);
-    let captured_events = scrub(&Value::Array(
+    let captured_events = scrub_google(&Value::Array(
         provider_events
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -525,7 +451,7 @@ fn assert_google_replay_outputs(
             obj.insert("errorMessage".into(), Value::from("<connection-error>"));
         }
     }
-    let scrubbed = scrub(&message);
+    let scrubbed = scrub_google(&message);
     assert!(
         js_value_eq(&scrubbed, &expected_message),
         "{name}: message\n  got:  {scrubbed}\n  want: {expected_message}"

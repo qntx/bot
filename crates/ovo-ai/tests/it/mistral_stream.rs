@@ -1,6 +1,6 @@
 //! Native Mistral streaming over local HTTP, compared to pi's mock fetch.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -15,10 +15,12 @@ use ovo_ai::types::context::Context;
 use ovo_ai::types::message::Message;
 use ovo_ai::types::model::{Model, ThinkingLevel};
 use ovo_testkit::support::{js_value_eq, vector};
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio_util::sync::CancellationToken;
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
+
+use super::support::capture_hooks;
 
 fn fixture(url: String) -> (MistralConversationsApi, Model, Context, StreamOptions) {
     let vectors = vector("vectors/ai/mistral-stream.json");
@@ -42,36 +44,6 @@ async fn serve(response: ResponseTemplate) -> MockServer {
         .mount(&server)
         .await;
     server
-}
-
-fn capture_hooks(options: &mut StreamOptions) -> Arc<Mutex<Vec<Value>>> {
-    let hooks = Arc::new(Mutex::new(Vec::new()));
-    let payloads = Arc::clone(&hooks);
-    options.on_payload = Some(Arc::new(move |payload, _| {
-        payloads
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(payload.clone());
-        Box::pin(async { Ok(None) })
-    }));
-    let responses = Arc::clone(&hooks);
-    options.on_response = Some(Arc::new(move |response, _| {
-        let seen = Arc::clone(&responses);
-        let record = json!([response.status, response.headers["x-trace"]]);
-        Box::pin(async move {
-            seen.lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(record);
-        })
-    }));
-    let seen = Arc::clone(&hooks);
-    options.on_provider_stream_event = Some(Arc::new(move |chunk, _| {
-        seen.lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(chunk.clone());
-        Box::pin(async {})
-    }));
-    hooks
 }
 
 /// parity: AI-API-MISTRAL
