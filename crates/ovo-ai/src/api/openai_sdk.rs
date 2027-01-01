@@ -173,7 +173,13 @@ pub(crate) fn endpoint_url_with_default_query(
     } else {
         ordered
             .iter()
-            .map(|(name, value)| format!("{}={}", qs_encode(name), qs_encode(value)))
+            .map(|(name, value)| {
+                format!(
+                    "{}={}",
+                    crate::http::url::rfc3986_encode(name),
+                    crate::http::url::rfc3986_encode(value)
+                )
+            })
             .collect::<Vec<_>>()
             .join("&")
     };
@@ -208,32 +214,6 @@ fn js_object_key_order(pairs: &[(String, String)]) -> Vec<&(String, String)> {
         }
     });
     ordered
-}
-
-/// RFC 3986 percent-encoding used by the `OpenAI` SDK's `qs` query writer.
-fn qs_encode(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                out.push(char::from(byte));
-            }
-            _ => {
-                out.push('%');
-                out.push(hex_digit(byte >> 4));
-                out.push(hex_digit(byte & 0xF));
-            }
-        }
-    }
-    out
-}
-
-fn hex_digit(nibble: u8) -> char {
-    char::from(if nibble < 10 {
-        b'0' + nibble
-    } else {
-        b'A' + (nibble - 10)
-    })
 }
 
 /// The request headers in the order the SDK applies them.

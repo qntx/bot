@@ -82,6 +82,7 @@ mod tests {
     enum End {
         Deadline,
         Replacement,
+        SessionReplacement,
         Shutdown,
         Offline,
         Failure,
@@ -115,7 +116,7 @@ mod tests {
         } else {
             CatalogRefresh::Background
         };
-        let (client, input) = tokio::io::duplex(32);
+        let (mut client, input) = tokio::io::duplex(32);
         let mut errors = vec![];
         let server = run_rpc_mode(
             std::future::ready(Startup::Session(runtime, refresh)),
@@ -147,6 +148,16 @@ mod tests {
                 tokio::time::advance(Duration::from_millis(1)).await;
                 tokio::task::yield_now().await;
                 assert!(context.signal.is_cancelled());
+            } else if end == End::SessionReplacement {
+                use tokio::io::AsyncWriteExt as _;
+                tokio::time::resume();
+                client
+                    .write_all(b"{\"type\":\"new_session\"}\n")
+                    .await
+                    .expect("replace");
+                tokio::time::timeout(Duration::from_secs(3), context.signal.cancelled())
+                    .await
+                    .expect("cancel before EOF");
             } else if end == End::Replacement {
                 session.models().set_provider(local);
                 assert!(context.signal.is_cancelled());
@@ -176,6 +187,7 @@ mod tests {
             End::Deadline,
             End::Shutdown,
             End::Replacement,
+            End::SessionReplacement,
             End::Failure,
         ] {
             check(end).await;

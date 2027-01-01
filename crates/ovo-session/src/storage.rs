@@ -42,7 +42,7 @@ use same_file::is_same_file;
 use serde_json::Value;
 
 use crate::entry::Entry;
-use crate::lines::{is_header, parse_session_lines};
+use crate::lines::{is_header, parse_session_lines, read_session_bytes};
 use crate::list::{ListProgressFn, SessionInfo, read_session_header};
 use crate::paths;
 use crate::session::{
@@ -69,8 +69,21 @@ pub struct CreateOptions {
 pub struct OpenOptions {
     /// Custom session directory for `/new`, `/fork` and `/clone`.
     pub session_dir: Option<PathBuf>,
-    /// Working directory override; the header's `cwd` when `None`.
-    pub cwd: Option<String>,
+    /// Source of the session working directory.
+    pub cwd: OpenCwd,
+}
+
+/// Working directory policy for [`SessionStore::open`].
+#[derive(Default, Clone, Debug)]
+pub enum OpenCwd {
+    /// Require a working directory in the file header.
+    #[default]
+    Header,
+    /// Use this directory even for an existing session.
+    Override(String),
+    /// Require the header for existing files, but use this directory if the
+    /// resolved file is missing. An empty file is not a missing file.
+    IfMissing(String),
 }
 
 /// Options for [`SessionStore::fork_from`].
@@ -268,7 +281,7 @@ pub enum ListError {
 }
 
 enum OpenTarget<'a> {
-    Explicit(Option<String>),
+    Explicit(OpenCwd),
     Recent(&'a Path),
 }
 
@@ -431,22 +444,16 @@ impl SessionStore {
 
     /// Open a specific session file. Blocking.
     ///
-    /// After validation an unterminated final line is repaired with LF. An empty
-    /// file is initialized with a fresh header; a non-empty file that is not
-    /// a session fails with its bytes untouched.
+    /// Existing targets must be regular files. After validation an unterminated
+    /// final line is repaired with LF. With a cwd override, an empty file is
+    /// initialized with a fresh header. Invalid sessions are left untouched.
     ///
     /// # Errors
     /// Returns [`OpenError`] for relative paths, read/write failures,
     /// non-session files, missing cwds, and unsupported versions.
     pub fn open(&self, path: &Path, options: OpenOptions) -> Result<SessionManager, OpenError> {
-        let path = paths::resolve(path).map_err(|error| OpenError::RelativePath(error.0))?;
-        if let Some(cwd) = &options.cwd
-            && paths::resolve(cwd).is_err()
-        {
-            return Err(OpenError::RelativePath(cwd.clone()));
-        }
         self.open_file(
-            &path,
+            path,
             options.session_dir.as_deref(),
             OpenTarget::Explicit(options.cwd),
         )
@@ -459,7 +466,12 @@ impl SessionStore {
         target: OpenTarget<'_>,
     ) -> Result<SessionManager, OpenError> {
         let path = paths::resolve(path).map_err(|error| OpenError::RelativePath(error.0))?;
-        let bytes = match fs::read(&path) {
+        if let OpenTarget::Explicit(OpenCwd::Override(cwd)) = &target
+            && paths::resolve(cwd).is_err()
+        {
+            return Err(OpenError::RelativePath(cwd.clone()));
+        }
+        let bytes = match read_session_bytes(&path) {
             Ok(bytes) => Some(bytes),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(source) => return Err(OpenError::Read { path, source }),
@@ -472,8 +484,10 @@ impl SessionStore {
             };
             let header_cwd = header.get("cwd");
             let cwd = match target {
-                OpenTarget::Explicit(cwd) => cwd
-                    .or_else(|| header_cwd.and_then(Value::as_str).map(str::to_owned))
+                OpenTarget::Explicit(OpenCwd::Override(cwd)) => cwd,
+                OpenTarget::Explicit(OpenCwd::Header | OpenCwd::IfMissing(_)) => header_cwd
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
                     .ok_or_else(|| OpenError::MissingCwd { path: path.clone() })?,
                 // The header scan and the full read may have seen different files.
                 OpenTarget::Recent(project) => {
@@ -501,10 +515,12 @@ impl SessionStore {
             }
             return Ok(self.persisted(session, &path, session_dir, FileStatus::Flushed));
         }
-        let OpenTarget::Explicit(cwd) = target else {
-            return Err(OpenError::NotASession { path });
+        let cwd = match target {
+            OpenTarget::Recent(_) => return Err(OpenError::NotASession { path }),
+            OpenTarget::Explicit(OpenCwd::Override(cwd)) => cwd,
+            OpenTarget::Explicit(OpenCwd::IfMissing(cwd)) if bytes.is_none() => cwd,
+            OpenTarget::Explicit(_) => return Err(OpenError::MissingCwd { path }),
         };
-        let cwd = cwd.ok_or_else(|| OpenError::MissingCwd { path: path.clone() })?;
         let session = Session::new(
             &cwd,
             NewSessionOptions::default(),
@@ -640,7 +656,7 @@ impl SessionStore {
             .map_err(|_| ForkError::RelativePath(target_cwd.to_owned()))?;
         // A missing source file reads as empty upstream (`loadEntriesFromFile`
         // returns []), so it is the empty-source error, not a read error.
-        let bytes = match fs::read(&source) {
+        let bytes = match read_session_bytes(&source) {
             Ok(bytes) => bytes,
             Err(source_error) if source_error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(source_error) => {
@@ -729,7 +745,7 @@ impl SessionStore {
             &file,
             OpenOptions {
                 session_dir: options.session_dir.clone(),
-                cwd: Some(resolved_target.to_string_lossy().into_owned()),
+                cwd: OpenCwd::Override(resolved_target.to_string_lossy().into_owned()),
             },
         )
         .map_err(ForkError::Open)

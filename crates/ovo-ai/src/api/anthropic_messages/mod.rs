@@ -336,7 +336,7 @@ pub(crate) fn get_beta_features(
             String::from("oauth-2025-04-20"),
         ]);
     }
-    if !get_current_tools(messages).is_empty() && !compat.supports_eager_tool_input_streaming {
+    if !compat.supports_eager_tool_input_streaming && !get_current_tools(messages).is_empty() {
         features.push(FINE_GRAINED_TOOL_STREAMING_BETA.to_owned());
     }
     if model.reasoning
@@ -585,12 +585,17 @@ fn assemble_request(
         && resolve_cache_retention(base.cache_retention, base.env.as_ref())
             != CacheRetention::None)
         .then(|| json!({ "type": "create" }));
-    let mut body_params = params.clone();
-    if let Some(thread) = &thread {
-        body_params.insert("thread".into(), thread.clone());
-    }
-    let body =
-        crate::json::to_vec(&Value::Object(body_params)).map_err(|error| error.to_string())?;
+    let body = thread
+        .as_ref()
+        .map_or_else(
+            || crate::json::to_vec(&params),
+            |thread| {
+                let mut body_params = params.clone();
+                body_params.insert("thread".into(), thread.clone());
+                crate::json::to_vec(&body_params)
+            },
+        )
+        .map_err(|error| error.to_string())?;
     let url = format!(
         "{}/v1/messages?beta=true",
         model.base_url.trim_end_matches('/')
@@ -744,14 +749,12 @@ fn insert_thinking_level_messages(
     active_effort: &str,
 ) -> Vec<Value> {
     let marker = |effort: &str| json!({ "role": "system", "content": [], "output_config": { "effort": effort } });
-    let mut messages = Vec::with_capacity(converted.messages.len() + 1);
+    let level_count = converted.assistant_levels.len();
+    let mut levels = converted.assistant_levels.into_iter().peekable();
+    let mut messages = Vec::with_capacity(converted.messages.len() + level_count + 1);
     for (index, message) in converted.messages.into_iter().enumerate() {
-        if let Some((_, effort)) = converted
-            .assistant_levels
-            .iter()
-            .find(|(position, _)| *position == index)
-        {
-            messages.push(marker(effort));
+        if let Some((_, effort)) = levels.next_if(|(position, _)| *position == index) {
+            messages.push(marker(&effort));
         }
         messages.push(message);
     }

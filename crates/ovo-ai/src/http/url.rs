@@ -23,6 +23,29 @@ pub fn public_endpoint(raw: &str) -> Option<String> {
     Some(url.into())
 }
 
+/// RFC 3986 unreserved-byte percent-encoding (`[A-Za-z0-9-._~]`, uppercase hex).
+pub(crate) fn rfc3986_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            out.push('%');
+            out.push(hex_digit(byte >> 4));
+            out.push(hex_digit(byte & 0xF));
+        }
+    }
+    out
+}
+
+fn hex_digit(nibble: u8) -> char {
+    char::from(if nibble < 10 {
+        b'0' + nibble
+    } else {
+        b'A' + (nibble - 10)
+    })
+}
+
 #[cfg(feature = "http")]
 pub(crate) fn redact_url_for_diagnostics(raw: &str) -> String {
     if let Some(endpoint) = public_endpoint(raw) {

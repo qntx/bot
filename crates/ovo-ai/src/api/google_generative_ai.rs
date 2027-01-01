@@ -13,8 +13,7 @@
 use serde_json::{Map, Value};
 
 use super::google_shared::{
-    GoogleThinking, base_request_headers, build_params, get_google_budget,
-    resolve_google_thinking_level, to_google_thinking_level, uses_google_thinking_level, wire,
+    GoogleThinking, base_request_headers, build_params, resolve_simple_options, wire,
 };
 use crate::options::{SimpleStreamOptions, StreamOptions};
 use crate::transcript::TranscriptContext;
@@ -55,58 +54,11 @@ impl GoogleOptions {
         context: &TranscriptContext,
         options: &SimpleStreamOptions,
     ) -> Result<Self, String> {
-        let base = crate::options::build_base_options(model, context, Some(options), None);
-        let tool_choice = options.tool_choice.as_ref().map(|choice| {
-            match choice {
-                crate::types::tool::ToolChoice::Auto => "auto",
-                crate::types::tool::ToolChoice::None => "none",
-            }
-            .to_owned()
-        });
-        let disabled = || GoogleThinking {
-            enabled: false,
-            budget_tokens: None,
-            level: None,
-        };
-        let Some(reasoning) = options.reasoning else {
-            return Ok(Self {
-                base,
-                tool_choice,
-                thinking: Some(disabled()),
-                ..Self::default()
-            });
-        };
-        let clamped = crate::cost::clamp_thinking_level(model, reasoning.into());
-        let Some(level) = clamped.thinking() else {
-            return Ok(Self {
-                base,
-                tool_choice,
-                thinking: Some(disabled()),
-                ..Self::default()
-            });
-        };
-        let resolved = resolve_google_thinking_level(model, level);
-        let thinking = match resolved {
-            Ok(resolved) if uses_google_thinking_level(model) => GoogleThinking {
-                enabled: true,
-                budget_tokens: None,
-                level: Some(to_google_thinking_level(resolved)),
-            },
-            Ok(resolved) => GoogleThinking {
-                enabled: true,
-                budget_tokens: Some(get_google_budget(
-                    model,
-                    resolved,
-                    options.thinking_budgets.as_ref(),
-                )),
-                level: None,
-            },
-            Err(error) => return Err(error),
-        };
+        let resolved = resolve_simple_options(model, context, options)?;
         Ok(Self {
-            base,
-            tool_choice,
-            thinking: Some(thinking),
+            base: resolved.base,
+            tool_choice: resolved.tool_choice,
+            thinking: resolved.thinking,
             ..Self::default()
         })
     }
@@ -306,11 +258,10 @@ mod stream {
             return Err(format!("No API key for provider: {}", model.provider).into());
         }
         let signal = base.signal.clone().unwrap_or_default();
-        let normalized = crate::transcript::collapse_system_messages(context);
-        let request = build_request(model, &normalized, options)?;
+        let request = build_request(model, context, options)?;
         // `onPayload` at upstream's call site: the hook's replacement
         // becomes the params whole (`params = nextParams`).
-        let mut params = Value::Object(request.params.clone());
+        let mut params = Value::Object(request.params);
         if let Some(hook) = &base.on_payload
             && let Some(next) = hook(&params, model).await
         {

@@ -110,8 +110,8 @@ async fn run(
     let request = build_request(model, context, options)?;
     let body = crate::api::stream_support::on_payload_body(
         base,
-        &Value::Object(request.params.clone()),
-        &request.body,
+        &Value::Object(request.params),
+        request.body,
         model,
         crate::api::stream_support::PayloadMerge::ReplaceReadingStream,
         None,
@@ -930,21 +930,8 @@ impl ReasoningDetail {
     /// `isOpenAIReasoningDetail`: a plain object with valid common fields
     /// and one of the three detail types.
     fn parse(value: &Value) -> Option<Self> {
-        let object = value.as_object()?;
-        let field = |name: &str| object.get(name);
-        let valid_common = field("id").is_none_or(|id| id.is_null() || id.is_string())
-            && field("format").is_none_or(Value::is_string)
-            && field("index").is_none_or(Value::is_number);
-        let valid_type = match field("type").and_then(Value::as_str) {
-            Some("reasoning.summary") => field("summary").is_some_and(Value::is_string),
-            Some("reasoning.encrypted") => field("data").is_some_and(Value::is_string),
-            Some("reasoning.text") => {
-                field("text").is_some_and(Value::is_string)
-                    && field("signature").is_none_or(|s| s.is_null() || s.is_string())
-            }
-            _ => false,
-        };
-        (valid_common && valid_type).then(|| Self {
+        let object = super::convert::validated_reasoning_detail(value)?;
+        Some(Self {
             fields: object
                 .iter()
                 .map(|(name, entry)| (name.clone(), Some(entry.clone())))
@@ -987,12 +974,12 @@ impl ReasoningDetail {
 
     /// `target[name] += source[name]` for string fields.
     fn concat(&mut self, source: &Self, name: &str) {
-        let joined = format!(
-            "{}{}",
-            self.get(name).and_then(Value::as_str).unwrap_or_default(),
-            source.get(name).and_then(Value::as_str).unwrap_or_default()
-        );
-        self.set(name, Some(Value::from(joined)));
+        if let Some(addition) = source.get(name).and_then(Value::as_str)
+            && let Some((_, Some(Value::String(existing)))) =
+                self.fields.iter_mut().find(|(field, _)| field == name)
+        {
+            existing.push_str(addition);
+        }
     }
 
     fn to_value(&self) -> Value {
@@ -1008,31 +995,106 @@ impl ReasoningDetail {
 /// `appendOpenAIReasoningDetail`: merge consecutive text or summary deltas
 /// into the last entry, else append.
 fn append_reasoning_detail(details: &mut Vec<ReasoningDetail>, detail: ReasoningDetail) {
-    let merged_field = match (
-        details.last().and_then(ReasoningDetail::kind),
-        detail.kind(),
-    ) {
-        (Some("reasoning.text"), Some("reasoning.text")) => "text",
-        (Some("reasoning.summary"), Some("reasoning.summary")) => "summary",
-        _ => {
-            details.push(detail);
+    if let Some(last) = details.last_mut() {
+        let merged_field = match (last.kind(), detail.kind()) {
+            (Some("reasoning.text"), Some("reasoning.text")) => Some("text"),
+            (Some("reasoning.summary"), Some("reasoning.summary")) => Some("summary"),
+            _ => None,
+        };
+        if let Some(field) = merged_field {
+            last.concat(&detail, field);
+            if field == "text" {
+                last.fill_falsy(&detail, "signature");
+            }
+            last.fill_nullish(&detail, "id");
+            last.fill_falsy(&detail, "format");
+            last.fill_nullish(&detail, "index");
             return;
         }
-    };
-    let Some(last) = details.last_mut() else {
-        return;
-    };
-    last.concat(&detail, merged_field);
-    if merged_field == "text" {
-        last.fill_falsy(&detail, "signature");
     }
-    last.fill_nullish(&detail, "id");
-    last.fill_falsy(&detail, "format");
-    last.fill_nullish(&detail, "index");
+    details.push(detail);
 }
 
 /// `JSON.stringify(streamedReasoningDetails)`.
 fn serialize_reasoning_details(details: &[ReasoningDetail]) -> String {
     let values: Vec<Value> = details.iter().map(ReasoningDetail::to_value).collect();
     crate::json::to_string(&values).unwrap_or_default()
+}
+
+#[cfg(test)]
+#[expect(clippy::panic, reason = "test code asserts freely")]
+mod tests {
+    use serde_json::json;
+
+    use super::{ReasoningDetail, append_reasoning_detail};
+
+    #[test]
+    fn reasoning_detail_parse_rejects_missing_or_invalid_payloads() {
+        for invalid in [
+            json!({ "type": "reasoning.text" }),
+            json!({ "type": "reasoning.text", "text": 1 }),
+            json!({ "type": "reasoning.summary" }),
+            json!({ "type": "reasoning.summary", "summary": null }),
+            json!("not-an-object"),
+        ] {
+            assert!(
+                ReasoningDetail::parse(&invalid).is_none(),
+                "expected {invalid} to be rejected"
+            );
+        }
+        assert!(
+            ReasoningDetail::parse(&json!({ "type": "reasoning.text", "text": "a" })).is_some()
+        );
+        assert!(
+            ReasoningDetail::parse(&json!({ "type": "reasoning.summary", "summary": "s1" }))
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn reasoning_detail_concat_merges_in_place_without_synthesizing_missing_fields() {
+        let Some(text_a) =
+            ReasoningDetail::parse(&json!({ "type": "reasoning.text", "text": "a" }))
+        else {
+            panic!("valid text detail a should parse");
+        };
+        let Some(text_b) =
+            ReasoningDetail::parse(&json!({ "type": "reasoning.text", "text": "b" }))
+        else {
+            panic!("valid text detail b should parse");
+        };
+        let mut merged_text = vec![text_a.clone()];
+        append_reasoning_detail(&mut merged_text, text_b);
+        assert_eq!(merged_text.len(), 1);
+        assert_eq!(
+            merged_text.first().map(ReasoningDetail::to_value),
+            Some(json!({ "type": "reasoning.text", "text": "ab" }))
+        );
+
+        let Some(summary_1) =
+            ReasoningDetail::parse(&json!({ "type": "reasoning.summary", "summary": "s1" }))
+        else {
+            panic!("valid summary detail s1 should parse");
+        };
+        let Some(summary_2) =
+            ReasoningDetail::parse(&json!({ "type": "reasoning.summary", "summary": "s2" }))
+        else {
+            panic!("valid summary detail s2 should parse");
+        };
+        let mut merged_summary = vec![summary_1.clone()];
+        append_reasoning_detail(&mut merged_summary, summary_2);
+        assert_eq!(merged_summary.len(), 1);
+        assert_eq!(
+            merged_summary.first().map(ReasoningDetail::to_value),
+            Some(json!({ "type": "reasoning.summary", "summary": "s1s2" }))
+        );
+
+        let mut summary = summary_1.clone();
+        summary.concat(&text_a, "text");
+        summary.concat(&summary_1, "text");
+        assert_eq!(
+            summary.to_value(),
+            json!({ "type": "reasoning.summary", "summary": "s1" })
+        );
+    }
 }
