@@ -85,6 +85,11 @@ the same documentation lives at the source of each public surface:
   built-in providers; [`src/catalog.rs`](src/catalog.rs) owns the embedded
   model catalogs. Provider-specific request preparation and options live in
   the adapter modules listed by [`src/api.rs`](src/api.rs).
+- Amazon Bedrock: enable `bedrock` for `providers::amazon_bedrock` and
+  [ConverseStream](src/api/bedrock_converse_stream/mod.rs). Bearer tokens and
+  SigV4 keys use the injected environment. For AWS profiles, SSO or roles,
+  explicitly supply an [`SdkAwsCredentialChain`](src/auth/bedrock.rs) with
+  the host's Smithy HTTP client.
 - Streams and failures: [`src/stream.rs`](src/stream.rs) explains how events
   fold into the final message; [`src/stream/event.rs`](src/stream/event.rs)
   names the wire events and terminal reasons. [`src/options.rs`](src/options.rs)

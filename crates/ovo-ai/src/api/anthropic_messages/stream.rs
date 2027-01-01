@@ -19,9 +19,9 @@ use super::convert::from_claude_code_name;
 use super::{AnthropicMessagesSettings, AnthropicOptions, build_request, is_claude_oauth_token};
 use crate::api::constrained_sampling::is_strict_tool_limit_error_message;
 use crate::api::stream_support::{
-    PayloadMerge, STREAM_CAPACITY, ScopedPost, closed, finish_provider, header_pairs,
-    initial_message, post_provider_json, publish_effort, publish_provider_event, publish_response,
-    send,
+    DeltaEvent, DeltaQueue, Fragment, PayloadMerge, STREAM_CAPACITY, ScopedPost, closed,
+    finish_provider, header_pairs, initial_message, post_provider_json, publish_effort,
+    publish_provider_event, publish_response, send,
 };
 use crate::cost::{apply_openrouter_reported_cost, calculate_cost, is_openrouter_model};
 use crate::http::client::{
@@ -192,7 +192,8 @@ async fn run(
             .as_ref()
             .map_or_default(ExposeSecret::expose_secret),
     );
-    let mut disable_preferred_strict_tools = false;
+    let session = base.session_id.as_deref();
+    let mut disable_preferred_strict_tools = http.exceeded_strict_limit(session);
     let response = loop {
         // `signal.throwIfAborted()` throws the signal's default reason.
         if signal.is_cancelled() {
@@ -240,6 +241,7 @@ async fn run(
             Ok(response) => break response,
             Err(diagnostic) => {
                 // Only a rejected request is downgraded, never a started stream.
+                http.mark_strict_limit(session);
                 disable_preferred_strict_tools = true;
                 sender
                     .strict_fallback(diagnostic)
@@ -262,6 +264,7 @@ async fn run(
     let mut state = EventState::new(model, claude_code_tool_names, &tools);
     let mut events = SseEventStream::new(response.bytes_stream(), EndOfStream::Flush);
     let mut gate = Gate::default();
+    let mut queue = DeltaQueue::new();
     loop {
         let next = tokio::select! {
             biased;
@@ -272,12 +275,16 @@ async fn run(
         };
         let Some(next) = next else { break };
         let (sse, end) = next.map_err(|error| error.to_string())?;
-        if let Some(event) = gate.admit(&sse, end, sender.publication())? {
-            if !publish_provider_event(sender, base, &event, model, signal).await {
-                return Err(TerminalDiagnostic::fixed("Request was aborted").into());
-            }
-            state.apply(&event, sender).await?;
+        let Some(incoming) = gate.admit(&sse, end, sender.publication())? else {
+            continue;
+        };
+        queue.push(incoming, sse.data.len(), sender)?;
+        for event in queue.ready() {
+            state.apply(&event, sender, base, signal).await?;
         }
+    }
+    for event in queue.finish() {
+        state.apply(&event, sender, base, signal).await?;
     }
     gate.finish()?;
     if signal.is_cancelled() {
@@ -442,6 +449,30 @@ impl Gate {
     }
 }
 
+impl DeltaEvent for Value {
+    fn fragment(&mut self) -> Fragment<'_> {
+        let key = self.get("index").and_then(Self::as_u64).unwrap_or(0);
+        let field = match self.get("type").and_then(Self::as_str) {
+            Some("content_block_stop") => return Fragment::End(key),
+            Some("content_block_start") => "content_block",
+            Some("content_block_delta") => "delta",
+            _ => return Fragment::Other,
+        };
+        let Some(part) = self.get_mut(field) else {
+            return Fragment::Other;
+        };
+        let name = match part.get("type").and_then(Self::as_str) {
+            Some("text" | "text_delta") => "text",
+            Some("thinking" | "thinking_delta") => "thinking",
+            _ => return Fragment::Other,
+        };
+        match part.get_mut(name) {
+            Some(Self::String(text)) => Fragment::Text(key, text),
+            _ => Fragment::Other,
+        }
+    }
+}
+
 /// A content block still receiving deltas, keyed by Anthropic's block index.
 #[derive(Debug)]
 enum OpenBlock {
@@ -493,7 +524,12 @@ impl<'a> EventState<'a> {
         &mut self,
         event: &Value,
         sender: &mut AssistantStreamSender,
+        base: &StreamOptions,
+        signal: &CancellationToken,
     ) -> Result<(), ProviderFailure> {
+        if !publish_provider_event(sender, base, event, self.model, signal).await {
+            return Err(TerminalDiagnostic::fixed("Request was aborted").into());
+        }
         match event.get("type").and_then(Value::as_str) {
             Some("message_start") => self.message_start(event, sender).await,
             Some("content_block_start") => return self.block_start(event, sender).await,
@@ -663,7 +699,12 @@ impl<'a> EventState<'a> {
                 };
                 sender.text_end(index, block).await
             }
-            Some(OpenBlock::Thinking { index, block }) => sender.thinking_end(index, block).await,
+            Some(OpenBlock::Thinking { index, mut block }) => {
+                block.thinking_signature = block
+                    .thinking_signature
+                    .filter(|s| sender.redactor().safe_to_replay(s));
+                sender.thinking_end(index, block).await
+            }
             Some(OpenBlock::ToolCall { index }) => sender.toolcall_end(index).await,
             None => Ok(()),
         };

@@ -1,10 +1,9 @@
 // Ported from earendil-works/pi packages/ai/src/api/bedrock-converse-stream.ts (MIT).
-//! The `bedrock-converse-stream` request-preparation and bearer-streaming adapter.
+//! The `bedrock-converse-stream` request-preparation and streaming adapter.
 //!
 //! This module prepares the exact `ConverseStream` path and body bytes.
-//! `BedrockConverseStreamApi` sends them with a bearer token and folds the
-//! binary AWS event stream. Signing and provider registration are separate
-//! surfaces.
+//! `BedrockConverseStreamApi` sends them with bearer or SigV4 authentication
+//! and folds the binary AWS event stream.
 
 mod convert;
 mod stream;

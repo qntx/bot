@@ -105,7 +105,15 @@ enum Redirects {
 #[derive(Default)]
 pub struct HttpClient {
     config: HttpClientConfig,
+    strict_limits: Mutex<StrictLimits>,
     clients: Mutex<HashMap<(Option<url::Url>, Redirects), reqwest::Client>>,
+}
+
+// Anthropic and Bedrock share the same insertion-ordered session memory.
+#[derive(Default)]
+struct StrictLimits {
+    members: std::collections::HashSet<Arc<str>>,
+    order: std::collections::VecDeque<Arc<str>>,
 }
 
 struct Route {
@@ -416,7 +424,34 @@ impl HttpClient {
     pub fn new(config: HttpClientConfig) -> Self {
         Self {
             config,
-            clients: Mutex::new(HashMap::new()),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn exceeded_strict_limit(&self, session: Option<&str>) -> bool {
+        session.is_some_and(|id| {
+            self.strict_limits
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .members
+                .contains(id)
+        })
+    }
+
+    pub(crate) fn mark_strict_limit(&self, session: Option<&str>) {
+        let Some(id) = session else { return };
+        let mut sessions = self
+            .strict_limits
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let key: Arc<str> = id.into();
+        if sessions.members.insert(Arc::clone(&key)) {
+            sessions.order.push_back(key);
+            if sessions.order.len() > 10_000
+                && let Some(oldest) = sessions.order.pop_front()
+            {
+                sessions.members.remove(&oldest);
+            }
         }
     }
 
@@ -1332,6 +1367,24 @@ async fn finish_default_error(
 #[cfg(test)]
 mod unit_tests {
     use super::*;
+
+    /// parity: AI-API-BEDROCK
+    #[test]
+    fn bedrock_strict_sessions_evict_in_insertion_order() {
+        let client = HttpClient::default();
+        client.mark_strict_limit(None);
+        assert!(!client.exceeded_strict_limit(None));
+        for i in 0..10_000 {
+            client.mark_strict_limit(Some(&i.to_string()));
+        }
+        client.mark_strict_limit(Some("0"));
+        assert!(client.exceeded_strict_limit(Some("0")));
+        client.mark_strict_limit(Some("10000"));
+        assert!(!client.exceeded_strict_limit(Some("0")));
+        assert!(client.exceeded_strict_limit(Some("1")));
+        assert!(client.exceeded_strict_limit(Some("10000")));
+        assert!(!HttpClient::default().exceeded_strict_limit(Some("10000")));
+    }
 
     #[test]
     fn format_connection_error_handles_causeless_and_caused() {

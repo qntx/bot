@@ -24,6 +24,116 @@ use crate::types::model::Model;
 /// Bounded capacity of an adapter's event channel.
 pub(super) const STREAM_CAPACITY: usize = 64;
 
+/// Provider hooks and assistant partials must see the same projection. A
+/// later delta can complete an echo, even across interleaved open blocks.
+pub(super) enum Fragment<'a> {
+    Text(u64, &'a mut String),
+    End(u64),
+    Other,
+}
+
+pub(super) trait DeltaEvent {
+    fn fragment(&mut self) -> Fragment<'_>;
+}
+
+struct Held<E> {
+    event: E,
+    bytes: usize,
+    waiting: bool,
+}
+
+pub(super) struct DeltaQueue<E> {
+    held: std::collections::VecDeque<Held<E>>,
+    bytes: usize,
+}
+
+impl<E: DeltaEvent> DeltaQueue<E> {
+    pub(super) const fn new() -> Self {
+        Self {
+            held: std::collections::VecDeque::new(),
+            bytes: 0,
+        }
+    }
+
+    pub(super) fn push(
+        &mut self,
+        mut event: E,
+        bytes: usize,
+        sender: &AssistantStreamSender,
+    ) -> Result<(), String> {
+        // A hostile stream can leave one prefix unresolved and keep sending
+        // unrelated (even empty) records. Bound both payload and overhead.
+        if self.held.len() >= 1024 || bytes > MAX_RESPONSE_BYTES - self.bytes {
+            return Err("Provider delta lookahead limit exceeded".into());
+        }
+        let waiting = match event.fragment() {
+            Fragment::Other => false,
+            Fragment::End(key) => {
+                for (_, waiting) in self.pending(key) {
+                    *waiting = false;
+                }
+                false
+            }
+            Fragment::Text(key, piece) => self.project(key, piece, sender),
+        };
+        self.bytes += bytes;
+        self.held.push_back(Held {
+            event,
+            bytes,
+            waiting,
+        });
+        Ok(())
+    }
+
+    fn pending(&mut self, key: u64) -> impl Iterator<Item = (&mut String, &mut bool)> {
+        self.held
+            .iter_mut()
+            .filter(|item| item.waiting)
+            .filter_map(move |item| match item.event.fragment() {
+                Fragment::Text(index, text) if index == key => Some((text, &mut item.waiting)),
+                _ => None,
+            })
+    }
+
+    fn project(&mut self, key: u64, piece: &mut String, sender: &AssistantStreamSender) -> bool {
+        let mut joined = String::new();
+        for (text, _) in self.pending(key) {
+            joined.push_str(text);
+        }
+        joined.push_str(piece);
+        let display = sender.publication().text(joined.clone());
+        if joined != display {
+            // A match may span several records or change length on decoding.
+            // Keep their envelopes, publishing the replacement only once.
+            for (text, waiting) in self.pending(key) {
+                text.clear();
+                *waiting = false;
+            }
+            *piece = display;
+            return sender.redactor().has_partial_suffix(piece);
+        }
+        let boundary = sender.redactor().delta_boundary(&joined);
+        let mut offset = 0;
+        for (text, waiting) in self.pending(key) {
+            offset += text.len();
+            *waiting = offset > boundary;
+        }
+        boundary < joined.len()
+    }
+
+    pub(super) fn ready(&mut self) -> impl Iterator<Item = E> {
+        let count = self.held.iter().take_while(|item| !item.waiting).count();
+        self.held.drain(..count).map(|item| {
+            self.bytes -= item.bytes;
+            item.event
+        })
+    }
+
+    pub(super) fn finish(self) -> impl Iterator<Item = E> {
+        self.held.into_iter().map(|item| item.event)
+    }
+}
+
 /// The `output` literal upstream adapters start every response from.
 pub(super) fn initial_message(model: &Model) -> AssistantMessage {
     AssistantMessage::empty(model, wall_ms())

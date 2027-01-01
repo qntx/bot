@@ -37,6 +37,9 @@ const ADC_FILE_NAME: &str = "application_default_credentials.json";
 
 fn vectors() -> Vec<Value> {
     vector_cases("vectors/ai/providers.json")
+        .into_iter()
+        .filter(|case| cfg!(feature = "bedrock") || case["id"] != "amazon-bedrock")
+        .collect()
 }
 
 /// The platform-native form of the frozen default-home ADC fixture. The
@@ -902,10 +905,10 @@ async fn replay_api_requests(providers: &[SpecProvider]) {
         // Azure resolves its deployment-specific endpoint at stream time;
         // AI-API-AZURE proves both dispatches, so the generator pins no
         // static capture for it.
-        if provider_id == "azure" {
+        if matches!(provider_id, "azure" | "amazon-bedrock") {
             assert!(
                 case["apiRequests"].is_null(),
-                "azure: no static API capture"
+                "{provider_id}: no static API capture"
             );
             continue;
         }
@@ -1212,7 +1215,9 @@ async fn builtin_providers_dispatch_every_api() {
             // Vertex reaches its adapter too: keyless ADC resolution
             // fails on the missing project before any key check — pi's
             // own error text.
-            let expected = if id == "google-vertex" {
+            let expected = if id == "amazon-bedrock" {
+                String::from("Could not load credentials from any providers")
+            } else if id == "google-vertex" {
                 String::from(
                     "Vertex AI requires a project ID. Set GOOGLE_CLOUD_PROJECT/GCLOUD_PROJECT or pass project in options.",
                 )
@@ -1230,6 +1235,7 @@ async fn builtin_providers_dispatch_every_api() {
             apis.push(api);
         }
         let expected: &[&str] = match id.as_str() {
+            "amazon-bedrock" => &["bedrock-converse-stream"],
             "anthropic" | "minimax" | "minimax-cn" | "vercel-ai-gateway" => &["anthropic-messages"],
             "google" => &["google-generative-ai"],
             "google-vertex" => &["google-vertex"],
@@ -1393,6 +1399,50 @@ fn azure_catalog_preserves_openai_price_tiers() {
     assert_eq!(azure_cost, openai_cost);
 }
 
+/// parity: AI-API-BEDROCK
+#[cfg(feature = "bedrock")]
+#[tokio::test]
+async fn bedrock_auth_precedence() {
+    let server = MockServer::start().await;
+    let marker = format!("probe-{}", server.address().port());
+    let mut create = CreateModelsOptions::default();
+    create.env = Some(Arc::new(MapEnv::new([
+        ("AWS_BEARER_TOKEN_BEDROCK".into(), marker.clone()),
+        ("AWS_PROFILE".into(), "profile".into()),
+        ("AWS_ACCESS_KEY_ID".into(), "ambient-id".into()),
+        ("AWS_SECRET_ACCESS_KEY".into(), "ambient-secret".into()),
+    ])));
+    let models = builtin_models(create, &http()).unwrap_or_else(|_| panic!("providers"));
+    let mut model = models
+        .get_model("amazon-bedrock", "us.anthropic.claude-opus-5-5")
+        .unwrap_or_else(|| panic!("missing Bedrock model"));
+    model.base_url = server.uri();
+    let context =
+        serde_json::from_value(json!({"messages":[{"role":"user","content":"hi","timestamp":0}]}))
+            .unwrap_or_else(|_| panic!("context"));
+    for request in [None, Some("request")] {
+        server.reset().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(&server)
+            .await;
+        let mut options = StreamOptions::default();
+        options.api_key = request.map(Into::into);
+        let result = models
+            .stream(&model, &context, Some(options))
+            .result()
+            .await;
+        assert_eq!(result.stop_reason, StopReason::Error);
+        let captured = server.received_requests().await.unwrap_or_default();
+        assert_eq!(captured.len(), 1);
+        assert!(captured[0].url.path().ends_with("/converse-stream"));
+        assert!(
+            captured[0].headers["authorization"]
+                == format!("Bearer {}", request.unwrap_or(&marker))
+        );
+    }
+}
+
 /// `builtinModels` registers every built-in provider.
 #[test]
 fn builtin_models_registers_every_provider() {
@@ -1407,6 +1457,8 @@ fn builtin_models_registers_every_provider() {
     assert_eq!(
         ids,
         [
+            #[cfg(feature = "bedrock")]
+            "amazon-bedrock",
             "ant-ling",
             "anthropic",
             "azure",
