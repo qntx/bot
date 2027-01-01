@@ -80,6 +80,7 @@ impl SessionFactory for ExtSessionFactory {
                 Arc::new(SystemSources),
                 cwd,
             );
+            options.home = options.cwd.join("home");
             options.extensions = runner;
             let session = ovo_harness::AgentSession::new(options, request.manager).await?;
             Ok(ovo_harness::CreatedSession::new(session, Vec::new()))
@@ -1399,23 +1400,239 @@ async fn extension_tree_leaf() {
     }
 }
 
+#[derive(Default)]
+struct Pause {
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+impl Pause {
+    async fn wait(&self) {
+        self.entered.notify_one();
+        self.release.notified().await;
+    }
+}
+
+/// parity: EXT-COMPOSE
+#[tokio::test]
+async fn extension_input_retirement() {
+    use ovo_ext::{InputAction, InputSource};
+    use ovo_harness::{PromptError, PromptOptions, PromptOutcome, WriteError};
+
+    enum Input {
+        Prompt,
+        Steer,
+        FollowUp,
+    }
+    for behavior in [Input::Prompt, Input::Steer, Input::FollowUp] {
+        let pause = Arc::new(Pause::default());
+        let gate = Arc::clone(&pause);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&calls);
+        let runner = Runner::load(vec![ext("input", move |r| {
+            let current = Arc::new(Mutex::new(String::new()));
+            let id = Arc::clone(&current);
+            r.on(Handler::SessionStart(Box::new(move |event, _| {
+                *id.lock().expect("id") = event.header.id().to_owned();
+                Box::pin(async { Ok(()) })
+            })));
+            let gate = Arc::clone(&gate);
+            r.on(Handler::Input(Box::new(move |_| {
+                let gate = Arc::clone(&gate);
+                Box::pin(async move {
+                    gate.wait().await;
+                    Ok(InputAction::Continue)
+                })
+            })));
+            let log = Arc::clone(&log);
+            r.on(Handler::Input(Box::new(move |_| {
+                log.lock()
+                    .expect("log")
+                    .push(current.lock().expect("id").clone());
+                Box::pin(async { Ok(InputAction::Handled) })
+            })));
+            Ok(())
+        })])
+        .await;
+        let temp = tempfile::tempdir().expect("temp");
+        let faux = super::provider();
+        let mut rt = start_runtime(&temp, &faux, runner.into()).await;
+        let old = Arc::clone(rt.session());
+        let input = async {
+            match behavior {
+                Input::Prompt => old
+                    .prompt("old".into(), PromptOptions::default())
+                    .await
+                    .map(drop),
+                Input::Steer => old
+                    .steer("old".into(), vec![], InputSource::Rpc)
+                    .await
+                    .map(drop),
+                Input::FollowUp => old
+                    .follow_up("old".into(), vec![], InputSource::Rpc)
+                    .await
+                    .map(drop),
+            }
+        };
+        tokio::pin!(input);
+        tokio::select! {
+            () = pause.entered.notified() => {},
+            result = &mut input => panic!("premature input {result:?}"),
+        }
+        rt.new_session(None).await.expect("replace");
+        pause.release.notify_one();
+        let result = input.await;
+        assert!(
+            calls.lock().expect("log").is_empty(),
+            "retired input reached the next listener: {result:?}"
+        );
+        assert!(matches!(
+            result,
+            Err(PromptError::Persist(WriteError::Closed))
+        ));
+        assert_eq!(old.pending_message_count(), 0);
+        assert_eq!(rt.session().pending_message_count(), 0);
+        pause.release.notify_one();
+        assert!(matches!(
+            rt.session()
+                .prompt("new".into(), PromptOptions::default())
+                .await,
+            Ok(PromptOutcome::Handled)
+        ));
+        assert_eq!(*calls.lock().expect("log"), [rt.session().session_id()]);
+        assert_eq!(faux.state.lock().expect("state").call_count, 0);
+        rt.dispose().await;
+    }
+}
+
+/// parity: EXT-EVENTS
+#[tokio::test]
+async fn extension_start_cancel() {
+    use tokio_util::sync::CancellationToken;
+    for discovery in [false, true] {
+        let pause = Arc::new(Pause::default());
+        let gate = Arc::clone(&pause);
+        let stopped = CancellationToken::new();
+        let done = stopped.clone();
+        let quits = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&quits);
+        let runner = Runner::load(vec![ext("startup", move |r| {
+            let token = CancellationToken::new();
+            let worker = token.clone();
+            let done = done.clone();
+            r.on(Handler::SessionStart(Box::new(move |_, _| {
+                let worker = worker.clone();
+                let done = done.clone();
+                Box::pin(async move {
+                    tokio::spawn(async move {
+                        worker.cancelled().await;
+                        done.cancel();
+                    });
+                    Ok(())
+                })
+            })));
+            let gate = Arc::clone(&gate);
+            if discovery {
+                r.on(Handler::ResourcesDiscover(Box::new(move |_| {
+                    let gate = Arc::clone(&gate);
+                    Box::pin(async move {
+                        gate.wait().await;
+                        Ok(ResourcesDiscovery::default())
+                    })
+                })));
+            } else {
+                r.on(Handler::SessionStart(Box::new(move |_, _| {
+                    let gate = Arc::clone(&gate);
+                    Box::pin(async move {
+                        gate.wait().await;
+                        Ok(())
+                    })
+                })));
+            }
+            let log = Arc::clone(&log);
+            r.on(Handler::SessionShutdown(Box::new(move |event| {
+                log.lock().expect("shutdown").push(event.reason);
+                token.cancel();
+                Box::pin(async { Ok(()) })
+            })));
+            Ok(())
+        })])
+        .await;
+        let temp = tempfile::tempdir().expect("temp");
+        let faux = super::provider();
+        tokio::select! {
+            () = pause.entered.notified() => {},
+            _ = start_runtime(&temp, &faux, runner.into()) => panic!("premature handoff"),
+        }
+        pause.release.notify_one();
+        time::timeout(Duration::from_secs(3), stopped.cancelled())
+            .await
+            .expect("startup leaked its worker");
+        assert_eq!(
+            *quits.lock().expect("shutdown"),
+            [SessionShutdownReason::Quit]
+        );
+    }
+}
+
+/// parity: EXT-EVENTS
+#[tokio::test]
+async fn extension_fixed_discovery() {
+    let temp = tempfile::tempdir().expect("temp");
+    for (dir, name) in [
+        ("prompts", "hello"),
+        ("home/prompts", "personal"),
+        (".ovo/prompts", "implicit"),
+    ] {
+        let root = temp.path().join(dir);
+        std::fs::create_dir_all(&root).expect("prompts");
+        std::fs::write(root.join(format!("{name}.md")), name).expect("template");
+    }
+    let runner = Runner::load(vec![ext("fixed", |r| {
+        r.on(Handler::ResourcesDiscover(Box::new(|_| {
+            Box::pin(async {
+                Ok(ResourcesDiscovery {
+                    prompt_paths: vec!["prompts".into(), "~/prompts".into()],
+                    ..ResourcesDiscovery::default()
+                })
+            })
+        })));
+        Ok(())
+    })])
+    .await;
+    let rt = start_runtime(&temp, &super::provider(), runner.into()).await;
+    for reload in [false, true] {
+        if reload {
+            rt.session().reload().await.expect("reload");
+        }
+        let resources = rt.session().resources();
+        assert_eq!(
+            resources
+                .templates
+                .iter()
+                .map(|t| t.content.as_str())
+                .collect::<Vec<_>>(),
+            ["hello", "personal"]
+        );
+    }
+    rt.dispose().await;
+}
+
 /// parity: EXT-EVENTS
 #[tokio::test]
 async fn extension_shutdown_admission() {
-    let entered = Arc::new(tokio::sync::Notify::new());
-    let signal = Arc::clone(&entered);
-    let release = Arc::new(tokio::sync::Notify::new());
-    let wait = Arc::clone(&release);
+    use futures::FutureExt as _;
+
+    let pause = Arc::new(Pause::default());
+    let gate = Arc::clone(&pause);
     let runner = Runner::load(vec![ext("shutdown", move |r| {
-        let signal = Arc::clone(&signal);
-        let wait = Arc::clone(&wait);
+        let gate = Arc::clone(&gate);
         r.on(Handler::SessionShutdown(Box::new(move |ev| {
-            let wait = Arc::clone(&wait);
+            let gate = Arc::clone(&gate);
             let new = ev.reason == SessionShutdownReason::New;
-            signal.notify_one();
             Box::pin(async move {
                 if new {
-                    wait.notified().await;
+                    gate.wait().await;
                 }
                 Ok(())
             })
@@ -1427,9 +1644,27 @@ async fn extension_shutdown_admission() {
     let faux = super::provider();
     faux.set_responses(vec![super::text_message("late")]);
     let mut rt = start_runtime(&temp, &faux, runner.into()).await;
+    prompt_events(&rt).await;
+    let calls_before_shutdown = faux.state.lock().expect("state").call_count;
+    assert_eq!(calls_before_shutdown, 1);
     let old = Arc::clone(rt.session());
+    let file = old.session_file().expect("persisted");
+    let mut observer = old.extensions().observe(8);
+    old.set_session_name("early")
+        .await
+        .expect("admitted rename");
+    // Commit a second rename, but leave its receipt unpolled until after close.
+    let release = super::session_model::hold_writer(&old).await;
+    let mut pending = Box::pin(old.set_session_name("committed"));
+    assert!(pending.as_mut().now_or_never().is_none());
+    release.send(()).expect("release writer");
+    assert_eq!(
+        old.session_name().await.expect("read").as_deref(),
+        Some("committed")
+    );
+    let history = std::fs::read(&file).expect("history");
     let probe = async {
-        entered.notified().await;
+        pause.entered.notified().await;
         let shell = old
             .execute_bash(
                 "echo unexpected".into(),
@@ -1439,7 +1674,12 @@ async fn extension_shutdown_admission() {
         let prompt = old
             .prompt("late".into(), ovo_harness::PromptOptions::default())
             .await;
-        release.notify_one();
+        let rename = old.set_session_name("late").await;
+        pause.release.notify_one();
+        assert!(
+            matches!(rename, Err(ovo_harness::WriteError::Closed)),
+            "late rename: {rename:?}"
+        );
         assert!(prompt.is_err(), "prompt admitted during shutdown");
         assert!(
             matches!(
@@ -1461,9 +1701,25 @@ async fn extension_shutdown_admission() {
         TransitionOutcome::Applied(()),
         "accepted transition"
     );
+    pending.await.expect("committed before retirement");
+    assert_eq!(std::fs::read(file).expect("reopen"), history);
+    for event in [
+        ObservedEvent::SessionInfoChanged {
+            name: Some("early".into()),
+        },
+        ObservedEvent::SessionShutdown(SessionShutdownReason::New),
+        ObservedEvent::SessionStart(SessionStartReason::New),
+        ObservedEvent::ResourcesDiscover(ResourcesDiscoverReason::Startup),
+    ] {
+        assert_eq!(
+            observer.next().now_or_never(),
+            Some(Some(ObserveItem::Event(event)))
+        );
+    }
+    assert!(observer.next().now_or_never().is_none(), "late name event");
     assert_eq!(
         faux.state.lock().expect("state").call_count,
-        0,
+        calls_before_shutdown,
         "late provider call"
     );
     rt.dispose().await;
@@ -1475,6 +1731,53 @@ impl ovo_harness::RebindSession for PendingRebind {
         self.0.notify_one();
         Box::pin(std::future::pending())
     }
+}
+
+/// parity: EXT-EVENTS
+#[tokio::test]
+async fn extension_dispose_rebind() {
+    use futures::FutureExt as _;
+    let pause = Arc::new(Pause::default());
+    let gate = Arc::clone(&pause);
+    let runner = Runner::load(vec![ext("pause", move |r| {
+        let gate = Arc::clone(&gate);
+        r.on(Handler::ResourcesDiscover(Box::new(move |_| {
+            let gate = Arc::clone(&gate);
+            Box::pin(async move {
+                gate.wait().await;
+                Ok(ResourcesDiscovery::default())
+            })
+        })));
+        Ok(())
+    })])
+    .await;
+    pause.release.notify_one();
+    let temp = tempfile::tempdir().expect("temp");
+    let mut rt = start_runtime(&temp, &super::provider(), runner.into()).await;
+    pause.entered.notified().await;
+    let rebind = Arc::new(tokio::sync::Notify::new());
+    rt.set_rebind_session(PendingRebind(Arc::clone(&rebind)));
+    tokio::select! {
+        () = pause.entered.notified() => {},
+        result = rt.new_session(None) => panic!("premature transition: {result:?}"),
+    }
+    let replacement = Arc::clone(rt.session());
+    let mut observer = replacement.extensions().observe(2);
+    pause.release.notify_one();
+    time::timeout(Duration::from_secs(3), rt.dispose())
+        .await
+        .expect("dispose blocked on rebind");
+    assert!(rebind.notified().now_or_never().is_none());
+    assert_eq!(
+        observer.next().now_or_never(),
+        Some(Some(ObserveItem::Event(ObservedEvent::SessionShutdown(
+            SessionShutdownReason::Quit
+        ))))
+    );
+    assert!(matches!(
+        replacement.session_name().await,
+        Err(ovo_harness::WriteError::Closed)
+    ));
 }
 
 /// parity: EXT-EVENTS
@@ -1500,7 +1803,16 @@ async fn extension_rebind_ready() {
             "replacement exposed before initialization"
         );
     }
-    rt.dispose().await;
+    time::timeout(Duration::from_secs(3), rt.dispose())
+        .await
+        .expect("dispose retried rebind");
+    assert!(signal.notified().now_or_never().is_none());
+    assert_eq!(
+        observer.next().now_or_never(),
+        Some(Some(ObserveItem::Event(ObservedEvent::SessionShutdown(
+            SessionShutdownReason::Quit
+        ))))
+    );
 }
 
 struct FakeOps;
@@ -1886,7 +2198,7 @@ async fn extension_audit_regressions() {
             r.on(Handler::BeforeAgentStart(Box::new(move |_| {
                 let n = ti.fetch_add(1, Ordering::SeqCst);
                 let res = match n {
-                    0 | 1 => Ok(BeforeAgentStartResult {
+                    0 | 1 | 3 => Ok(BeforeAgentStartResult {
                         edits: PromptEdits {
                             append_system_prompt: Some("ONCE_RULE".into()),
                             ..PromptEdits::default()
@@ -1909,10 +2221,12 @@ async fn extension_audit_regressions() {
     );
     let temp6 = tempfile::tempdir().expect("tempdir");
     let faux6 = super::provider();
+    let request = Arc::new(Mutex::new(Vec::new()));
     faux6.set_responses(vec![
         super::text_message("a1"),
-        super::text_message("a2"),
-        super::text_message("a3"),
+        capture_request(Arc::clone(&request)),
+        capture_request(Arc::clone(&request)),
+        capture_request(Arc::clone(&request)),
     ]);
     let rt6 = start_runtime(&temp6, &faux6, r6).await;
     let mut p1 = super::support::prompt_run(rt6.session(), "1".into(), Vec::new()).await;
@@ -1929,9 +2243,17 @@ async fn extension_audit_regressions() {
         "append_system_prompt leaked across runs: {}",
         rt6.session().system_prompt()
     );
+    let wire_prompt =
+        || ovo_ai::transcript::get_current_system_prompt(&request.lock().expect("request"));
+    let normal = rt6.session().system_prompt();
+    assert_eq!(wire_prompt(), normal);
     let mut p3 = super::support::prompt_run(rt6.session(), "3".into(), Vec::new()).await;
     let _ = super::collect(&mut p3).await;
     assert_eq!(rt6.session().system_prompt(), "FULL_OVERRIDE");
+    assert_eq!(wire_prompt(), "FULL_OVERRIDE");
+    prompt_events(&rt6).await;
+    assert_eq!(rt6.session().system_prompt(), normal);
+    assert_eq!(wire_prompt(), normal);
     let on_started_called = Arc::new(AtomicBool::new(false));
     let osc = Arc::clone(&on_started_called);
     let mut opts4 = PromptOptions::default();

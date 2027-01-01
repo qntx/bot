@@ -171,8 +171,8 @@ pub(crate) fn bind_request_model(messages: &mut [Message], model: &Model) {
         Message::System(system) => system.sections.as_mut()?.get_mut("model"),
         _ => None,
     });
-    if let Some(section) = current {
-        *section = Value::String(render_model(&SystemPromptModel::from(model)));
+    if let Some(Value::String(section)) = current {
+        *section = render_model(&SystemPromptModel::from(model));
     }
 }
 

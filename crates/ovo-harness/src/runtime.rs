@@ -381,17 +381,17 @@ impl AgentSessionRuntime {
             .create(request)
             .await
             .map_err(RuntimeError::Factory)?;
-        created
-            .session
+        let session = Arc::new(created.session);
+        session
             .start_extensions(
                 ovo_ext::SessionStartReason::Startup,
                 ovo_ext::ResourcesDiscoverReason::Startup,
                 None,
             )
-            .await;
+            .await?;
         Ok(Self {
             current: Arc::new(Installed {
-                session: Arc::new(created.session),
+                session,
                 cwd,
                 diagnostics: created.diagnostics,
             }),
@@ -504,7 +504,7 @@ impl AgentSessionRuntime {
                     ovo_ext::ResourcesDiscoverReason::Startup,
                     previous_file,
                 )
-                .await;
+                .await?;
             publication.finish();
             Ok(Arc::clone(next))
         });
@@ -512,13 +512,20 @@ impl AgentSessionRuntime {
         self.finish_replacement().await
     }
 
-    async fn finish_replacement(&mut self) -> Result<(), RuntimeError> {
+    async fn adopt_replacement(&mut self) -> Result<bool, RuntimeError> {
         let Some(pending) = &mut self.pending else {
-            return Ok(());
+            return Ok(false);
         };
         let result = (&mut pending.worker).await;
         self.pending = None;
         self.current = result.map_err(std::io::Error::other)??;
+        Ok(true)
+    }
+
+    async fn finish_replacement(&mut self) -> Result<(), RuntimeError> {
+        if !self.adopt_replacement().await? {
+            return Ok(());
+        }
         let mut guard = RebindGuard {
             callback: self.rebind_session.take(),
             runtime: self,
@@ -932,9 +939,10 @@ impl AgentSessionRuntime {
         Ok(TransitionOutcome::Applied(()))
     }
 
-    /// Close admission, settle active work, emit `session_shutdown` and join the writer.
+    /// Adopt any committed replacement without rebinding the frontend, then
+    /// close admission, settle active work, emit `session_shutdown` and join the writer.
     pub async fn dispose(mut self) {
-        if self.finish_replacement().await.is_err() {
+        if self.adopt_replacement().await.is_err() {
             return;
         }
         self.session()

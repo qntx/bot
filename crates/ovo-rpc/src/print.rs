@@ -266,12 +266,17 @@ async fn next_event(
     events.next().await.ok_or(ForwardError::Closed)
 }
 
+enum PrintDisposition {
+    NoOutput,
+    CompletedRun,
+}
+
 async fn run_one_prompt(
     session: &AgentSession,
     prompt: PrintPrompt,
     stderr: &SharedStderr,
     stopping: &AtomicBool,
-) -> Result<(), ovo_harness::PromptError> {
+) -> Result<PrintDisposition, ovo_harness::PromptError> {
     let mut options = ovo_harness::PromptOptions::default();
     options.images = prompt.images;
     let disposition = session.prompt(prompt.text, options).await?;
@@ -290,12 +295,14 @@ async fn run_one_prompt(
         // a token to cancel. Abort the new token if startup overlapped it.
         if stopping.load(Ordering::Relaxed) {
             let ((), outcome) = tokio::join!(session.abort(), run.outcome());
-            return outcome;
+            outcome?;
+        } else {
+            while run.next().await.is_some() {}
+            run.outcome().await?;
         }
-        while run.next().await.is_some() {}
-        run.outcome().await?;
+        return Ok(PrintDisposition::CompletedRun);
     }
-    Ok(())
+    Ok(PrintDisposition::NoOutput)
 }
 
 async fn drive_prompt(
@@ -306,14 +313,14 @@ async fn drive_prompt(
     stderr: &SharedStderr,
     signal: &mut watch::Receiver<u8>,
     executor: &ovo_tools::LocalExecutor,
-) -> Result<(), ForwardError> {
+) -> Result<PrintDisposition, ForwardError> {
     let stopping = AtomicBool::new(false);
     let run = run_one_prompt(session, prompt, stderr, &stopping);
     tokio::pin!(run);
     let result = loop {
         tokio::select! {
             biased;
-            _ = signal.changed() => break Ok(()),
+            _ = signal.changed() => break Ok(PrintDisposition::NoOutput),
             event = next_event(subscription, writer) => {
                 let result = match event {
                     Ok(event) => write_session_event(writer, &event).await,
@@ -392,7 +399,7 @@ async fn run_prompts(
     stderr: &SharedStderr,
     signal: &mut watch::Receiver<u8>,
     executor: &ovo_tools::LocalExecutor,
-) -> Result<(), ForwardError> {
+) -> Result<PrintDisposition, ForwardError> {
     // Print mode never replaces its session, so one subscription covers
     // every prompt. Draining it between prompts keeps each settlement in
     // order ahead of the next prompt's events.
@@ -408,6 +415,7 @@ async fn run_prompts(
     } else {
         None
     };
+    let mut disposition = PrintDisposition::NoOutput;
     for prompt in prompts {
         if *signal.borrow() != 0 {
             break;
@@ -423,13 +431,13 @@ async fn run_prompts(
         )
         .await;
         if let Some(stream) = &mut events
-            && matches!(result, Ok(()) | Err(ForwardError::Prompt(_)))
+            && matches!(result, Ok(_) | Err(ForwardError::Prompt(_)))
         {
             drain_subscription(stream, writer).await?;
         }
-        result?;
+        disposition = result?;
     }
-    Ok(())
+    Ok(disposition)
 }
 
 /// Run print mode to completion, dispose the runtime once and flush stdout.
@@ -480,7 +488,7 @@ pub async fn run_print_mode(input: PrintModeInput) -> PrintOutcome {
             }
             exit_code = 1;
         }
-        Ok(()) if mode == PrintMode::Text => {
+        Ok(PrintDisposition::CompletedRun) if mode == PrintMode::Text => {
             let last = runtime.session().last_message();
             let outcome = compute_outcome(last.as_ref());
             if !outcome.stderr.is_empty() {
@@ -489,7 +497,7 @@ pub async fn run_print_mode(input: PrintModeInput) -> PrintOutcome {
             stdout = outcome.stdout;
             exit_code = outcome.exit_code;
         }
-        Ok(()) => {}
+        Ok(_) => {}
     }
     runtime.dispose().await;
     if !stdout.is_empty() && writer.write(stdout).await.is_err() {
@@ -687,6 +695,94 @@ mod tests {
             "timestamp": 0
         }))
         .expect("assistant")
+    }
+
+    struct HandleInput;
+
+    impl ovo_ext::Extension for HandleInput {
+        fn id(&self) -> &str {
+            "handled"
+        }
+
+        fn register<'a>(
+            &'a self,
+            registrar: &'a mut ovo_ext::Registrar,
+        ) -> futures::future::BoxFuture<'a, Result<(), ovo_ext::ExtensionError>> {
+            registrar.on(ovo_ext::Handler::Input(Box::new(|_| {
+                Box::pin(async { Ok(ovo_ext::InputAction::Handled) })
+            })));
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    /// parity: EXT-COMPOSE
+    #[tokio::test]
+    async fn extension_print_handled() {
+        for prior in [
+            assistant("stop", None),
+            assistant("error", Some("old failure")),
+        ] {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let cwd = temp.path();
+            let mut options = ovo_host::HostOptions::new(
+                cwd.to_owned(),
+                ovo_config::AgentDir::new(cwd.join("agent")),
+                Arc::new(ovo_session::SystemSources),
+            );
+            let store = ovo_session::SessionStore::new(
+                options.agent_dir.path(),
+                Arc::clone(&options.sources),
+            );
+            let mut manager = store
+                .create(
+                    &cwd.to_string_lossy(),
+                    ovo_session::CreateOptions::default(),
+                )
+                .expect("session");
+            manager
+                .append(ovo_session::NewEntry::Message(prior.clone()))
+                .expect("history");
+            options.session.mode = ovo_host::SessionMode::Open(
+                manager
+                    .session_file()
+                    .expect("file")
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+            options.extensions.push(Arc::new(HandleInput));
+            let faux = ovo_testkit::faux::faux_provider(ovo_testkit::faux::FauxOptions::default())
+                .expect("faux");
+            let provider = Arc::clone(&faux.provider);
+            options.providers.push(Arc::new(move |models| {
+                models.set_provider(Arc::clone(&provider));
+                Ok(())
+            }));
+            let executor = Arc::new(ovo_tools::LocalExecutor::new());
+            let runtime = ovo_host::start(
+                options,
+                Arc::<ovo_tools::LocalExecutor>::clone(&executor),
+                |_| {},
+            )
+            .await
+            .expect("resume");
+            assert_eq!(runtime.session().last_message(), Some(prior));
+            let (stdout, out) = crate::testutil::Capture::new();
+            let (stderr, err) = crate::testutil::Capture::new();
+            let outcome = run_print_mode(PrintModeInput::new(
+                runtime,
+                executor,
+                tokio::runtime::Handle::current(),
+                PrintMode::Text,
+                vec![PrintPrompt::new("handled".into(), Vec::new())],
+                PrintStreams::new(Box::new(stdout), Box::new(stderr)),
+                Arc::new(|code| unreachable!("forced exit {code}")),
+            ))
+            .await;
+            assert_eq!(faux.state.lock().expect("state").call_count, 0);
+            assert_eq!(out.text(), "");
+            assert_eq!(err.text(), "");
+            assert_eq!(outcome.exit_code, 0);
+        }
     }
 
     #[test]

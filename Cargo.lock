@@ -3320,6 +3320,7 @@ dependencies = [
  "ovo-agent",
  "ovo-ai",
  "ovo-config",
+ "ovo-ext",
  "ovo-harness",
  "ovo-host",
  "ovo-session",

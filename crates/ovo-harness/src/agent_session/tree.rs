@@ -20,6 +20,17 @@ use crate::compaction::{BranchSummaryOptions, collect_entries_for_branch_summary
 use crate::tools::{create_tool_name_matcher, restored_tool_names};
 use crate::writer::WriteError;
 
+struct Rename(String);
+
+impl crate::writer::AppendEntry for Rename {
+    type Receipt = Option<String>;
+
+    fn append_to(self, manager: &mut SessionManager) -> Result<Self::Receipt, WriteError> {
+        manager.append(NewEntry::SessionInfo { name: self.0 })?;
+        Ok(manager.session().session_name())
+    }
+}
+
 /// `navigateTree` options.
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
@@ -740,17 +751,27 @@ impl AgentSession {
     /// # Errors
     /// Returns the session persistence failure.
     pub async fn set_session_name(&self, name: &str) -> Result<(), WriteError> {
-        self.shared
-            .append(
-                AppendSource::Session,
-                NewEntry::SessionInfo {
-                    name: name.to_owned(),
-                },
-            )
-            .await?;
-        let session_name = self.session_name().await?;
-        self.shared
-            .emit(&SessionEvent::SessionInfoChanged { name: session_name });
+        let _activity = self.activity().await;
+        let reply = {
+            let state = self.shared.lock();
+            if state.closing() {
+                return Err(WriteError::Closed);
+            }
+            let write = self
+                .shared
+                .append(AppendSource::Session, Rename(name.to_owned()));
+            drop(state);
+            write
+        };
+        let saved = reply.await?;
+        let mut state = self.shared.lock();
+        if !state.closing() {
+            state.push(
+                &SessionEvent::SessionInfoChanged { name: saved },
+                std::iter::empty(),
+            );
+        }
+        drop(state);
         Ok(())
     }
 

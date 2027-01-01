@@ -196,7 +196,8 @@ impl AgentSession {
                     ovo_ext::ResourcesDiscoverReason::Reload,
                     None,
                 )
-                .await;
+                .await
+                .map_err(|_| ReloadError::Worker)?;
             let added_defaults = session
                 .default_tool_set()
                 .into_iter()

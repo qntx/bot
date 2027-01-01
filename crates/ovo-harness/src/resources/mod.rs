@@ -247,13 +247,11 @@ pub struct Resources {
 /// `load` mirrors upstream's `createAgentSession({ resourceLoader })`
 /// shape: the loader retains the construction inputs, refreshes their
 /// settings-derived entries on every reload, and keeps the loaded resource
-/// set behind one authority. `fixed` is the embedded/test form whose
-/// resource set never changes.
-#[derive(Debug)]
+/// set behind one authority. `fixed` keeps its supplied base across
+/// extension discovery and reload.
+#[derive(Clone, Debug)]
 pub struct ResourceLoader {
     options: Option<ResourceOptions>,
-    extension_skill_paths: Vec<String>,
-    extension_prompt_paths: Vec<String>,
     base_resources: Option<Resources>,
     resources: Resources,
 }
@@ -267,8 +265,6 @@ impl ResourceLoader {
         let resources = load_resources(&options);
         Self {
             options: Some(options),
-            extension_skill_paths: Vec::new(),
-            extension_prompt_paths: Vec::new(),
             base_resources: None,
             resources,
         }
@@ -279,8 +275,6 @@ impl ResourceLoader {
     pub const fn fixed(resources: Resources) -> Self {
         Self {
             options: None,
-            extension_skill_paths: Vec::new(),
-            extension_prompt_paths: Vec::new(),
             base_resources: None,
             resources,
         }
@@ -290,8 +284,6 @@ impl ResourceLoader {
     /// filesystem-backed options; clears extension-contributed paths so the
     /// next `resources_discover` pass repopulates them cleanly.
     pub fn reload(&mut self, settings: &ovo_config::SettingsManager) {
-        self.extension_skill_paths.clear();
-        self.extension_prompt_paths.clear();
         if let Some(options) = &mut self.options {
             options.apply_settings(settings);
             self.resources = load_resources(options);
@@ -302,16 +294,16 @@ impl ResourceLoader {
 
     /// Replace extension-discovered skill and prompt paths without mutating
     /// base CLI [`ResourceOptions`] or duplicating entries on fixed loaders.
-    pub fn apply_extension_paths(&mut self, skill_paths: &[String], prompt_paths: &[String]) {
-        self.extension_skill_paths = dedupe_paths(skill_paths);
-        self.extension_prompt_paths = dedupe_paths(prompt_paths);
+    pub(crate) fn apply_extension_paths(
+        &mut self,
+        cwd: &Path,
+        home: &Path,
+        discovered: &ovo_ext::ResourcesDiscovery,
+    ) {
         if let Some(options) = &self.options {
             let mut merged = options.clone();
-            extend_unique(&mut merged.skill_paths, &self.extension_skill_paths);
-            extend_unique(
-                &mut merged.prompt_template_paths,
-                &self.extension_prompt_paths,
-            );
+            extend_unique(&mut merged.skill_paths, &discovered.skill_paths);
+            extend_unique(&mut merged.prompt_template_paths, &discovered.prompt_paths);
             self.resources = load_resources(&merged);
             return;
         }
@@ -319,27 +311,22 @@ impl ResourceLoader {
             .base_resources
             .get_or_insert_with(|| self.resources.clone())
             .clone();
-        if !self.extension_skill_paths.is_empty() || !self.extension_prompt_paths.is_empty() {
-            let mut options =
-                ResourceOptions::new(Path::new("."), Path::new("."), Path::new("."), true);
-            options.no_context_files = true;
-            options.no_skills = true;
-            options.no_prompt_templates = true;
-            options.skill_paths.clone_from(&self.extension_skill_paths);
-            options
-                .prompt_template_paths
-                .clone_from(&self.extension_prompt_paths);
-            let extra = load_resources(&options);
-            resources.skills.extend(extra.skills);
-            resources.skill_diagnostics.extend(extra.skill_diagnostics);
-            let mut templates = resources.templates.to_vec();
-            templates.extend(extra.templates.iter().cloned());
-            resources.templates = templates.into();
-            resources
-                .prompt_diagnostics
-                .extend(extra.prompt_diagnostics);
-            resources.warnings.extend(extra.warnings);
-        }
+        // A fixed loader has no project discovery policy. Read explicit paths only.
+        let agent = ovo_config::AgentDir::resolve(None, home);
+        let mut options = ResourceOptions::new(cwd, agent.path(), home, false);
+        options.skill_paths.clone_from(&discovered.skill_paths);
+        options
+            .prompt_template_paths
+            .clone_from(&discovered.prompt_paths);
+        let skills = load_skills_resolved(&options, Vec::new(), &[]);
+        let prompts = load_prompts_resolved(&options, Vec::new(), &[]);
+        let (templates, diagnostics) = dedupe_prompts(prompts);
+        resources.skills.extend(skills.skills);
+        resources.skill_diagnostics.extend(skills.diagnostics);
+        let mut combined = resources.templates.to_vec();
+        combined.extend(templates);
+        resources.templates = combined.into();
+        resources.prompt_diagnostics.extend(diagnostics);
         self.resources = resources;
     }
 
@@ -348,12 +335,6 @@ impl ResourceLoader {
     pub const fn resources(&self) -> &Resources {
         &self.resources
     }
-}
-
-fn dedupe_paths(paths: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
-    extend_unique(&mut out, paths);
-    out
 }
 
 fn extend_unique(target: &mut Vec<String>, extra: &[String]) {

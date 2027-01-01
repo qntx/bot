@@ -10,6 +10,26 @@ use ovo_ext::{
 
 use super::{AgentSession, SessionEvent};
 
+/// Until the final handoff no caller can dispose this session. Keep the
+/// executor that owns startup even if the waiter is dropped on another thread.
+struct UnclaimedStart<'a> {
+    session: Option<&'a Arc<AgentSession>>,
+    executor: tokio::runtime::Handle,
+}
+
+impl Drop for UnclaimedStart<'_> {
+    fn drop(&mut self) {
+        if let Some(session) = self.session.take() {
+            let session = Arc::clone(session);
+            self.executor.spawn(async move {
+                session
+                    .close_with_manager(Some((SessionShutdownReason::Quit, None)))
+                    .await;
+            });
+        }
+    }
+}
+
 impl AgentSession {
     /// The extension runner bound to this session.
     #[must_use]
@@ -20,42 +40,59 @@ impl AgentSession {
     /// Emit `session_start` then `resources_discover`, merging contributed
     /// skill and prompt paths into the session's resource loader.
     pub(crate) async fn start_extensions(
-        &self,
+        self: &Arc<Self>,
         reason: SessionStartReason,
         discover_reason: ResourcesDiscoverReason,
         previous_session_file: Option<PathBuf>,
-    ) {
+    ) -> std::io::Result<()> {
         let runner = self.extensions();
-        if let Ok(header) = self
+        let header = self
             .read_session(|manager| manager.session().header().clone())
             .await
-        {
-            runner
-                .emit_session_start(&SessionStartEvent {
-                    header,
-                    reason,
-                    previous_session_file,
-                })
-                .await;
-        }
+            .map_err(std::io::Error::other)?;
+        let mut start = UnclaimedStart {
+            session: Some(self),
+            executor: tokio::runtime::Handle::try_current().map_err(std::io::Error::other)?,
+        };
+        runner
+            .emit_session_start(&SessionStartEvent {
+                header,
+                reason,
+                previous_session_file,
+            })
+            .await;
         let discovered = runner
             .discover_resources(&ResourcesDiscoverEvent {
                 cwd: self.cwd.clone(),
                 reason: discover_reason,
             })
             .await;
-        let skills = {
+        if !discovered.skill_paths.is_empty() || !discovered.prompt_paths.is_empty() {
             let mut loader = self
                 .resource_loader
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            loader.apply_extension_paths(&discovered.skill_paths, &discovered.prompt_paths);
-            loader.resources().skills.clone()
-        };
-        self.system_base
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .skills = skills;
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            let cwd = self.cwd.clone();
+            let home = self.home.clone();
+            let loader = tokio::task::spawn_blocking(move || {
+                loader.apply_extension_paths(&cwd, &home, &discovered);
+                loader
+            })
+            .await
+            .map_err(std::io::Error::other)?;
+            let skills = loader.resources().skills.clone();
+            *self
+                .resource_loader
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = loader;
+            self.system_base
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .skills = skills;
+        }
+        start.session = None;
+        Ok(())
     }
 
     /// Emit `session_shutdown` for this session.

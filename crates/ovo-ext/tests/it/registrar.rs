@@ -736,11 +736,14 @@ async fn runner_input_headers_and_context_invariants() {
     // Finding 9: empty runner returns InputAction::Continue and dispatch preserves text.
     let empty = Runner::empty();
     let act = empty
-        .input(InputEvent {
-            text: "keep".into(),
-            images: Vec::new(),
-            source: InputSource::Interactive,
-        })
+        .input(
+            InputEvent {
+                text: "keep".into(),
+                images: Vec::new(),
+                source: InputSource::Interactive,
+            },
+            std::future::pending(),
+        )
         .await
         .expect("empty input");
     assert_eq!(act, InputAction::Continue);

@@ -85,8 +85,7 @@ pub struct AgentSessionOptions {
     /// The session-cwd settings manager — upstream passes it into
     /// createAgentSession and reads the getters where it uses them.
     pub settings: ovo_config::SettingsManager,
-    /// Home directory for `shellPath` tilde expansion (environment, not a
-    /// setting).
+    /// Home directory for `shellPath` and extension resource tilde expansion.
     pub home: PathBuf,
     /// Shell-owned temporary directory for output spill files. `None` uses
     /// the process temporary directory, upstream's `os.tmpdir()` behavior;
@@ -351,6 +350,17 @@ struct PromptPreflight<'a> {
     token: CancellationToken,
 }
 
+impl<'a> PromptPreflight<'a> {
+    fn begin(shared: &'a Shared) -> Result<Self, PromptError> {
+        let mut state = shared.lock();
+        state.check_prompt(&state.preflight_token, &shared.writer)?;
+        state.prompt_preflight += 1;
+        let token = state.preflight_token.clone();
+        drop(state);
+        Ok(Self { shared, token })
+    }
+}
+
 impl Drop for PromptPreflight<'_> {
     fn drop(&mut self) {
         self.shared.lock().prompt_preflight -= 1;
@@ -468,17 +478,22 @@ impl MutableState {
         }
     }
 
-    fn check_prompt(
-        &self,
-        token: &CancellationToken,
-        writer: &SessionWriter,
-    ) -> Result<(), PromptError> {
+    fn check_input(&self, token: &CancellationToken) -> Result<(), PromptError> {
         if self.closing() {
             return Err(PromptError::Persist(crate::writer::WriteError::Closed));
         }
         if token.is_cancelled() {
             return Err(PromptError::Cancelled);
         }
+        Ok(())
+    }
+
+    fn check_prompt(
+        &self,
+        token: &CancellationToken,
+        writer: &SessionWriter,
+    ) -> Result<(), PromptError> {
+        self.check_input(token)?;
         if let Some(error) = writer.persist_error() {
             return Err(PromptError::Persist(error));
         }
@@ -2093,6 +2108,7 @@ impl AgentSession {
         &self,
         text: String,
         options: &mut PromptOptions,
+        token: &CancellationToken,
     ) -> Result<Option<(String, Option<crate::resources::expand::ExpansionError>)>, PromptError>
     {
         let images = std::mem::take(&mut options.images);
@@ -2101,11 +2117,12 @@ impl AgentSession {
             images: images.clone(),
             source: options.source,
         };
-        let input_action = self
+        let action = self
             .extensions()
-            .input(input_event)
-            .await
-            .map_err(|error| PromptError::Extension(error.to_string()))?;
+            .input(input_event, token.cancelled())
+            .await;
+        self.shared.lock().check_input(token)?;
+        let input_action = action.map_err(|error| PromptError::Extension(error.to_string()))?;
         let (text, next_images) = match input_action {
             ovo_ext::InputAction::Handled => return Ok(None),
             ovo_ext::InputAction::Transform {
@@ -2142,19 +2159,13 @@ impl AgentSession {
         mut options: PromptOptions,
     ) -> Result<PromptOutcome, PromptError> {
         let activity = self.activity().await;
-        let preflight = {
-            let mut state = self.shared.lock();
-            state.check_prompt(&state.preflight_token, &self.shared.writer)?;
-            state.prompt_preflight += 1;
-            PromptPreflight {
-                shared: &self.shared,
-                token: state.preflight_token.clone(),
-            }
-        };
+        let preflight = PromptPreflight::begin(&self.shared)?;
 
         // `_preparePrompt` runs before the streaming check: extension `input`
         // runs first, then skill command and template expansions.
-        let Some((text, expansion_error)) = self.prepare_prompt_text(text, &mut options).await?
+        let Some((text, expansion_error)) = self
+            .prepare_prompt_text(text, &mut options, &preflight.token)
+            .await?
         else {
             return Ok(PromptOutcome::Handled);
         };
@@ -2333,11 +2344,8 @@ impl AgentSession {
     /// assistant turn finishes executing its tool calls, before the next
     /// model call. Expands skill commands and prompt templates.
     ///
-    /// Infallible today: upstream's only failure is the extension-command
-    /// rejection, and extension commands arrive with M5. The expansion
-    /// error upstream reports through `extensionRunner.emitError`
-    /// (agent-session.ts L2401-L2408) is the return value; the text enters
-    /// the queue unexpanded either way.
+    /// An extension may intercept or reject an input before expansion. An
+    /// expansion failure still queues the unexpanded text.
     ///
     /// Skill reads run on a blocking worker. Cancelling during the read
     /// leaves the queue unchanged. RPC reports the returned diagnostic
@@ -2350,24 +2358,24 @@ impl AgentSession {
         source: ovo_ext::InputSource,
     ) -> Result<QueueOutcome, PromptError> {
         let _activity = self.activity().await;
-        if self.shared.lock().closing() {
-            return Err(PromptError::Persist(crate::writer::WriteError::Closed));
-        }
+        let token = {
+            let state = self.shared.lock();
+            state.check_input(&state.preflight_token)?;
+            state.preflight_token.clone()
+        };
         let mut options = PromptOptions {
             images,
             source,
             ..Default::default()
         };
         let Some((expanded, expansion_error)) =
-            self.prepare_prompt_text(text, &mut options).await?
+            self.prepare_prompt_text(text, &mut options, &token).await?
         else {
             return Ok(QueueOutcome::Handled);
         };
         let user = self.queued_user_message(expanded, options.images);
         let mut state = self.shared.lock();
-        if state.closing() {
-            return Err(PromptError::Persist(crate::writer::WriteError::Closed));
-        }
+        state.check_input(&token)?;
         self.enqueue(&mut state, behavior, user);
         drop(state);
         Ok(QueueOutcome::Queued { expansion_error })

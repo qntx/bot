@@ -1271,15 +1271,25 @@ impl Runner {
     /// errors and timeouts fail closed.
     ///
     /// # Errors
-    /// Returns the first handler error, veto, or timeout.
-    pub async fn input(&self, mut event: InputEvent) -> Result<InputAction, ExtensionError> {
+    /// Returns the first handler error, veto, timeout or host cancellation.
+    pub async fn input(
+        &self,
+        mut event: InputEvent,
+        cancelled: impl Future<Output = ()>,
+    ) -> Result<InputAction, ExtensionError> {
+        tokio::pin!(cancelled);
         let mut transformed = false;
         for listener in self.snapshot() {
             let Handler::Input(handler) = &listener.handler else {
                 continue;
             };
             let current = event.clone();
-            match timed(&listener.owner, "input", || handler(current)).await? {
+            let action = tokio::select! {
+                biased;
+                () = &mut cancelled => return Err(ExtensionError::Cancelled),
+                result = timed(&listener.owner, "input", || handler(current)) => result?,
+            };
+            match action {
                 InputAction::Continue => {}
                 InputAction::Transform { text, images } => {
                     transformed = true;
@@ -1459,11 +1469,14 @@ impl Runner {
 
     async fn rewrite(&self, text: String) -> Result<ExtensionEvent, ExtensionError> {
         match self
-            .input(InputEvent {
-                text: text.clone(),
-                images: Vec::new(),
-                source: InputSource::Extension,
-            })
+            .input(
+                InputEvent {
+                    text: text.clone(),
+                    images: Vec::new(),
+                    source: InputSource::Extension,
+                },
+                std::future::pending(),
+            )
             .await?
         {
             InputAction::Transform {

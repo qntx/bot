@@ -68,6 +68,9 @@ pub enum ExtensionError {
         /// First owner in load order.
         winner: String,
     },
+    /// The host cancelled input before dispatch completed.
+    #[error("input cancelled")]
+    Cancelled,
     /// The handler declined the operation.
     #[error("operation vetoed")]
     Veto,
