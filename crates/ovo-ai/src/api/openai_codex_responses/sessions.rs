@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/api/openai-codex-responses.ts (MIT).
 //! Adapter-local reservations, connection lifetimes and session diagnostics.
 
 use std::collections::HashMap;

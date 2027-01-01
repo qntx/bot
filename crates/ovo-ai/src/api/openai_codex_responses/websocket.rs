@@ -80,7 +80,7 @@ impl Continuation {
         let Some(id) = reply
             .response_id
             .take()
-            .filter(|id| !id.contains("<redacted>"))
+            .filter(|id| !id.is_empty() && !id.contains("<redacted>"))
         else {
             return Ok(None);
         };
