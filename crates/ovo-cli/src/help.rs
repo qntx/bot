@@ -74,6 +74,7 @@ pub(crate) fn help_text(extension_flags: &[ovo_ext::Contribution<ovo_ext::Flag>]
          {extension_flags_text}\
          \n\
          Commands:\n\
+         \x20 auth <command>                 Manage provider credentials (login, logout, check, print-api-key, print-bearer-token)\n\
          \x20 sessions list [--all] [--session-dir <dir>]   List sessions (tab-separated: path, modified, count, [cwd,] title)\n\
          \x20 sessions delete <path|id> [--session-dir <dir>]  Move a session to trash (or delete it)\n\
          \x20 update --models                Refresh remote model catalogs and write models-store.json\n\
@@ -88,7 +89,7 @@ pub(crate) fn help_text(extension_flags: &[ovo_ext::Contribution<ovo_ext::Flag>]
          RPC ignores positional messages and rejects @file arguments.\n\
          \n\
          Not implemented yet: interactive mode, subcommands (install, remove,\n\
-         list, config, auth, mcp), and every other upstream flag; they are rejected when typed.\n\
+         list, config, mcp), and every other upstream flag; they are rejected when typed.\n\
          \n\
          Environment:\n\
          \x20 {ENV_AGENT_DIR}           Config directory for auth and sessions (default ~/.ovo/agent)\n\

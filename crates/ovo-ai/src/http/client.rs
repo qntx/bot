@@ -1008,15 +1008,23 @@ impl HttpClient {
         })
     }
 
+    /// Resolve the configured forward proxy for `url` from the injected
+    /// environment snapshot, without consulting process or platform proxy
+    /// settings.
+    pub(crate) fn configured_proxy_for(&self, url: &str) -> Result<Option<url::Url>, SendError> {
+        self.config.env.as_ref().map_or_else(
+            || Ok(None),
+            |env| {
+                resolve_http_proxy_url_for_target(url, env).map_err(|_| SendError::ProxyResolution)
+            },
+        )
+    }
+
     /// The pooled client for `url`'s proxy decision and redirect mode,
     /// built on first use. Setup errors must not retain sources: providers
     /// render the cause chain and it can include the proxy credentials.
     fn client_for(&self, url: &str, redirects: Redirects) -> Result<Route, SendError> {
-        let proxy = match &self.config.env {
-            Some(env) => resolve_http_proxy_url_for_target(url, env)
-                .map_err(|_| SendError::ProxyResolution)?,
-            None => None,
-        };
+        let proxy = self.configured_proxy_for(url)?;
         let key = (proxy.clone(), redirects);
         let mut clients = self.clients.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(client) = clients.get(&key) {
@@ -1562,6 +1570,20 @@ impl HttpClient {
             .await?
             .into_wire(response)?
             .unwrap_or_else(str::to_owned))
+    }
+
+    /// Read an HTTP error body and return its text only when EOF is confirmed
+    /// within [`MAX_ERROR_BODY_BYTES`]. Overflow, unconfirmed stalls and
+    /// disconnects return `Ok(None)` so callers never parse truncated JSON.
+    pub(crate) async fn read_complete_error_body(
+        &self,
+        response: &mut reqwest::Response,
+        token: &CancellationToken,
+    ) -> Result<Option<String>, SendError> {
+        match ErrorBody::read(response, token, Cap::Probe).await? {
+            ErrorBody::Complete(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
+            ErrorBody::Overflow | ErrorBody::Unconfirmed | ErrorBody::Disconnected(_) => Ok(None),
+        }
     }
 }
 

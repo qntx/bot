@@ -228,6 +228,53 @@ pub(crate) fn serialize_document(
     to_string_pretty_exact(document)
 }
 
+/// Maximum size accepted by [`AuthStore::read_only_snapshot`] (4 MiB).
+pub const MAX_READ_ONLY_AUTH_BYTES: usize = 4 * 1024 * 1024;
+
+/// Validated, in-memory snapshot of `auth.json` loaded without creating files,
+/// acquiring locks, or executing configured commands.
+#[derive(Clone, Debug)]
+pub struct AuthSnapshot {
+    entries: Vec<(String, Credential)>,
+}
+
+impl AuthSnapshot {
+    /// An empty snapshot representing a missing `auth.json`.
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+
+    /// Look up one provider credential by exact id.
+    #[must_use]
+    pub fn get(&self, provider: &str) -> Option<&Credential> {
+        self.entries
+            .iter()
+            .find(|(id, _)| id == provider)
+            .map(|(_, value)| value)
+    }
+
+    /// List credential metadata in file order.
+    #[must_use]
+    pub fn list(&self) -> Vec<CredentialInfo> {
+        self.entries
+            .iter()
+            .map(|(provider_id, value)| CredentialInfo {
+                provider_id: provider_id.clone(),
+                type_: value.type_tag(),
+            })
+            .collect()
+    }
+
+    /// Whether the snapshot contains no credentials.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
 impl AuthStore {
     /// Creates a store for `path`.
     #[must_use]
@@ -428,6 +475,48 @@ impl AuthStore {
     pub fn set(&self, provider: &str, credential: Credential) -> Result<(), AuthStoreError> {
         self.modify(provider, |_| Ok(Some(credential)))?;
         Ok(())
+    }
+
+    /// Reads and validates `auth.json` without creating directories, files,
+    /// or lockfiles. A missing file yields an empty snapshot. Enforces strict
+    /// UTF-8 and [`MAX_READ_ONLY_AUTH_BYTES`].
+    ///
+    /// # Errors
+    /// Returns an error when the file exceeds the size cap, contains invalid
+    /// UTF-8, cannot be parsed, has an invalid credential entry, or fails I/O.
+    pub fn read_only_snapshot(&self) -> Result<AuthSnapshot, AuthStoreError> {
+        use std::io::Read as _;
+
+        let file = match std::fs::File::open(&self.path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(AuthSnapshot::empty());
+            }
+            Err(error) => return Err(self.io(error)),
+        };
+        let mut bytes = Vec::new();
+        let cap = (MAX_READ_ONLY_AUTH_BYTES as u64).saturating_add(1);
+        file.take(cap)
+            .read_to_end(&mut bytes)
+            .map_err(|source| self.io(source))?;
+        if bytes.len() > MAX_READ_ONLY_AUTH_BYTES {
+            return Err(self.io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("auth.json exceeds {MAX_READ_ONLY_AUTH_BYTES} byte read-only limit"),
+            )));
+        }
+        let mut text = String::from_utf8(bytes).map_err(|error| {
+            self.io(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+        })?;
+        if text.starts_with('\u{feff}') {
+            text.remove(0);
+        }
+        let document = parse_document(&self.path, &text)?;
+        let mut entries = Vec::with_capacity(document.len());
+        for (provider, value) in &document {
+            entries.push((provider.clone(), credential(provider, value)?));
+        }
+        Ok(AuthSnapshot { entries })
     }
 
     /// Removes one credential, writing even when it was absent.
@@ -1439,5 +1528,62 @@ mod tests {
         drop(lock);
         worker.join().unwrap().unwrap();
         assert!(AuthStore::new(&real).has("p").unwrap());
+    }
+
+    #[test]
+    fn read_only_snapshot_validates_bounds_utf8_and_order_without_creating_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let missing_dir = temp.path().join("absent");
+        let missing_path = missing_dir.join("auth.json");
+        let snapshot = AuthStore::new(&missing_path).read_only_snapshot().unwrap();
+        assert!(snapshot.is_empty());
+        assert!(!missing_dir.exists());
+
+        // Exact 4 MiB valid JSON object succeeds.
+        let exact_path = temp.path().join("exact.json");
+        let mut exact = String::from("{}");
+        exact.push_str(&" ".repeat(MAX_READ_ONLY_AUTH_BYTES - exact.len()));
+        std::fs::write(&exact_path, &exact).unwrap();
+        assert!(
+            AuthStore::new(&exact_path)
+                .read_only_snapshot()
+                .unwrap()
+                .is_empty()
+        );
+
+        // 4 MiB + 1 byte is rejected.
+        let over_path = temp.path().join("over.json");
+        exact.push(' ');
+        std::fs::write(&over_path, &exact).unwrap();
+        assert!(AuthStore::new(&over_path).read_only_snapshot().is_err());
+
+        // Invalid UTF-8 is rejected without modifying bytes.
+        let utf8_path = temp.path().join("bad-utf8.json");
+        std::fs::write(&utf8_path, [b'{', 0xff, b'}']).unwrap();
+        assert!(AuthStore::new(&utf8_path).read_only_snapshot().is_err());
+        assert_eq!(std::fs::read(&utf8_path).unwrap(), [b'{', 0xff, b'}']);
+
+        // Malformed JSON and invalid entry are rejected.
+        let bad_json = temp.path().join("bad.json");
+        std::fs::write(&bad_json, "{").unwrap();
+        assert!(AuthStore::new(&bad_json).read_only_snapshot().is_err());
+
+        let bad_entry = temp.path().join("bad-entry.json");
+        std::fs::write(&bad_entry, r#"{"p":{"type":"oauth","access":"a"}}"#).unwrap();
+        assert!(AuthStore::new(&bad_entry).read_only_snapshot().is_err());
+
+        // Preserves file order and strips optional BOM.
+        let ordered = temp.path().join("ordered.json");
+        std::fs::write(
+            &ordered,
+            "\u{feff}{\"b\":{\"type\":\"api_key\",\"key\":\"!nope\"},\"a\":{\"type\":\"api_key\",\"key\":\"k\"}}",
+        )
+        .unwrap();
+        let ordered_snapshot = AuthStore::new(&ordered).read_only_snapshot().unwrap();
+        let list = ordered_snapshot.list();
+        let ids: Vec<&str> = list.iter().map(|info| info.provider_id.as_str()).collect();
+        assert_eq!(ids, ["b", "a"]);
+        assert!(ordered_snapshot.get("b").is_some());
+        assert!(ordered_snapshot.get("missing").is_none());
     }
 }

@@ -11,7 +11,10 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use ovo_ai::auth::config_value::{CommandCache, CommandRunner, resolve_config_value};
+use ovo_ai::auth::config_value::{
+    CommandCache, CommandRunner, is_command_config_value, parse_config_value_template,
+    resolve_config_value, resolve_template,
+};
 use ovo_ai::auth::env::{Env, OverlayEnv};
 use ovo_ai::auth::store::{CredentialMutation, CredentialStore};
 use ovo_ai::auth::types::{AuthError, Credential, CredentialInfo};
@@ -142,6 +145,110 @@ fn modify_locked(
         || result.map_err(|error| AuthStoreCredentials::auth_error(provider, &error)),
         Err,
     )
+}
+
+/// Read-only async credential store backed by one validated
+/// [`ovo_config::auth::AuthSnapshot`]. Never creates files, acquires locks,
+/// executes `!command` values, or mutates `auth.json`.
+pub struct ReadOnlyAuthStoreCredentials {
+    store: Arc<ovo_config::AuthStore>,
+    env: Arc<dyn Env>,
+    snapshot: tokio::sync::OnceCell<ovo_config::auth::AuthSnapshot>,
+}
+
+impl std::fmt::Debug for ReadOnlyAuthStoreCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReadOnlyAuthStoreCredentials")
+            .finish_non_exhaustive()
+    }
+}
+
+impl ReadOnlyAuthStoreCredentials {
+    /// Wrap `store` with the environment used to expand `$VAR` templates.
+    #[must_use]
+    pub fn new(store: Arc<ovo_config::AuthStore>, env: Arc<dyn Env>) -> Self {
+        Self {
+            store,
+            env,
+            snapshot: tokio::sync::OnceCell::new(),
+        }
+    }
+
+    async fn load(&self, provider_id: &str) -> Result<&ovo_config::auth::AuthSnapshot, AuthError> {
+        self.snapshot
+            .get_or_try_init(|| async {
+                let store = Arc::clone(&self.store);
+                tokio::task::spawn_blocking(move || store.read_only_snapshot())
+                    .await
+                    .map_err(|error| AuthStoreCredentials::join_error(&error))?
+                    .map_err(|error| AuthStoreCredentials::auth_error(provider_id, &error))
+            })
+            .await
+    }
+
+    fn resolve_template_only(&self, mut credential: Credential) -> Credential {
+        let Credential::ApiKey(api_key) = &mut credential else {
+            return credential;
+        };
+        let Some(key) = api_key.key.as_ref() else {
+            return credential;
+        };
+        let raw = key.expose_secret();
+        if is_command_config_value(raw) {
+            return credential;
+        }
+        let empty = serde_json::Map::new();
+        let scoped = OverlayEnv::new(api_key.env.as_ref().unwrap_or(&empty), self.env.as_ref());
+        let resolved = resolve_template(&parse_config_value_template(raw), &scoped);
+        api_key.key = resolved.map(SecretString::from);
+        credential
+    }
+}
+
+impl CredentialStore for ReadOnlyAuthStoreCredentials {
+    fn read<'a>(
+        &'a self,
+        provider_id: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>> {
+        Box::pin(async move {
+            let snapshot = self.load(provider_id).await?;
+            Ok(snapshot
+                .get(provider_id)
+                .cloned()
+                .map(|credential| self.resolve_template_only(credential)))
+        })
+    }
+
+    fn list(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<CredentialInfo>, AuthError>> + Send + '_>> {
+        Box::pin(async move { Ok(self.load("").await?.list()) })
+    }
+
+    fn mutate<'a>(
+        &'a self,
+        _provider_id: &'a str,
+        _mutation: CredentialMutation,
+    ) -> ovo_ai::provider::BoxFuture<'a, Result<Option<Credential>, AuthError>> {
+        Box::pin(async {
+            Err(AuthError::models(
+                ModelsErrorCode::Auth,
+                "Read-only credential storage cannot modify auth.json",
+            ))
+        })
+    }
+
+    fn delete<'a>(
+        &'a self,
+        _provider_id: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<(), AuthError>> + Send + 'a>> {
+        Box::pin(async {
+            Err(AuthError::models(
+                ModelsErrorCode::Auth,
+                "Read-only credential storage cannot modify auth.json",
+            ))
+        })
+    }
 }
 
 impl CredentialStore for AuthStoreCredentials {

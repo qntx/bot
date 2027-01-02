@@ -24,7 +24,7 @@ ovo --provider anthropic --model claude-sonnet-4-5 -p "Summarize this repo."
 The agent directory is `OVO_CODING_AGENT_DIR` or `~/.ovo/agent`; pointing it
 at `~/.pi/agent` reads and writes pi's sessions. Startup reads the agent
 dir's `settings.json` (default model/provider/thinking/tools, retry, shell,
-image, queue-mode, proxy and timeout settings), `auth.json` (API-key
+image, queue-mode, proxy and timeout settings), `auth.json` (API-key and OAuth
 credentials, including `!command` and `$VAR` indirection) and `models.json`
 (custom providers and overlays over the built-in catalog), resolves project
 trust before touching any project file (untrusted project settings are
@@ -44,8 +44,16 @@ session name. `--no-builtin-tools`/`-nbt` disables the built-in tools while
 keeping contributed extension tools active (`--no-tools` disables all tools).
 Linked Rust extensions register tools, commands, hooks, UI handlers, and CLI
 flags (shown by `--help` without running `session_start`); external dynamic
-extensions, packages, themes, OAuth login/refresh, and interactive mode are not
-implemented yet.
+extensions, packages, themes, and interactive mode are not implemented yet.
+
+Manage credentials and remote model catalogs with `ovo auth` and
+`ovo update --models`:
+
+```sh
+ovo auth login anthropic
+ovo auth check --provider anthropic --no-refresh
+ovo update --models
+```
 
 `ovo sessions list [--all]` prints the sessions of the current directory
 (or of every project) one per line, tab-separated; `ovo sessions delete
@@ -57,5 +65,7 @@ pi's settings (legacy keys migrated), `models.json`, prompts, skills and
 sessions from `~/.pi/agent` (or `PI_CODING_AGENT_DIR`) into ovo's agent
 directory, never overwriting a file; `auth.json` is not copied.
 
-Security note: a key passed with `--api-key` is visible in `ps` output;
-prefer the provider's environment variable.
+Security note: `ovo auth print-api-key`, `ovo auth print-bearer-token`, and
+`ovo auth check --credentials` deliberately write resolved secrets to stdout.
+A key passed with `--api-key` is visible in `ps` output; prefer
+`ovo auth login` or the provider's environment variable.

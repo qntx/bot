@@ -204,13 +204,130 @@ pub fn amazon_bedrock(
         ApiKeyAuth::custom(
             "AWS credentials or bearer token",
             Arc::new(resolve_bedrock_auth),
-        ),
+        )
+        .with_login(Arc::new(login_bedrock)),
         ApiDispatch::Single(Arc::new(api)),
     )
 }
 
 // Discovery reports the source, not AWS key material. The adapter resolves
 // the final request-scoped credentials only when the call is dispatched.
+#[cfg(feature = "bedrock")]
+fn bedrock_auth_options() -> Vec<crate::auth::types::AuthSelectOption> {
+    use crate::auth::types::AuthSelectOption;
+    vec![
+        AuthSelectOption {
+            id: String::from("bearer-token"),
+            label: String::from("Bearer token"),
+            description: None,
+        },
+        AuthSelectOption {
+            id: String::from("aws-profile"),
+            label: String::from("AWS profile"),
+            description: None,
+        },
+        AuthSelectOption {
+            id: String::from("credential-chain"),
+            label: String::from("Existing AWS credential chain"),
+            description: None,
+        },
+    ]
+}
+
+#[cfg(feature = "bedrock")]
+async fn login_bedrock_inner(
+    interaction: Arc<dyn crate::auth::types::AuthInteraction>,
+) -> Result<ApiKeyCredential, ModelsError> {
+    use crate::auth::types::{AuthEvent, AuthInfoLink, AuthPrompt, AuthPromptKind};
+    use crate::models_error::ModelsErrorCode;
+    let signal = interaction.signal();
+    let abort = || ModelsError::new(ModelsErrorCode::Auth, "This operation was aborted");
+    if signal.is_cancelled() {
+        return Err(abort());
+    }
+    let method = interaction
+        .prompt(AuthPrompt {
+            kind: AuthPromptKind::Select {
+                message: String::from("Select Amazon Bedrock authentication method:"),
+                options: bedrock_auth_options(),
+            },
+            signal: None,
+        })
+        .await?;
+    if signal.is_cancelled() {
+        return Err(abort());
+    }
+    if method == "bearer-token" {
+        let key = interaction
+            .prompt(AuthPrompt {
+                kind: AuthPromptKind::Secret {
+                    message: String::from("Enter Amazon Bedrock bearer token"),
+                    placeholder: None,
+                },
+                signal: None,
+            })
+            .await?;
+        return Ok(ApiKeyCredential {
+            key: Some(secrecy::SecretString::from(key)),
+            env: None,
+        });
+    }
+    interaction.notify(AuthEvent::Info {
+        message: String::from(
+            "Amazon Bedrock supports AWS profiles, IAM credentials, and role-based credentials.",
+        ),
+        links: vec![AuthInfoLink {
+            label: Some(String::from("AWS credential provider chain")),
+            url: String::from(
+                "https://docs.aws.amazon.com/sdkref/latest/guide/standardized-credentials.html",
+            ),
+        }],
+    });
+    if method == "aws-profile" {
+        let profile = interaction
+            .prompt(AuthPrompt {
+                kind: AuthPromptKind::Text {
+                    message: String::from("Enter AWS profile name"),
+                    placeholder: None,
+                },
+                signal: None,
+            })
+            .await?;
+        let mut env = Map::new();
+        env.insert(String::from("AWS_PROFILE"), Value::from(profile));
+        return Ok(ApiKeyCredential {
+            key: None,
+            env: Some(env),
+        });
+    }
+    if method != "credential-chain" {
+        return Err(ModelsError::new(
+            ModelsErrorCode::Auth,
+            format!("Unknown Amazon Bedrock auth method: {method}"),
+        ));
+    }
+    let _ignored = interaction
+        .prompt(AuthPrompt {
+            kind: AuthPromptKind::Text {
+                message: String::from("Configure AWS credentials, then press Enter to continue"),
+                placeholder: None,
+            },
+            signal: None,
+        })
+        .await?;
+    Ok(ApiKeyCredential {
+        key: None,
+        env: None,
+    })
+}
+
+#[cfg(feature = "bedrock")]
+fn login_bedrock(
+    interaction: Arc<dyn crate::auth::types::AuthInteraction>,
+) -> crate::provider::BoxFuture<'static, Result<ApiKeyCredential, ModelsError>> {
+    Box::pin(login_bedrock_inner(interaction))
+}
+
 #[cfg(feature = "bedrock")]
 fn resolve_bedrock_auth(
     input: crate::auth::resolve::ApiKeyResolveInput<'_>,
@@ -293,7 +410,8 @@ fn anthropic_inner(
     injection: Option<FederationInjection<'_>>,
     clock: &AuthClock,
 ) -> Result<SpecProvider, ModelsError> {
-    let api_key = ApiKeyAuth::custom("Anthropic API key", Arc::new(resolve_anthropic_auth));
+    let api_key = ApiKeyAuth::custom("Anthropic API key", Arc::new(resolve_anthropic_auth))
+        .with_login(ApiKeyAuth::secret_key_login("Anthropic API key"));
     let mut api = AnthropicMessagesApi::with_settings(Arc::clone(http), settings);
     let oauth_env = injection.map(|(env, _)| Arc::clone(env));
     if let Some((env, file_read)) = injection {
@@ -1229,10 +1347,10 @@ pub fn google_vertex(
         base_url: None,
         headers: None,
         auth: ProviderAuth {
-            api_key: Some(ApiKeyAuth::custom(
-                "Google Cloud credentials",
-                Arc::new(resolve_vertex_auth),
-            )),
+            api_key: Some(
+                ApiKeyAuth::custom("Google Cloud credentials", Arc::new(resolve_vertex_auth))
+                    .with_login(Arc::new(login_vertex)),
+            ),
             oauth: None,
         },
         models: crate::catalog::models("google-vertex", ModelType::Chat)?,
@@ -1265,6 +1383,132 @@ fn vertex_credential_env(credential: Option<&ApiKeyCredential>, name: &str) -> O
 /// must exist (explicit path or the gcloud default) and project and
 /// location must resolve. The ADC branch carries an empty auth object —
 /// the adapter performs the token exchange itself.
+fn vertex_auth_options() -> Vec<crate::auth::types::AuthSelectOption> {
+    use crate::auth::types::AuthSelectOption;
+    vec![
+        AuthSelectOption {
+            id: String::from("api-key"),
+            label: String::from("Google Cloud API key"),
+            description: None,
+        },
+        AuthSelectOption {
+            id: String::from("adc"),
+            label: String::from("Application Default Credentials"),
+            description: None,
+        },
+        AuthSelectOption {
+            id: String::from("service-account"),
+            label: String::from("Service account credentials file"),
+            description: None,
+        },
+    ]
+}
+
+async fn login_vertex_inner(
+    interaction: Arc<dyn crate::auth::types::AuthInteraction>,
+) -> Result<ApiKeyCredential, ModelsError> {
+    use crate::auth::types::{AuthEvent, AuthInfoLink, AuthPrompt, AuthPromptKind};
+    use crate::models_error::ModelsErrorCode;
+    let signal = interaction.signal();
+    let abort = || ModelsError::new(ModelsErrorCode::Auth, "This operation was aborted");
+    if signal.is_cancelled() {
+        return Err(abort());
+    }
+    let method = interaction
+        .prompt(AuthPrompt {
+            kind: AuthPromptKind::Select {
+                message: String::from("Select Google Vertex AI authentication method:"),
+                options: vertex_auth_options(),
+            },
+            signal: None,
+        })
+        .await?;
+    if signal.is_cancelled() {
+        return Err(abort());
+    }
+    if method == "api-key" {
+        let key = interaction
+            .prompt(AuthPrompt {
+                kind: AuthPromptKind::Secret {
+                    message: String::from("Enter Google Cloud API key"),
+                    placeholder: None,
+                },
+                signal: None,
+            })
+            .await?;
+        return Ok(ApiKeyCredential {
+            key: Some(secrecy::SecretString::from(key)),
+            env: None,
+        });
+    }
+    if method != "adc" && method != "service-account" {
+        return Err(ModelsError::new(
+            ModelsErrorCode::Auth,
+            format!("Unknown Google Vertex AI auth method: {method}"),
+        ));
+    }
+    let message = if method == "adc" {
+        "Run `gcloud auth application-default login`, then provide the project and location."
+    } else {
+        "Provide a service account credentials file, project, and location."
+    };
+    interaction.notify(AuthEvent::Info {
+        message: String::from(message),
+        links: vec![AuthInfoLink {
+            label: Some(String::from("Application Default Credentials")),
+            url: String::from(
+                "https://cloud.google.com/docs/authentication/provide-credentials-adc",
+            ),
+        }],
+    });
+    let project = interaction
+        .prompt(AuthPrompt {
+            kind: AuthPromptKind::Text {
+                message: String::from("Enter Google Cloud project ID"),
+                placeholder: None,
+            },
+            signal: None,
+        })
+        .await?;
+    let location = interaction
+        .prompt(AuthPrompt {
+            kind: AuthPromptKind::Text {
+                message: String::from("Enter Google Cloud location"),
+                placeholder: None,
+            },
+            signal: None,
+        })
+        .await?;
+    let mut env = Map::new();
+    env.insert(String::from("GOOGLE_CLOUD_PROJECT"), Value::from(project));
+    env.insert(String::from("GOOGLE_CLOUD_LOCATION"), Value::from(location));
+    if method == "service-account" {
+        let credentials_path = interaction
+            .prompt(AuthPrompt {
+                kind: AuthPromptKind::Text {
+                    message: String::from("Enter service account credentials file path"),
+                    placeholder: None,
+                },
+                signal: None,
+            })
+            .await?;
+        env.insert(
+            String::from("GOOGLE_APPLICATION_CREDENTIALS"),
+            Value::from(credentials_path),
+        );
+    }
+    Ok(ApiKeyCredential {
+        key: None,
+        env: Some(env),
+    })
+}
+
+fn login_vertex(
+    interaction: Arc<dyn crate::auth::types::AuthInteraction>,
+) -> crate::provider::BoxFuture<'static, Result<ApiKeyCredential, ModelsError>> {
+    Box::pin(login_vertex_inner(interaction))
+}
+
 fn resolve_vertex_auth(
     input: crate::auth::resolve::ApiKeyResolveInput<'_>,
 ) -> crate::provider::BoxFuture<'_, Result<Option<AuthResult>, String>> {

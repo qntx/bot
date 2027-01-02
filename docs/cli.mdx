@@ -345,7 +345,15 @@ project yields only the agent-dir context file where pi still reads the
 tree. Every resource file is capped at 4 MiB. Rust hosts can link extensions at build time (including tools, hooks, commands,
 CLI flags, and RPC extension UI). The CLI does not load external extensions.
 Not yet implemented (absent, not stubbed): interactive mode, packages, themes,
-MCP, and OAuth login/refresh.
+and MCP.
+
+Use `ovo auth login <provider> [--api-key] [--no-browser]` and
+`ovo auth logout <provider>` in an interactive terminal to save or remove
+credentials, `ovo auth check [--provider <provider>] [--model <model>] [--json] [--credentials] [--no-refresh]`
+to verify readiness (exit `0`/`1`/`2`), `ovo auth print-api-key` /
+`ovo auth print-bearer-token [--min-expiry <duration>]` to print resolved
+credentials for external clients, and `ovo update --models` to refresh remote
+model catalogs into `models-store.json`.
 
 Offline HTML export is available via `ovo --export <file> [output]`, which
 prints `Exported to: <path>` once and exits `0` without starting a session

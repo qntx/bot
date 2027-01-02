@@ -526,8 +526,8 @@
       "classes": [],
       "audit": {
         "round": 1,
-        "status": "missing",
-        "issues": [221, 250, 256, 270]
+        "status": "proven",
+        "issues": []
       }
     },
     {
@@ -933,6 +933,18 @@
       "vectors": ["vectors/agent/loop.json"],
       "rust": ["crates/ovo-agent/tests/it/loop_vectors.rs"],
       "classes": ["wall-clock", "key-order"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
+    },
+    {
+      "id": "AGENT-PROXY",
+      "upstream": ["packages/agent/src/proxy.ts"],
+      "vectors": ["vectors/agent/proxy.json"],
+      "rust": ["crates/ovo-ai/tests/it/agent_proxy.rs", "crates/ovo-host/tests/it/agent_proxy.rs"],
+      "classes": ["wall-clock"],
       "audit": {
         "round": 1,
         "status": "proven",
@@ -1628,6 +1640,38 @@
         "round": 1,
         "status": "partial",
         "issues": [338]
+      }
+    },
+    {
+      "id": "CLI-AUTH",
+      "upstream": [
+        "packages/coding-agent/src/cli/auth-check.ts",
+        "packages/coding-agent/src/cli/auth-command.ts",
+        "packages/coding-agent/src/cli/credential-print.ts"
+      ],
+      "vectors": [],
+      "rust": ["crates/ovo-cli/tests/auth.rs"],
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
+    },
+    {
+      "id": "CLI-LOGIN",
+      "upstream": [
+        "packages/coding-agent/src/cli/auth-login.ts",
+        "packages/coding-agent/src/cli/auth-logout.ts",
+        "packages/coding-agent/src/cli/auth-terminal.ts"
+      ],
+      "vectors": [],
+      "rust": ["crates/ovo-cli/tests/auth.rs"],
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
       }
     },
     {
@@ -2807,10 +2851,7 @@
     "packages/agent/test/agent-tool-typebox.test.ts": {
       "excluded": "type-level TypeBox inference check; Rust tools receive serde_json::Value params validated by ovo_schema"
     },
-    "packages/agent/test/proxy.test.ts": {
-      "milestone": "M5",
-      "capability": "AGENT-PROXY"
-    },
+    "packages/agent/test/proxy.test.ts": ["AGENT-PROXY"],
     "packages/coding-agent/test/tools.test.ts": [
       "TOOLS-READ",
       "TOOLS-WRITE",
@@ -3117,30 +3158,12 @@
     "packages/coding-agent/test/suite/regressions/5868-rpc-unknown-command-id.test.ts": [
       "RPC-RESPONSE"
     ],
-    "packages/coding-agent/test/auth-check.test.ts": {
-      "milestone": "M5",
-      "capability": "CLI-AUTH"
-    },
-    "packages/coding-agent/test/credential-print.test.ts": {
-      "milestone": "M5",
-      "capability": "CLI-AUTH"
-    },
-    "packages/coding-agent/test/auth-login.test.ts": {
-      "milestone": "M5",
-      "capability": "CLI-LOGIN"
-    },
-    "packages/coding-agent/test/auth-logout.test.ts": {
-      "milestone": "M5",
-      "capability": "CLI-LOGIN"
-    },
-    "packages/coding-agent/test/auth-terminal.test.ts": {
-      "milestone": "M5",
-      "capability": "CLI-LOGIN"
-    },
-    "packages/coding-agent/test/auth-url-copy.test.ts": {
-      "milestone": "M5",
-      "capability": "CLI-LOGIN"
-    },
+    "packages/coding-agent/test/auth-check.test.ts": ["CLI-AUTH"],
+    "packages/coding-agent/test/credential-print.test.ts": ["CLI-AUTH"],
+    "packages/coding-agent/test/auth-login.test.ts": ["CLI-LOGIN"],
+    "packages/coding-agent/test/auth-logout.test.ts": ["CLI-LOGIN"],
+    "packages/coding-agent/test/auth-terminal.test.ts": ["CLI-LOGIN"],
+    "packages/coding-agent/test/auth-url-copy.test.ts": ["CLI-LOGIN"],
     "packages/coding-agent/test/cache-stats.test.ts": {
       "milestone": "M5",
       "capability": "RUNTIME-CACHE-WARM"

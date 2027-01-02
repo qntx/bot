@@ -1,0 +1,1071 @@
+{
+  "generator": {
+    "script": "scripts/parity/generate-agent.ts",
+    "node": "v26.13.0",
+    "upstream": "@earendil-works/pi-agent-core@1.10.0"
+  },
+  "model": {
+    "id": "faux-1",
+    "name": "Faux",
+    "api": "faux",
+    "provider": "faux",
+    "baseUrl": "https://provider.invalid",
+    "input": [
+      "text"
+    ],
+    "cost": {
+      "input": 0,
+      "output": 0,
+      "cacheRead": 0,
+      "cacheWrite": 0
+    },
+    "reasoning": false,
+    "contextWindow": 128000,
+    "maxTokens": 16384
+  },
+  "context": {
+    "messages": [
+      {
+        "role": "user",
+        "content": "hi",
+        "timestamp": 1
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "full-flow",
+      "body": "data: {\"type\":\"start\"}\n\ndata: {\"type\":\"text_start\",\"contentIndex\":0}\n\ndata: {\"type\":\"text_delta\",\"contentIndex\":0,\"delta\":\"Hel\"}\n\ndata: {\"type\":\"text_delta\",\"contentIndex\":0,\"delta\":\"lo\"}\n\ndata: {\"type\":\"text_end\",\"contentIndex\":0,\"contentSignature\":\"text-signature\"}\n\ndata: {\"type\":\"thinking_start\",\"contentIndex\":1}\n\ndata: {\"type\":\"thinking_delta\",\"contentIndex\":1,\"delta\":\"think\"}\n\ndata: {\"type\":\"thinking_end\",\"contentIndex\":1,\"contentSignature\":\"thinking-signature\"}\n\ndata: {\"type\":\"toolcall_start\",\"contentIndex\":2,\"id\":\"call-1\",\"toolName\":\"write\"}\n\ndata: {\"type\":\"toolcall_delta\",\"contentIndex\":2,\"delta\":\"{\\\"path\\\":\\\"a.ts\\\",\\\"content\\\":\\\"partial\\\"}\"}\n\ndata: {\"type\":\"toolcall_end\",\"contentIndex\":2,\"toolCall\":{\"type\":\"toolCall\",\"id\":\"call-1\",\"name\":\"write\",\"arguments\":{\"path\":\"a.ts\",\"content\":\"final\"},\"namespace\":\"dynamic_tools\"}}\n\ndata: {\"type\":\"done\",\"reason\":\"toolUse\",\"usage\":{\"input\":3,\"output\":2,\"cacheRead\":1,\"cacheWrite\":0,\"totalTokens\":6,\"cost\":{\"input\":0.1,\"output\":0.2,\"cacheRead\":0.01,\"cacheWrite\":0,\"total\":0.31}},\"providerThinkingLevel\":\"high\"}",
+      "requests": [
+        {
+          "method": "POST",
+          "headers": {
+            "authorization": "Bearer synthetic-proxy-token",
+            "content-type": "application/json"
+          },
+          "body": "{\"model\":{\"id\":\"faux-1\",\"name\":\"Faux\",\"api\":\"faux\",\"provider\":\"faux\",\"baseUrl\":\"https://provider.invalid\",\"input\":[\"text\"],\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0},\"reasoning\":false,\"contextWindow\":128000,\"maxTokens\":16384},\"context\":{\"messages\":[{\"role\":\"user\",\"content\":\"hi\",\"timestamp\":1}]},\"options\":{\"temperature\":0.25,\"samplingParams\":{\"top_p\":0.5,\"nested\":{\"keep\":true}},\"maxTokens\":321,\"reasoning\":\"high\",\"cacheRetention\":\"long\",\"sessionId\":\"session-1\",\"disableContinuation\":true,\"headers\":{\"x-trace\":\"abc\",\"x-null\":null},\"metadata\":{\"trace\":\"meta\"},\"transport\":\"websocket-cached\",\"thinkingBudgets\":{\"minimal\":11,\"low\":22,\"medium\":33,\"high\":44},\"maxRetryDelayMs\":1234}}"
+        }
+      ],
+      "events": [
+        {
+          "type": "start",
+          "partialContent": []
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0,
+          "partialContent": [
+            {
+              "type": "text",
+              "text": ""
+            }
+          ]
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "Hel",
+          "partialContent": [
+            {
+              "type": "text",
+              "text": "Hel"
+            }
+          ]
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "lo",
+          "partialContent": [
+            {
+              "type": "text",
+              "text": "Hello"
+            }
+          ]
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "Hello",
+          "partialContent": [
+            {
+              "type": "text",
+              "text": "Hello",
+              "textSignature": "text-signature"
+            }
+          ]
+        },
+        {
+          "type": "thinking_start",
+          "contentIndex": 1,
+          "partialContent": [
+            {
+              "type": "text",
+              "text": "Hello",
+              "textSignature": "text-signature"
+            },
+            {
+              "type": "thinking",
+              "thinking": ""
+            }
+          ]
+        },
+        {
+          "type": "thinking_delta",
+          "contentIndex": 1,
+          "delta": "think",
+          "partialContent": [
+            {
+              "type": "text",
+              "text": "Hello",
+              "textSignature": "text-signature"
+            },
+            {
+              "type": "thinking",
+              "thinking": "think"
+            }
+          ]
+        },
+        {
+          "type": "thinking_end",
+          "contentIndex": 1,
+          "content": "think",
+          "partialContent": [
+            {
+              "type": "text",
+              "text": "Hello",
+              "textSignature": "text-signature"
+            },
+            {
+              "type": "thinking",
+              "thinking": "think",
+              "thinkingSignature": "thinking-signature"
+            }
+          ]
+        },
+        {
+          "type": "toolcall_start",
+          "contentIndex": 2,
+          "partialContent": [
+            {
+              "type": "text",
+              "text": "Hello",
+              "textSignature": "text-signature"
+            },
+            {
+              "type": "thinking",
+              "thinking": "think",
+              "thinkingSignature": "thinking-signature"
+            },
+            {
+              "type": "toolCall",
+              "id": "call-1",
+              "name": "write",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 2,
+          "delta": "{\"path\":\"a.ts\",\"content\":\"partial\"}",
+          "partialContent": [
+            {
+              "type": "text",
+              "text": "Hello",
+              "textSignature": "text-signature"
+            },
+            {
+              "type": "thinking",
+              "thinking": "think",
+              "thinkingSignature": "thinking-signature"
+            },
+            {
+              "type": "toolCall",
+              "id": "call-1",
+              "name": "write",
+              "arguments": {
+                "path": "a.ts",
+                "content": "partial"
+              }
+            }
+          ]
+        },
+        {
+          "type": "toolcall_end",
+          "contentIndex": 2,
+          "toolCall": {
+            "type": "toolCall",
+            "id": "call-1",
+            "name": "write",
+            "arguments": {
+              "path": "a.ts",
+              "content": "final"
+            },
+            "namespace": "dynamic_tools"
+          },
+          "partialContent": [
+            {
+              "type": "text",
+              "text": "Hello",
+              "textSignature": "text-signature"
+            },
+            {
+              "type": "thinking",
+              "thinking": "think",
+              "thinkingSignature": "thinking-signature"
+            },
+            {
+              "type": "toolCall",
+              "id": "call-1",
+              "name": "write",
+              "arguments": {
+                "path": "a.ts",
+                "content": "final"
+              },
+              "namespace": "dynamic_tools"
+            }
+          ]
+        },
+        {
+          "type": "done",
+          "reason": "toolUse",
+          "message": {
+            "role": "assistant",
+            "stopReason": "toolUse",
+            "content": [
+              {
+                "type": "text",
+                "text": "Hello",
+                "textSignature": "text-signature"
+              },
+              {
+                "type": "thinking",
+                "thinking": "think",
+                "thinkingSignature": "thinking-signature"
+              },
+              {
+                "type": "toolCall",
+                "id": "call-1",
+                "name": "write",
+                "arguments": {
+                  "path": "a.ts",
+                  "content": "final"
+                },
+                "namespace": "dynamic_tools"
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 3,
+              "output": 2,
+              "cacheRead": 1,
+              "cacheWrite": 0,
+              "totalTokens": 6,
+              "cost": {
+                "input": 0.1,
+                "output": 0.2,
+                "cacheRead": 0.01,
+                "cacheWrite": 0,
+                "total": 0.31
+              }
+            },
+            "timestamp": 0,
+            "providerThinkingLevel": "high"
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "stopReason": "toolUse",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hello",
+            "textSignature": "text-signature"
+          },
+          {
+            "type": "thinking",
+            "thinking": "think",
+            "thinkingSignature": "thinking-signature"
+          },
+          {
+            "type": "toolCall",
+            "id": "call-1",
+            "name": "write",
+            "arguments": {
+              "path": "a.ts",
+              "content": "final"
+            },
+            "namespace": "dynamic_tools"
+          }
+        ],
+        "api": "faux",
+        "provider": "faux",
+        "model": "faux-1",
+        "usage": {
+          "input": 3,
+          "output": 2,
+          "cacheRead": 1,
+          "cacheWrite": 0,
+          "totalTokens": 6,
+          "cost": {
+            "input": 0.1,
+            "output": 0.2,
+            "cacheRead": 0.01,
+            "cacheWrite": 0,
+            "total": 0.31
+          }
+        },
+        "timestamp": 0,
+        "providerThinkingLevel": "high",
+        "durationMs": 0
+      },
+      "classes": [
+        "wall-clock"
+      ]
+    },
+    {
+      "name": "interleaved-tool-replay",
+      "body": "data: {\"type\":\"start\"}\ndata: {\"type\":\"toolcall_start\",\"contentIndex\":0,\"id\":\"first-call\",\"toolName\":\"write\"}\ndata: {\"type\":\"toolcall_start\",\"contentIndex\":1,\"id\":\"second-call\",\"toolName\":\"edit\"}\ndata: {\"type\":\"toolcall_delta\",\"contentIndex\":0,\"delta\":\"{\\\"path\\\":\\\"a\"}\ndata: {\"type\":\"toolcall_delta\",\"contentIndex\":1,\"delta\":\"{\\\"path\\\":\\\"b\"}\ndata: {\"type\":\"toolcall_delta\",\"contentIndex\":0,\"delta\":\".ts\\\",\\\"content\\\":\\\"alpha\"}\ndata: {\"type\":\"toolcall_delta\",\"contentIndex\":1,\"delta\":\".ts\\\",\\\"content\\\":\\\"beta\"}\ndata: {\"type\":\"toolcall_delta\",\"contentIndex\":0,\"delta\":\"\\\",\\\"mode\\\":\\\"fast\\\"}\"}\ndata: {\"type\":\"toolcall_delta\",\"contentIndex\":1,\"delta\":\"\\\",\\\"mode\\\":\\\"slow\\\"}\"}\ndata: {\"type\":\"toolcall_end\",\"contentIndex\":0,\"toolCall\":{\"type\":\"toolCall\",\"id\":\"first-call\",\"name\":\"write\",\"arguments\":{\"path\":\"a-final.ts\",\"content\":\"alpha-final\",\"mode\":\"fast\"}}}\ndata: {\"type\":\"toolcall_end\",\"contentIndex\":1,\"toolCall\":{\"type\":\"toolCall\",\"id\":\"second-call\",\"name\":\"edit\",\"arguments\":{\"path\":\"b-final.ts\",\"content\":\"beta-final\",\"mode\":\"slow\"}}}\ndata: {\"type\":\"done\",\"reason\":\"toolUse\",\"usage\":{\"input\":3,\"output\":2,\"cacheRead\":1,\"cacheWrite\":0,\"totalTokens\":6,\"cost\":{\"input\":0.1,\"output\":0.2,\"cacheRead\":0.01,\"cacheWrite\":0,\"total\":0.31}},\"providerThinkingLevel\":\"high\"}",
+      "requests": [
+        {
+          "method": "POST",
+          "headers": {
+            "authorization": "Bearer synthetic-proxy-token",
+            "content-type": "application/json"
+          },
+          "body": "{\"model\":{\"id\":\"faux-1\",\"name\":\"Faux\",\"api\":\"faux\",\"provider\":\"faux\",\"baseUrl\":\"https://provider.invalid\",\"input\":[\"text\"],\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0},\"reasoning\":false,\"contextWindow\":128000,\"maxTokens\":16384},\"context\":{\"messages\":[{\"role\":\"user\",\"content\":\"hi\",\"timestamp\":1}]},\"options\":{\"temperature\":0.25,\"samplingParams\":{\"top_p\":0.5,\"nested\":{\"keep\":true}},\"maxTokens\":321,\"reasoning\":\"high\",\"cacheRetention\":\"long\",\"sessionId\":\"session-1\",\"disableContinuation\":true,\"headers\":{\"x-trace\":\"abc\",\"x-null\":null},\"metadata\":{\"trace\":\"meta\"},\"transport\":\"websocket-cached\",\"thinkingBudgets\":{\"minimal\":11,\"low\":22,\"medium\":33,\"high\":44},\"maxRetryDelayMs\":1234}}"
+        }
+      ],
+      "events": [
+        {
+          "type": "start",
+          "partialContent": []
+        },
+        {
+          "type": "toolcall_start",
+          "contentIndex": 0,
+          "partialContent": [
+            {
+              "type": "toolCall",
+              "id": "first-call",
+              "name": "write",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "type": "toolcall_start",
+          "contentIndex": 1,
+          "partialContent": [
+            {
+              "type": "toolCall",
+              "id": "first-call",
+              "name": "write",
+              "arguments": {}
+            },
+            {
+              "type": "toolCall",
+              "id": "second-call",
+              "name": "edit",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 0,
+          "delta": "{\"path\":\"a",
+          "partialContent": [
+            {
+              "type": "toolCall",
+              "id": "first-call",
+              "name": "write",
+              "arguments": {
+                "path": "a"
+              }
+            },
+            {
+              "type": "toolCall",
+              "id": "second-call",
+              "name": "edit",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 1,
+          "delta": "{\"path\":\"b",
+          "partialContent": [
+            {
+              "type": "toolCall",
+              "id": "first-call",
+              "name": "write",
+              "arguments": {
+                "path": "a"
+              }
+            },
+            {
+              "type": "toolCall",
+              "id": "second-call",
+              "name": "edit",
+              "arguments": {
+                "path": "b"
+              }
+            }
+          ]
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 0,
+          "delta": ".ts\",\"content\":\"alpha",
+          "partialContent": [
+            {
+              "type": "toolCall",
+              "id": "first-call",
+              "name": "write",
+              "arguments": {
+                "path": "a.ts",
+                "content": "alpha"
+              }
+            },
+            {
+              "type": "toolCall",
+              "id": "second-call",
+              "name": "edit",
+              "arguments": {
+                "path": "b"
+              }
+            }
+          ]
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 1,
+          "delta": ".ts\",\"content\":\"beta",
+          "partialContent": [
+            {
+              "type": "toolCall",
+              "id": "first-call",
+              "name": "write",
+              "arguments": {
+                "path": "a.ts",
+                "content": "alpha"
+              }
+            },
+            {
+              "type": "toolCall",
+              "id": "second-call",
+              "name": "edit",
+              "arguments": {
+                "path": "b.ts",
+                "content": "beta"
+              }
+            }
+          ]
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 0,
+          "delta": "\",\"mode\":\"fast\"}",
+          "partialContent": [
+            {
+              "type": "toolCall",
+              "id": "first-call",
+              "name": "write",
+              "arguments": {
+                "path": "a.ts",
+                "content": "alpha",
+                "mode": "fast"
+              }
+            },
+            {
+              "type": "toolCall",
+              "id": "second-call",
+              "name": "edit",
+              "arguments": {
+                "path": "b.ts",
+                "content": "beta"
+              }
+            }
+          ]
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 1,
+          "delta": "\",\"mode\":\"slow\"}",
+          "partialContent": [
+            {
+              "type": "toolCall",
+              "id": "first-call",
+              "name": "write",
+              "arguments": {
+                "path": "a.ts",
+                "content": "alpha",
+                "mode": "fast"
+              }
+            },
+            {
+              "type": "toolCall",
+              "id": "second-call",
+              "name": "edit",
+              "arguments": {
+                "path": "b.ts",
+                "content": "beta",
+                "mode": "slow"
+              }
+            }
+          ]
+        },
+        {
+          "type": "toolcall_end",
+          "contentIndex": 0,
+          "toolCall": {
+            "type": "toolCall",
+            "id": "first-call",
+            "name": "write",
+            "arguments": {
+              "path": "a-final.ts",
+              "content": "alpha-final",
+              "mode": "fast"
+            }
+          },
+          "partialContent": [
+            {
+              "type": "toolCall",
+              "id": "first-call",
+              "name": "write",
+              "arguments": {
+                "path": "a-final.ts",
+                "content": "alpha-final",
+                "mode": "fast"
+              }
+            },
+            {
+              "type": "toolCall",
+              "id": "second-call",
+              "name": "edit",
+              "arguments": {
+                "path": "b.ts",
+                "content": "beta",
+                "mode": "slow"
+              }
+            }
+          ]
+        },
+        {
+          "type": "toolcall_end",
+          "contentIndex": 1,
+          "toolCall": {
+            "type": "toolCall",
+            "id": "second-call",
+            "name": "edit",
+            "arguments": {
+              "path": "b-final.ts",
+              "content": "beta-final",
+              "mode": "slow"
+            }
+          },
+          "partialContent": [
+            {
+              "type": "toolCall",
+              "id": "first-call",
+              "name": "write",
+              "arguments": {
+                "path": "a-final.ts",
+                "content": "alpha-final",
+                "mode": "fast"
+              }
+            },
+            {
+              "type": "toolCall",
+              "id": "second-call",
+              "name": "edit",
+              "arguments": {
+                "path": "b-final.ts",
+                "content": "beta-final",
+                "mode": "slow"
+              }
+            }
+          ]
+        },
+        {
+          "type": "done",
+          "reason": "toolUse",
+          "message": {
+            "role": "assistant",
+            "stopReason": "toolUse",
+            "content": [
+              {
+                "type": "toolCall",
+                "id": "first-call",
+                "name": "write",
+                "arguments": {
+                  "path": "a-final.ts",
+                  "content": "alpha-final",
+                  "mode": "fast"
+                }
+              },
+              {
+                "type": "toolCall",
+                "id": "second-call",
+                "name": "edit",
+                "arguments": {
+                  "path": "b-final.ts",
+                  "content": "beta-final",
+                  "mode": "slow"
+                }
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 3,
+              "output": 2,
+              "cacheRead": 1,
+              "cacheWrite": 0,
+              "totalTokens": 6,
+              "cost": {
+                "input": 0.1,
+                "output": 0.2,
+                "cacheRead": 0.01,
+                "cacheWrite": 0,
+                "total": 0.31
+              }
+            },
+            "timestamp": 0,
+            "providerThinkingLevel": "high"
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "stopReason": "toolUse",
+        "content": [
+          {
+            "type": "toolCall",
+            "id": "first-call",
+            "name": "write",
+            "arguments": {
+              "path": "a-final.ts",
+              "content": "alpha-final",
+              "mode": "fast"
+            }
+          },
+          {
+            "type": "toolCall",
+            "id": "second-call",
+            "name": "edit",
+            "arguments": {
+              "path": "b-final.ts",
+              "content": "beta-final",
+              "mode": "slow"
+            }
+          }
+        ],
+        "api": "faux",
+        "provider": "faux",
+        "model": "faux-1",
+        "usage": {
+          "input": 3,
+          "output": 2,
+          "cacheRead": 1,
+          "cacheWrite": 0,
+          "totalTokens": 6,
+          "cost": {
+            "input": 0.1,
+            "output": 0.2,
+            "cacheRead": 0.01,
+            "cacheWrite": 0,
+            "total": 0.31
+          }
+        },
+        "timestamp": 0,
+        "providerThinkingLevel": "high",
+        "durationMs": 0
+      },
+      "classes": [
+        "wall-clock"
+      ]
+    },
+    {
+      "name": "server-error-terminal",
+      "body": "data: {\"type\":\"start\"}\ndata: {\"type\":\"error\",\"reason\":\"error\",\"errorMessage\":\"backend failed\",\"usage\":{\"input\":3,\"output\":2,\"cacheRead\":1,\"cacheWrite\":0,\"totalTokens\":6,\"cost\":{\"input\":0.1,\"output\":0.2,\"cacheRead\":0.01,\"cacheWrite\":0,\"total\":0.31}},\"providerThinkingLevel\":\"low\"}",
+      "requests": [
+        {
+          "method": "POST",
+          "headers": {
+            "authorization": "Bearer synthetic-proxy-token",
+            "content-type": "application/json"
+          },
+          "body": "{\"model\":{\"id\":\"faux-1\",\"name\":\"Faux\",\"api\":\"faux\",\"provider\":\"faux\",\"baseUrl\":\"https://provider.invalid\",\"input\":[\"text\"],\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0},\"reasoning\":false,\"contextWindow\":128000,\"maxTokens\":16384},\"context\":{\"messages\":[{\"role\":\"user\",\"content\":\"hi\",\"timestamp\":1}]},\"options\":{\"temperature\":0.25,\"samplingParams\":{\"top_p\":0.5,\"nested\":{\"keep\":true}},\"maxTokens\":321,\"reasoning\":\"high\",\"cacheRetention\":\"long\",\"sessionId\":\"session-1\",\"disableContinuation\":true,\"headers\":{\"x-trace\":\"abc\",\"x-null\":null},\"metadata\":{\"trace\":\"meta\"},\"transport\":\"websocket-cached\",\"thinkingBudgets\":{\"minimal\":11,\"low\":22,\"medium\":33,\"high\":44},\"maxRetryDelayMs\":1234}}"
+        }
+      ],
+      "events": [
+        {
+          "type": "start",
+          "partialContent": []
+        },
+        {
+          "type": "error",
+          "reason": "error",
+          "error": {
+            "role": "assistant",
+            "stopReason": "error",
+            "content": [],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 3,
+              "output": 2,
+              "cacheRead": 1,
+              "cacheWrite": 0,
+              "totalTokens": 6,
+              "cost": {
+                "input": 0.1,
+                "output": 0.2,
+                "cacheRead": 0.01,
+                "cacheWrite": 0,
+                "total": 0.31
+              }
+            },
+            "timestamp": 0,
+            "errorMessage": "backend failed",
+            "providerThinkingLevel": "low"
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "stopReason": "error",
+        "content": [],
+        "api": "faux",
+        "provider": "faux",
+        "model": "faux-1",
+        "usage": {
+          "input": 3,
+          "output": 2,
+          "cacheRead": 1,
+          "cacheWrite": 0,
+          "totalTokens": 6,
+          "cost": {
+            "input": 0.1,
+            "output": 0.2,
+            "cacheRead": 0.01,
+            "cacheWrite": 0,
+            "total": 0.31
+          }
+        },
+        "timestamp": 0,
+        "errorMessage": "backend failed",
+        "providerThinkingLevel": "low",
+        "durationMs": 0
+      },
+      "classes": [
+        "wall-clock"
+      ]
+    },
+    {
+      "name": "empty-eof",
+      "body": "",
+      "requests": [
+        {
+          "method": "POST",
+          "headers": {
+            "authorization": "Bearer synthetic-proxy-token",
+            "content-type": "application/json"
+          },
+          "body": "{\"model\":{\"id\":\"faux-1\",\"name\":\"Faux\",\"api\":\"faux\",\"provider\":\"faux\",\"baseUrl\":\"https://provider.invalid\",\"input\":[\"text\"],\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0},\"reasoning\":false,\"contextWindow\":128000,\"maxTokens\":16384},\"context\":{\"messages\":[{\"role\":\"user\",\"content\":\"hi\",\"timestamp\":1}]},\"options\":{\"temperature\":0.25,\"samplingParams\":{\"top_p\":0.5,\"nested\":{\"keep\":true}},\"maxTokens\":321,\"reasoning\":\"high\",\"cacheRetention\":\"long\",\"sessionId\":\"session-1\",\"disableContinuation\":true,\"headers\":{\"x-trace\":\"abc\",\"x-null\":null},\"metadata\":{\"trace\":\"meta\"},\"transport\":\"websocket-cached\",\"thinkingBudgets\":{\"minimal\":11,\"low\":22,\"medium\":33,\"high\":44},\"maxRetryDelayMs\":1234}}"
+        }
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error",
+          "error": {
+            "role": "assistant",
+            "stopReason": "error",
+            "content": [],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "timestamp": 0,
+            "errorMessage": "Connection closed by proxy server before the response completed"
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "stopReason": "error",
+        "content": [],
+        "api": "faux",
+        "provider": "faux",
+        "model": "faux-1",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "timestamp": 0,
+        "errorMessage": "Connection closed by proxy server before the response completed",
+        "durationMs": 0
+      },
+      "classes": [
+        "wall-clock"
+      ]
+    },
+    {
+      "name": "unknown-event",
+      "body": "data: {\"type\":\"future-event\",\"x\":1}\ndata: {\"type\":\"start\"}\ndata: {\"type\":\"done\",\"reason\":\"stop\",\"usage\":{\"input\":3,\"output\":2,\"cacheRead\":1,\"cacheWrite\":0,\"totalTokens\":6,\"cost\":{\"input\":0.1,\"output\":0.2,\"cacheRead\":0.01,\"cacheWrite\":0,\"total\":0.31}},\"providerThinkingLevel\":\"high\"}",
+      "requests": [
+        {
+          "method": "POST",
+          "headers": {
+            "authorization": "Bearer synthetic-proxy-token",
+            "content-type": "application/json"
+          },
+          "body": "{\"model\":{\"id\":\"faux-1\",\"name\":\"Faux\",\"api\":\"faux\",\"provider\":\"faux\",\"baseUrl\":\"https://provider.invalid\",\"input\":[\"text\"],\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0},\"reasoning\":false,\"contextWindow\":128000,\"maxTokens\":16384},\"context\":{\"messages\":[{\"role\":\"user\",\"content\":\"hi\",\"timestamp\":1}]},\"options\":{\"temperature\":0.25,\"samplingParams\":{\"top_p\":0.5,\"nested\":{\"keep\":true}},\"maxTokens\":321,\"reasoning\":\"high\",\"cacheRetention\":\"long\",\"sessionId\":\"session-1\",\"disableContinuation\":true,\"headers\":{\"x-trace\":\"abc\",\"x-null\":null},\"metadata\":{\"trace\":\"meta\"},\"transport\":\"websocket-cached\",\"thinkingBudgets\":{\"minimal\":11,\"low\":22,\"medium\":33,\"high\":44},\"maxRetryDelayMs\":1234}}"
+        }
+      ],
+      "events": [
+        {
+          "type": "start",
+          "partialContent": []
+        },
+        {
+          "type": "done",
+          "reason": "stop",
+          "message": {
+            "role": "assistant",
+            "stopReason": "stop",
+            "content": [],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 3,
+              "output": 2,
+              "cacheRead": 1,
+              "cacheWrite": 0,
+              "totalTokens": 6,
+              "cost": {
+                "input": 0.1,
+                "output": 0.2,
+                "cacheRead": 0.01,
+                "cacheWrite": 0,
+                "total": 0.31
+              }
+            },
+            "timestamp": 0,
+            "providerThinkingLevel": "high"
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "stopReason": "stop",
+        "content": [],
+        "api": "faux",
+        "provider": "faux",
+        "model": "faux-1",
+        "usage": {
+          "input": 3,
+          "output": 2,
+          "cacheRead": 1,
+          "cacheWrite": 0,
+          "totalTokens": 6,
+          "cost": {
+            "input": 0.1,
+            "output": 0.2,
+            "cacheRead": 0.01,
+            "cacheWrite": 0,
+            "total": 0.31
+          }
+        },
+        "timestamp": 0,
+        "providerThinkingLevel": "high",
+        "durationMs": 0
+      },
+      "classes": [
+        "wall-clock"
+      ]
+    },
+    {
+      "name": "permission-refusal",
+      "status": 403,
+      "statusText": "Forbidden",
+      "body": "{\"error\":\"permission denied\"}",
+      "requests": [
+        {
+          "method": "POST",
+          "headers": {
+            "authorization": "Bearer synthetic-proxy-token",
+            "content-type": "application/json"
+          },
+          "body": "{\"model\":{\"id\":\"faux-1\",\"name\":\"Faux\",\"api\":\"faux\",\"provider\":\"faux\",\"baseUrl\":\"https://provider.invalid\",\"input\":[\"text\"],\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0},\"reasoning\":false,\"contextWindow\":128000,\"maxTokens\":16384},\"context\":{\"messages\":[{\"role\":\"user\",\"content\":\"hi\",\"timestamp\":1}]},\"options\":{\"temperature\":0.25,\"samplingParams\":{\"top_p\":0.5,\"nested\":{\"keep\":true}},\"maxTokens\":321,\"reasoning\":\"high\",\"cacheRetention\":\"long\",\"sessionId\":\"session-1\",\"disableContinuation\":true,\"headers\":{\"x-trace\":\"abc\",\"x-null\":null},\"metadata\":{\"trace\":\"meta\"},\"transport\":\"websocket-cached\",\"thinkingBudgets\":{\"minimal\":11,\"low\":22,\"medium\":33,\"high\":44},\"maxRetryDelayMs\":1234}}"
+        }
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error",
+          "error": {
+            "role": "assistant",
+            "stopReason": "error",
+            "content": [],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "timestamp": 0,
+            "errorMessage": "Proxy error: permission denied"
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "stopReason": "error",
+        "content": [],
+        "api": "faux",
+        "provider": "faux",
+        "model": "faux-1",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "timestamp": 0,
+        "errorMessage": "Proxy error: permission denied",
+        "durationMs": 0
+      },
+      "classes": [
+        "wall-clock"
+      ]
+    },
+    {
+      "name": "status-fallback",
+      "status": 503,
+      "statusText": "Service Unavailable",
+      "body": "plain failure",
+      "requests": [
+        {
+          "method": "POST",
+          "headers": {
+            "authorization": "Bearer synthetic-proxy-token",
+            "content-type": "application/json"
+          },
+          "body": "{\"model\":{\"id\":\"faux-1\",\"name\":\"Faux\",\"api\":\"faux\",\"provider\":\"faux\",\"baseUrl\":\"https://provider.invalid\",\"input\":[\"text\"],\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0},\"reasoning\":false,\"contextWindow\":128000,\"maxTokens\":16384},\"context\":{\"messages\":[{\"role\":\"user\",\"content\":\"hi\",\"timestamp\":1}]},\"options\":{\"temperature\":0.25,\"samplingParams\":{\"top_p\":0.5,\"nested\":{\"keep\":true}},\"maxTokens\":321,\"reasoning\":\"high\",\"cacheRetention\":\"long\",\"sessionId\":\"session-1\",\"disableContinuation\":true,\"headers\":{\"x-trace\":\"abc\",\"x-null\":null},\"metadata\":{\"trace\":\"meta\"},\"transport\":\"websocket-cached\",\"thinkingBudgets\":{\"minimal\":11,\"low\":22,\"medium\":33,\"high\":44},\"maxRetryDelayMs\":1234}}"
+        }
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error",
+          "error": {
+            "role": "assistant",
+            "stopReason": "error",
+            "content": [],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "timestamp": 0,
+            "errorMessage": "Proxy error: 503 Service Unavailable"
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "stopReason": "error",
+        "content": [],
+        "api": "faux",
+        "provider": "faux",
+        "model": "faux-1",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "timestamp": 0,
+        "errorMessage": "Proxy error: 503 Service Unavailable",
+        "durationMs": 0
+      },
+      "classes": [
+        "wall-clock"
+      ]
+    }
+  ]
+}
