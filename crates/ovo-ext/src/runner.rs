@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
 
-use ovo_agent::{AgentMessage, AgentTool};
+use ovo_agent::AgentMessage;
 use ovo_ai::provider::BoxFuture;
 use ovo_ai::types::content::ImageContent;
 use ovo_session::SessionHeader;
@@ -17,7 +17,8 @@ use tokio::time::{self, Instant};
 use crate::registrar::Registrations;
 use crate::{
     Command, Contribution, Extension, ExtensionError, ExtensionKind, Flag, FlagError, FlagKind,
-    FlagValue, PendingFlag, PendingFlagValue, Registrar, Renderer,
+    FlagValue, PendingFlag, PendingFlagValue, Registrar, Renderer, ToolCallDecision, ToolCallEvent,
+    ToolDefinition, ToolResultEdit, ToolResultEvent,
 };
 
 /// Why `session_start` fired.
@@ -732,6 +733,9 @@ type HeadersHandler =
     dyn Fn(Map<String, Value>) -> Response<'static, Map<String, Value>> + Send + Sync;
 type PayloadHandler = dyn Fn(&Value) -> Response<'_, Option<Value>> + Send + Sync;
 type MessageEndHandler = dyn Fn(&AgentMessage) -> Response<'_, Option<AgentMessage>> + Send + Sync;
+type ToolCallHandler = dyn Fn(&ToolCallEvent) -> Response<'_, ToolCallDecision> + Send + Sync;
+type ToolResultHandler =
+    dyn Fn(&ToolResultEvent) -> Response<'_, Option<ToolResultEdit>> + Send + Sync;
 type BusHandler = dyn Fn(&Value) -> Response<'_, ()> + Send + Sync;
 
 /// Callbacks are awaited sequentially. They must yield cooperatively.
@@ -766,6 +770,10 @@ pub enum Handler {
     BeforeProviderRequest(Box<PayloadHandler>),
     /// Rewrite a finished message while preserving its role.
     MessageEnd(Box<MessageEndHandler>),
+    /// Inspect, mutate arguments, or block a tool call before execution.
+    ToolCall(Box<ToolCallHandler>),
+    /// Rewrite a settled tool result field-wise.
+    ToolResult(Box<ToolResultHandler>),
     /// Receive messages only on this channel.
     Bus(String, Box<BusHandler>),
 }
@@ -788,6 +796,8 @@ impl fmt::Debug for Handler {
             Self::BeforeProviderHeaders(_) => "BeforeProviderHeaders",
             Self::BeforeProviderRequest(_) => "BeforeProviderRequest",
             Self::MessageEnd(_) => "MessageEnd",
+            Self::ToolCall(_) => "ToolCall",
+            Self::ToolResult(_) => "ToolResult",
             Self::Bus(..) => "Bus",
         })
     }
@@ -1549,8 +1559,93 @@ impl Runner {
 
     /// Winning tools in load order.
     #[must_use]
-    pub fn tools(&self) -> &[Contribution<Arc<dyn AgentTool>>] {
+    pub fn tools(&self) -> &[Contribution<ToolDefinition>] {
         &self.registrations.tools
+    }
+
+    /// Run `tool_call` handlers sequentially. First `Block` wins; handler
+    /// errors and timeouts fail closed.
+    ///
+    /// # Errors
+    /// Returns the first handler error or timeout.
+    pub async fn before_tool_call(
+        &self,
+        mut event: ToolCallEvent,
+    ) -> Result<ToolCallDecision, ExtensionError> {
+        let mut mutated = false;
+        for listener in self.snapshot() {
+            let Handler::ToolCall(handler) = &listener.handler else {
+                continue;
+            };
+            match timed(&listener.owner, "tool_call", || handler(&event)).await? {
+                ToolCallDecision::Allow => {}
+                ToolCallDecision::Mutate(next) => {
+                    event.input = next;
+                    mutated = true;
+                }
+                ToolCallDecision::Block { reason, terminate } => {
+                    return Ok(ToolCallDecision::Block { reason, terminate });
+                }
+            }
+        }
+        if mutated {
+            Ok(ToolCallDecision::Mutate(event.input))
+        } else {
+            Ok(ToolCallDecision::Allow)
+        }
+    }
+
+    /// Run `tool_result` handlers sequentially, merging field-wise edits.
+    /// Replacing `content` without specifying `structured_content` clears
+    /// stale `structured_content`. Errors are isolated into
+    /// [`Self::notification_errors`].
+    pub async fn after_tool_call(&self, mut event: ToolResultEvent) -> Option<ToolResultEdit> {
+        let mut merged = ToolResultEdit::default();
+        let mut changed = false;
+        for listener in self.snapshot() {
+            let Handler::ToolResult(handler) = &listener.handler else {
+                continue;
+            };
+            let edit = match timed(&listener.owner, "tool_result", || handler(&event)).await {
+                Ok(Some(edit)) => edit,
+                Ok(None) => continue,
+                Err(error) => {
+                    self.errors.send_replace(Some(error));
+                    continue;
+                }
+            };
+            changed = true;
+            let next_structured = edit.structured_content.or_else(|| {
+                if edit.content.is_some() {
+                    None
+                } else {
+                    event.structured_content.clone()
+                }
+            });
+            if let Some(content) = edit.content {
+                event.content.clone_from(&content);
+                merged.content = Some(content);
+            }
+            if let Some(details) = edit.details {
+                event.details = Some(details.clone());
+                merged.details = Some(details);
+            }
+            if let Some(is_error) = edit.is_error {
+                event.is_error = is_error;
+                merged.is_error = Some(is_error);
+            }
+            if let Some(usage) = edit.usage {
+                event.usage = Some(usage);
+                merged.usage = Some(usage);
+            }
+            if let Some(terminate) = edit.terminate {
+                event.terminate = Some(terminate);
+                merged.terminate = Some(terminate);
+            }
+            event.structured_content.clone_from(&next_structured);
+            merged.structured_content = next_structured;
+        }
+        changed.then_some(merged)
     }
 
     /// Commands keyed by resolved invocation name.

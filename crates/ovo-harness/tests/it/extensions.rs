@@ -3683,3 +3683,380 @@ async fn extension_actions() {
     assert_eq!(denied_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     sess.close().await;
 }
+
+/// parity: EXT-TOOL-HOOKS
+#[tokio::test(flavor = "current_thread")]
+async fn extension_tools() {
+    use futures::StreamExt as _;
+    use ovo_agent::{AgentToolResult, ToolCallRequest, ToolRun, ToolRunEvent};
+    use ovo_ai::types::content::{TextContent, UserContentBlock};
+    use ovo_ai::types::tool::Tool;
+    use ovo_ext::{
+        ExtensionTool, ExtensionToolContext, LoadoutUpdate, ToolCallDecision, ToolDefinition,
+        ToolExposure, ToolResultEdit,
+    };
+    use ovo_harness::{PromptOutcome, SessionEvent};
+    use ovo_testkit::faux::{
+        FauxOptions, FauxResponseStep, faux_assistant_message, faux_provider, faux_text,
+        faux_tool_call,
+    };
+    use serde_json::{Map, Value, json};
+
+    struct CountingTool {
+        decl: Tool,
+        calls: Arc<Mutex<Vec<Value>>>,
+        structured: Option<Value>,
+    }
+
+    impl ExtensionTool for CountingTool {
+        fn tool(&self) -> &Tool {
+            &self.decl
+        }
+
+        fn label(&self) -> &str {
+            &self.decl.name
+        }
+
+        fn execute(&self, call: ToolCallRequest, _ctx: ExtensionToolContext) -> ToolRun {
+            self.calls.lock().expect("calls").push(call.params);
+            let mut result = AgentToolResult::text(format!("ran {}", self.decl.name));
+            result.structured_content.clone_from(&self.structured);
+            Box::pin(futures::stream::once(async move {
+                ToolRunEvent::Finished(Ok(result))
+            }))
+        }
+    }
+
+    fn object_tool(name: &str, description: &str) -> Tool {
+        let mut parameters = Map::new();
+        parameters.insert("type".to_owned(), json!("object"));
+        parameters.insert("properties".to_owned(), json!({}));
+        Tool {
+            name: name.to_owned(),
+            description: description.to_owned(),
+            parameters,
+            constrained_sampling: None,
+        }
+    }
+
+    let read_calls = Arc::new(Mutex::new(Vec::new()));
+    let custom_calls = Arc::new(Mutex::new(Vec::new()));
+    let hidden_calls = Arc::new(Mutex::new(Vec::new()));
+    let disabled_calls = Arc::new(Mutex::new(Vec::new()));
+    let dynamic_calls = Arc::new(Mutex::new(Vec::new()));
+    let tool_result_events = Arc::new(Mutex::new(Vec::<String>::new()));
+
+    let read_override: Arc<dyn ExtensionTool> = Arc::new(CountingTool {
+        decl: object_tool("read", "Override read"),
+        calls: Arc::clone(&read_calls),
+        structured: None,
+    });
+    let custom_tool: Arc<dyn ExtensionTool> = Arc::new(CountingTool {
+        decl: object_tool("custom_calc", "Initial calc"),
+        calls: Arc::clone(&custom_calls),
+        structured: Some(json!({ "sum": 3 })),
+    });
+    let hidden_tool: Arc<dyn ExtensionTool> = Arc::new(CountingTool {
+        decl: object_tool("secret_tool", "Should stay hidden"),
+        calls: Arc::clone(&hidden_calls),
+        structured: None,
+    });
+    let disabled_tool: Arc<dyn ExtensionTool> = Arc::new(CountingTool {
+        decl: object_tool("disabled_tool", "From disabled builtin"),
+        calls: Arc::clone(&disabled_calls),
+        structured: None,
+    });
+
+    let block_next = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let fail_hook = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let replace_content_only = Arc::new(std::sync::atomic::AtomicBool::new(true));
+
+    let block_flag = Arc::clone(&block_next);
+    let fail_flag = Arc::clone(&fail_hook);
+    let replace_flag = Arc::clone(&replace_content_only);
+    let seen_results = Arc::clone(&tool_result_events);
+
+    let linked = ext("linked-tools", move |r| {
+        let mut calc_def = ToolDefinition::new(Arc::clone(&custom_tool));
+        calc_def.prompt_snippet = Some("Calculate custom values".to_owned());
+        calc_def.prompt_guidelines = vec!["Prefer custom_calc for sums.".to_owned()];
+        calc_def.prepare_loadout = Some(Arc::new(|tools| {
+            let mut update = LoadoutUpdate::default();
+            if tools.iter().any(|t| t.name == "custom_calc") {
+                update
+                    .descriptions
+                    .insert("custom_calc".to_owned(), "Rewritten calc".to_owned());
+                update.hidden_declarations.push("secret_tool".to_owned());
+            }
+            update
+        }));
+        r.register_tool_definition(calc_def)?;
+        r.register_tool_definition(ToolDefinition::new(Arc::clone(&read_override)))?;
+        let mut hidden_def = ToolDefinition::new(Arc::clone(&hidden_tool));
+        hidden_def.exposure = ToolExposure::Direct;
+        r.register_tool_definition(hidden_def)?;
+
+        let block_flag = Arc::clone(&block_flag);
+        let fail_flag = Arc::clone(&fail_flag);
+        r.on(Handler::ToolCall(Box::new(move |event| {
+            let block = block_flag.load(std::sync::atomic::Ordering::SeqCst);
+            let fail = fail_flag.load(std::sync::atomic::Ordering::SeqCst);
+            let name = event.tool_name.clone();
+            Box::pin(async move {
+                if fail {
+                    return Err(ExtensionError::Failed);
+                }
+                if block && name == "custom_calc" {
+                    return Ok(ToolCallDecision::Block {
+                        reason: Some("blocked by policy".to_owned()),
+                        terminate: false,
+                    });
+                }
+                if name == "custom_calc" {
+                    return Ok(ToolCallDecision::Mutate(json!({ "mutated": true })));
+                }
+                Ok(ToolCallDecision::Allow)
+            })
+        })));
+
+        let replace_flag = Arc::clone(&replace_flag);
+        let seen_results = Arc::clone(&seen_results);
+        r.on(Handler::ToolResult(Box::new(move |event| {
+            seen_results
+                .lock()
+                .expect("results")
+                .push(event.tool_name.clone());
+            let content_only = replace_flag.load(std::sync::atomic::Ordering::SeqCst);
+            let name = event.tool_name.clone();
+            Box::pin(async move {
+                if name != "custom_calc" {
+                    return Ok(None);
+                }
+                let mut edit = ToolResultEdit::default();
+                edit.content = Some(vec![UserContentBlock::Text(TextContent {
+                    text: "rewritten".to_owned(),
+                    text_signature: None,
+                })]);
+                if !content_only {
+                    edit.structured_content = Some(json!({ "sum": 99 }));
+                }
+                Ok(Some(edit))
+            })
+        })));
+        Ok(())
+    });
+
+    let disabled_builtin: Arc<dyn Extension> = Arc::new(LogFactory {
+        id: "builtin-disabled",
+        kind: ExtensionKind::Builtin,
+        build: Arc::new(move |r| {
+            r.register_tool_definition(ToolDefinition::new(Arc::clone(&disabled_tool)))
+        }),
+    });
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = faux_provider(FauxOptions::default()).expect("faux");
+    let runner =
+        Runner::load_with_disabled(vec![linked, disabled_builtin], &["builtin-disabled"]).await;
+    let runtime = start_runtime(&temp, &faux, runner.into()).await;
+    let session = Arc::clone(runtime.session());
+    let prompt = session.system_prompt();
+    assert!(prompt.contains("Calculate custom values"), "{prompt}");
+    assert!(prompt.contains("Prefer custom_calc for sums."), "{prompt}");
+
+    let seen_tools = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+    let seen_tools_rec = Arc::clone(&seen_tools);
+    fn obj_map(val: Value) -> Map<String, Value> {
+        match val {
+            Value::Object(map) => map,
+            _ => Map::new(),
+        }
+    }
+    let tool_msg = |name: &str, args: Value| {
+        let mut msg = faux_assistant_message(vec![faux_tool_call(name, obj_map(args), None)]);
+        msg.stop_reason = ovo_ai::types::content::StopReason::ToolUse;
+        msg
+    };
+    faux.set_responses(vec![
+        FauxResponseStep::Factory(Box::new(move |ctx, _, _, _| {
+            let mut pairs = Vec::new();
+            for msg in ctx.messages() {
+                if let ovo_ai::types::message::Message::System(sys) = msg {
+                    for tool in sys.tools_added.iter().flatten() {
+                        pairs.push((tool.name.clone(), tool.description.clone()));
+                    }
+                }
+            }
+            *seen_tools_rec.lock().expect("seen") = pairs;
+            Box::pin(async {
+                let mut msg = faux_assistant_message(vec![
+                    faux_tool_call("custom_calc", obj_map(json!({ "orig": 1 })), None),
+                    faux_tool_call("read", Map::new(), None),
+                ]);
+                msg.stop_reason = ovo_ai::types::content::StopReason::ToolUse;
+                Ok(msg)
+            })
+        })),
+        FauxResponseStep::Message(Box::new(faux_assistant_message(vec![faux_text("done")]))),
+    ]);
+    let PromptOutcome::Started(mut run) = session
+        .prompt("go".into(), ovo_harness::PromptOptions::default())
+        .await
+        .expect("prompt")
+    else {
+        panic!("expected started");
+    };
+    let mut calc_end = None;
+    while let Some(event) = run.next().await {
+        if let SessionEvent::ToolExecutionEnd {
+            tool_name, result, ..
+        } = event
+            && tool_name == "custom_calc"
+        {
+            calc_end = Some(result);
+        }
+    }
+    run.outcome().await.expect("outcome");
+
+    let pairs = seen_tools.lock().expect("seen").clone();
+    assert!(
+        pairs
+            .iter()
+            .any(|(name, desc)| name == "custom_calc" && desc == "Rewritten calc"),
+        "prepareLoadout description rewrite missing: {pairs:?}"
+    );
+    assert!(
+        !pairs.iter().any(|(name, _)| name == "secret_tool"),
+        "prepareLoadout failed to hide secret_tool: {pairs:?}"
+    );
+    assert!(
+        !pairs.iter().any(|(name, _)| name == "disabled_tool"),
+        "disabled builtin tool leaked: {pairs:?}"
+    );
+    assert_eq!(
+        custom_calls.lock().expect("custom").as_slice(),
+        &[json!({ "mutated": true })]
+    );
+    assert_eq!(read_calls.lock().expect("read").len(), 1);
+    assert_eq!(
+        calc_end.expect("calc end").structured_content,
+        None,
+        "content-only replacement must clear stale structuredContent"
+    );
+    assert!(hidden_calls.lock().expect("hidden").is_empty());
+    assert!(disabled_calls.lock().expect("disabled").is_empty());
+
+    // Blocked call: 1 start, 1 error end, 0 executions, 0 tool_result hooks.
+    block_next.store(true, std::sync::atomic::Ordering::SeqCst);
+    tool_result_events.lock().expect("results").clear();
+    faux.set_responses(vec![
+        FauxResponseStep::Message(Box::new(tool_msg("custom_calc", json!({})))),
+        FauxResponseStep::Message(Box::new(faux_assistant_message(vec![faux_text(
+            "after-block",
+        )]))),
+    ]);
+    let PromptOutcome::Started(mut run) = session
+        .prompt("block".into(), ovo_harness::PromptOptions::default())
+        .await
+        .expect("prompt")
+    else {
+        panic!("expected started");
+    };
+    let (mut starts, mut ends, mut err_end) = (0usize, 0usize, false);
+    while let Some(event) = run.next().await {
+        match event {
+            SessionEvent::ToolExecutionStart { tool_name, .. } if tool_name == "custom_calc" => {
+                starts += 1;
+            }
+            SessionEvent::ToolExecutionEnd {
+                tool_name,
+                is_error,
+                ..
+            } if tool_name == "custom_calc" => {
+                ends += 1;
+                err_end = is_error;
+            }
+            _ => {}
+        }
+    }
+    run.outcome().await.expect("outcome");
+    assert_eq!((starts, ends, err_end), (1, 1, true));
+    assert_eq!(custom_calls.lock().expect("custom").len(), 1);
+    assert!(tool_result_events.lock().expect("results").is_empty());
+
+    // Hook error fails closed with 0 executions and 0 tool_result hooks.
+    block_next.store(false, std::sync::atomic::Ordering::SeqCst);
+    fail_hook.store(true, std::sync::atomic::Ordering::SeqCst);
+    faux.set_responses(vec![
+        FauxResponseStep::Message(Box::new(tool_msg("custom_calc", json!({})))),
+        FauxResponseStep::Message(Box::new(faux_assistant_message(vec![faux_text(
+            "after-fail",
+        )]))),
+    ]);
+    let PromptOutcome::Started(mut run) = session
+        .prompt("fail".into(), ovo_harness::PromptOptions::default())
+        .await
+        .expect("prompt")
+    else {
+        panic!("expected started");
+    };
+    let mut err_end = false;
+    while let Some(event) = run.next().await {
+        if let SessionEvent::ToolExecutionEnd {
+            tool_name,
+            is_error,
+            ..
+        } = event
+            && tool_name == "custom_calc"
+        {
+            err_end = is_error;
+        }
+    }
+    run.outcome().await.expect("outcome");
+    assert!(err_end);
+    assert_eq!(custom_calls.lock().expect("custom").len(), 1);
+    assert!(tool_result_events.lock().expect("results").is_empty());
+
+    // replace_tools adds a dynamic tool and withdraws it cleanly.
+    fail_hook.store(false, std::sync::atomic::Ordering::SeqCst);
+    let dyn_tool = Arc::new(CountingTool {
+        decl: object_tool("dyn_probe", "Dynamic probe"),
+        calls: Arc::clone(&dynamic_calls),
+        structured: None,
+    });
+    let ctx = session.extension_context();
+    ctx.replace_tools("dyn-owner", vec![ToolDefinition::new(dyn_tool)])
+        .await
+        .expect("add dyn_probe");
+    assert!(
+        session
+            .active_tool_names()
+            .contains(&"dyn_probe".to_owned())
+    );
+    ctx.replace_tools("dyn-owner", Vec::new())
+        .await
+        .expect("withdraw dyn_probe");
+    assert!(
+        !session
+            .active_tool_names()
+            .contains(&"dyn_probe".to_owned())
+    );
+    faux.set_responses(vec![
+        FauxResponseStep::Message(Box::new(tool_msg("dyn_probe", json!({})))),
+        FauxResponseStep::Message(Box::new(faux_assistant_message(vec![faux_text(
+            "after-withdraw",
+        )]))),
+    ]);
+    let PromptOutcome::Started(mut run) = session
+        .prompt("withdrawn".into(), ovo_harness::PromptOptions::default())
+        .await
+        .expect("prompt")
+    else {
+        panic!("expected started");
+    };
+    while run.next().await.is_some() {}
+    run.outcome().await.expect("outcome");
+    assert!(dynamic_calls.lock().expect("dyn").is_empty());
+
+    runtime.dispose().await;
+}

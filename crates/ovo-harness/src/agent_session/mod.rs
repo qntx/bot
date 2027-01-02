@@ -1024,7 +1024,8 @@ pub struct AgentSession {
     mode: ovo_ext::Mode,
     project_trusted: bool,
     context_gate: ovo_ext::ContextGate,
-    self_weak: OnceLock<Weak<Self>>,
+    self_weak: Arc<OnceLock<Weak<Self>>>,
+    dynamic_tools: Mutex<Vec<(String, ovo_ext::ToolDefinition)>>,
 }
 
 struct RunPromptOverride {
@@ -1401,9 +1402,50 @@ fn resolve_thinking_level(
 /// (`_restoreToolsFromTranscript` — agent-session.ts): tools the restore
 /// keeps retain the initial selection's positions through
 /// `_applyToolLoadout`'s `kept`.
+struct ExtensionToolBridge {
+    tool: Arc<dyn ovo_ext::ExtensionTool>,
+    session: Arc<OnceLock<Weak<AgentSession>>>,
+    gate: ovo_ext::ContextGate,
+}
+
+impl ovo_agent::AgentTool for ExtensionToolBridge {
+    fn tool(&self) -> &ovo_ai::types::tool::Tool {
+        self.tool.tool()
+    }
+
+    fn label(&self) -> &str {
+        self.tool.label()
+    }
+
+    fn execution_mode(&self) -> Option<ovo_agent::ToolExecutionMode> {
+        self.tool.execution_mode()
+    }
+
+    fn output_schema(&self) -> Option<&Map<String, Value>> {
+        self.tool.output_schema()
+    }
+
+    fn prepare_arguments(&self, arguments: Map<String, Value>) -> Map<String, Value> {
+        self.tool.prepare_arguments(arguments)
+    }
+
+    fn execute(&self, call: ovo_agent::ToolCallRequest) -> ovo_agent::ToolRun {
+        let host = Arc::new(context::SessionHostContext::new(
+            self.session.get().cloned().unwrap_or_default(),
+            self.gate.clone(),
+        ));
+        let ext_ctx = ovo_ext::ExtensionContext::new(self.gate.clone(), host);
+        let tool_ctx = ovo_ext::ExtensionToolContext::new(ext_ctx, call.tool_call_id.clone());
+        self.tool.execute(call, tool_ctx)
+    }
+}
+
 fn build_tool_loadout(
     options: &AgentSessionOptions,
     snapshot: &SessionSnapshot,
+    self_weak: &Arc<OnceLock<Weak<AgentSession>>>,
+    context_gate: &ovo_ext::ContextGate,
+    dynamic_tools: &[(String, ovo_ext::ToolDefinition)],
 ) -> Result<
     (
         Arc<ToolRegistry>,
@@ -1421,6 +1463,9 @@ fn build_tool_loadout(
         &options.settings,
         &options.home,
         &options.extensions.current(),
+        dynamic_tools,
+        self_weak,
+        context_gate,
     )
     .map_err(CreateError::ToolContext)?;
     let selected =
@@ -1461,13 +1506,18 @@ fn build_tool_loadout(
         .iter()
         .map(|tool| tool.tool().name.clone())
         .collect::<Vec<_>>();
-    Ok((registry, active_tools_vec, active_names, shell_environment))
+    let declared_tools = registry.apply_prepare_loadout(active_tools_vec);
+    Ok((registry, declared_tools, active_names, shell_environment))
 }
 
 /// The registry half of tool construction (`_buildRuntime`'s
 /// `createAllToolDefinitions`): a fresh registry over the current
 /// settings' shell and image values, plus the shell environment the
 /// context carries.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "tool registry construction threads explicit session dependencies during both init and reload"
+)]
 fn create_tool_registry(
     cwd: &std::path::Path,
     executor: &Arc<dyn Executor>,
@@ -1476,6 +1526,9 @@ fn create_tool_registry(
     settings: &ovo_config::SettingsManager,
     home: &std::path::Path,
     extensions: &ovo_ext::Runner,
+    dynamic_tools: &[(String, ovo_ext::ToolDefinition)],
+    self_weak: &Arc<OnceLock<Weak<AgentSession>>>,
+    context_gate: &ovo_ext::ContextGate,
 ) -> Result<(Arc<ToolRegistry>, ShellEnvironment), ovo_tools::ToolContextError> {
     let mut tool_context = ToolContext::new(cwd.to_path_buf(), Arc::clone(executor))?;
     if let Some(temp_dir) = shell_temp_dir {
@@ -1493,12 +1546,22 @@ fn create_tool_registry(
         .filter(|path| !path.is_empty())
         .map(PathBuf::from);
     let mut registry = ToolRegistry::new(&tool_context, bash_options);
-    let ext_tools = extensions
-        .tools()
-        .iter()
-        .map(|entry| Arc::clone(&entry.value))
-        .collect();
-    registry.with_extension_tools(ext_tools);
+    for entry in extensions.tools() {
+        let bridged = Arc::new(ExtensionToolBridge {
+            tool: Arc::clone(&entry.value.tool),
+            session: Arc::clone(self_weak),
+            gate: context_gate.clone(),
+        });
+        registry.insert_extension_tool(&entry.value, bridged);
+    }
+    for (_, definition) in dynamic_tools {
+        let bridged = Arc::new(ExtensionToolBridge {
+            tool: Arc::clone(&definition.tool),
+            session: Arc::clone(self_weak),
+            gate: context_gate.clone(),
+        });
+        registry.insert_extension_tool(definition, bridged);
+    }
     let registry = Arc::new(registry);
     let shell_environment = ShellEnvironment {
         temp_dir: tool_context.temp_dir.clone(),
@@ -1798,8 +1861,10 @@ impl AgentSession {
             state: Arc::clone(&state),
             backend: Arc::clone(&shell_executor),
         });
+        let context_gate = ovo_ext::ContextGate::new();
+        let self_weak = Arc::new(OnceLock::new());
         let (registry, active_tools_vec, active_names, shell_environment) =
-            build_tool_loadout(&options, &snapshot)?;
+            build_tool_loadout(&options, &snapshot, &self_weak, &context_gate, &[])?;
         persist_initial_state(&writer, &snapshot, model.as_ref(), thinking).await?;
         let shared = Arc::new(Shared {
             writer: Arc::clone(&writer),
@@ -1852,8 +1917,9 @@ impl AgentSession {
             scoped_models: options.scoped_models,
             mode: options.mode,
             project_trusted: options.project_trusted,
-            context_gate: ovo_ext::ContextGate::new(),
-            self_weak: OnceLock::new(),
+            context_gate,
+            self_weak,
+            dynamic_tools: Mutex::new(Vec::new()),
         })
     }
 
@@ -1928,13 +1994,143 @@ impl AgentSession {
         build_system_prompt(&self.prompt_options(self.model().as_ref()))
     }
 
-    /// Active built-in tool names.
+    /// Active built-in and extension tool names.
     #[must_use]
     pub fn active_tool_names(&self) -> Vec<String> {
         self.active_tools
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    /// Replace dynamic tools owned by `owner`, withdrawing any tools removed by
+    /// the replacement and rebuilding the live tool loadout.
+    ///
+    /// # Errors
+    /// Returns [`ovo_tools::ToolContextError`] if rebuilding the tool context fails.
+    pub(crate) fn replace_dynamic_tools(
+        &self,
+        owner: String,
+        tools: Vec<ovo_ext::ToolDefinition>,
+    ) -> Result<(), ovo_tools::ToolContextError> {
+        let (removed, added, dynamic_snapshot) = {
+            let mut dynamic = self
+                .dynamic_tools
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let removed: Vec<String> = dynamic
+                .iter()
+                .filter(|(existing_owner, _)| existing_owner == &owner)
+                .map(|(_, def)| def.name().to_owned())
+                .collect();
+            dynamic.retain(|(existing_owner, _)| existing_owner != &owner);
+            let added: Vec<String> = tools
+                .iter()
+                .filter(|def| def.default_active)
+                .map(|def| def.name().to_owned())
+                .collect();
+            for tool in tools {
+                dynamic.push((owner.clone(), tool));
+            }
+            (removed, added, dynamic.clone())
+        };
+        let shell = self.shell_environment();
+        let settings = self.shared.settings();
+        let (registry, new_shell) = create_tool_registry(
+            &self.cwd,
+            &self.executor,
+            Some(&shell.temp_dir),
+            shell.bin_dir.as_ref(),
+            &settings,
+            &self.home,
+            &self.extensions(),
+            &dynamic_snapshot,
+            &self.self_weak,
+            &self.context_gate,
+        )?;
+        drop(settings);
+        *self
+            .registry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::clone(&registry);
+        *self
+            .shell_environment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = new_shell;
+
+        let current = self.active_tool_names();
+        let mut next: Vec<String> = current
+            .iter()
+            .filter(|name| !removed.contains(name) || added.contains(name))
+            .cloned()
+            .collect();
+        if !matches!(self.tools_option, ToolsOption::None) {
+            let excluded = crate::tools::create_tool_name_matcher(&self.exclude_tools);
+            let allow_matcher = match &self.tools_option {
+                ToolsOption::Allow(entries) => {
+                    Some(crate::tools::create_tool_name_matcher(entries))
+                }
+                _ => None,
+            };
+            for name in added {
+                if !next.contains(&name)
+                    && !excluded(&name)
+                    && allow_matcher.as_ref().is_none_or(|allowed| allowed(&name))
+                {
+                    next.push(name);
+                }
+            }
+        }
+        self.apply_registry_loadout(&registry, &current, &next);
+        Ok(())
+    }
+
+    /// Replace the active tool names (ignoring unknown and hidden tools).
+    pub(crate) fn set_active_tool_names(&self, names: &[String]) {
+        let registry = self.registry();
+        let current = self.active_tool_names();
+        let filtered: Vec<String> = names
+            .iter()
+            .filter(|name| registry.exposure(name) != ovo_ext::ToolExposure::Hidden)
+            .cloned()
+            .collect();
+        self.apply_registry_loadout(&registry, &current, &filtered);
+    }
+
+    fn apply_registry_loadout(
+        &self,
+        registry: &ToolRegistry,
+        current: &[String],
+        requested: &[String],
+    ) {
+        let loadout = registry.apply_tool_loadout(current, requested);
+        let active_names = loadout
+            .iter()
+            .map(|tool| tool.tool().name.clone())
+            .collect::<Vec<_>>();
+        let declared = registry.apply_prepare_loadout(loadout);
+        self.agent.set_tools(declared);
+        self.active_tools
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone_from(&active_names);
+        let resources = self
+            .resource_loader
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .resources()
+            .clone();
+        let base = build_system_prompt_base(
+            &self.cwd,
+            &self.package_dir,
+            registry,
+            active_names,
+            &resources,
+        );
+        *self
+            .system_base
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = base;
     }
 
     fn registry(&self) -> Arc<ToolRegistry> {

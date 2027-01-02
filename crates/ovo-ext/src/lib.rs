@@ -5,6 +5,7 @@ use ovo_ai::provider::BoxFuture;
 mod context;
 mod registrar;
 mod runner;
+mod tools;
 
 pub use context::{
     CommandContext, CommandForkPosition, CommandHost, ContextGate, ContextSnapshot, ExecRequest,
@@ -25,6 +26,11 @@ pub use runner::{
     SessionBeforeTreeEvent, SessionShutdownEvent, SessionShutdownReason, SessionStartEvent,
     SessionStartReason, ShellDispatch, ShellOutput, Subscription, SwitchReason, TransitionGate,
     TreeDecision, TreeSummaryOverride, TrustDecision, UserBashEvent,
+};
+pub use tools::{
+    ExtensionTool, ExtensionToolContext, LoadoutTool, LoadoutUpdate, PrepareLoadoutFn,
+    ToolAnnotations, ToolCallDecision, ToolCallEvent, ToolDefinition, ToolExposure, ToolNamespace,
+    ToolResultEdit, ToolResultEvent,
 };
 
 /// A statically linked factory. Start background work only on session start.

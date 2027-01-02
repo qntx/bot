@@ -4,6 +4,7 @@
 // Ported from earendil-works/pi packages/coding-agent/src/core/tools/index.ts (MIT).
 //! Built-in tool registry, selection, modifiers, and transcript restore.
 
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use ovo_agent::AgentTool;
@@ -187,6 +188,8 @@ pub fn default_tool_modifiers(option: &ToolsOption) -> Vec<String> {
 pub struct ToolRegistry {
     tools: Vec<Arc<dyn AgentTool>>,
     extension_names: Vec<String>,
+    exposures: BTreeMap<String, ovo_ext::ToolExposure>,
+    prepare_hooks: BTreeMap<String, ovo_ext::PrepareLoadoutFn>,
     snippets: Vec<(String, String)>,
     guidelines: Vec<(String, Vec<String>)>,
 }
@@ -300,23 +303,46 @@ impl ToolRegistry {
                 Arc::new(ls),
             ],
             extension_names: Vec::new(),
+            exposures: BTreeMap::new(),
+            prepare_hooks: BTreeMap::new(),
             snippets,
             guidelines,
         }
     }
 
-    /// Overlay extension-contributed tools. Same-name tools override built-ins silently.
-    pub fn with_extension_tools(&mut self, tools: Vec<Arc<dyn AgentTool>>) {
-        for tool in tools {
-            let name = tool.tool().name.clone();
-            if let Some(slot) = self.tools.iter_mut().find(|old| old.tool().name == name) {
-                *slot = tool;
-            } else {
-                self.tools.push(tool);
-            }
-            if !self.extension_names.contains(&name) {
-                self.extension_names.push(name);
-            }
+    /// Overlay an extension tool definition. Same-name tools override built-ins silently.
+    pub fn insert_extension_tool(
+        &mut self,
+        definition: &ovo_ext::ToolDefinition,
+        bridged: Arc<dyn AgentTool>,
+    ) {
+        let name = bridged.tool().name.clone();
+        if let Some(slot) = self.tools.iter_mut().find(|old| old.tool().name == name) {
+            *slot = bridged;
+        } else {
+            self.tools.push(bridged);
+        }
+        if !self.extension_names.contains(&name) {
+            self.extension_names.push(name.clone());
+        }
+        self.exposures.insert(name.clone(), definition.exposure);
+        if let Some(hook) = &definition.prepare_loadout {
+            self.prepare_hooks.insert(name.clone(), Arc::clone(hook));
+        } else {
+            self.prepare_hooks.remove(&name);
+        }
+        self.snippets.retain(|(existing, _)| existing != &name);
+        if let Some(snippet) = definition
+            .prompt_snippet
+            .as_deref()
+            .and_then(normalize_snippet)
+        {
+            self.snippets.push((name.clone(), snippet));
+        }
+        self.guidelines.retain(|(existing, _)| existing != &name);
+        let guidelines = normalize_guidelines(&definition.prompt_guidelines);
+        if !guidelines.is_empty() {
+            self.guidelines.push((name, guidelines));
         }
     }
 
@@ -324,6 +350,70 @@ impl ToolRegistry {
     #[must_use]
     pub fn extension_names(&self) -> &[String] {
         &self.extension_names
+    }
+
+    /// Declared exposure for `name`, defaulting to [`ovo_ext::ToolExposure::Direct`].
+    #[must_use]
+    pub fn exposure(&self, name: &str) -> ovo_ext::ToolExposure {
+        self.exposures
+            .get(name)
+            .copied()
+            .unwrap_or(ovo_ext::ToolExposure::Direct)
+    }
+
+    /// Shape model-facing tool declarations through active `prepare_loadout` hooks
+    /// and omit hidden declarations.
+    #[must_use]
+    pub fn apply_prepare_loadout(&self, tools: Vec<Arc<dyn AgentTool>>) -> Vec<Arc<dyn AgentTool>> {
+        let mut descriptions = BTreeMap::<String, String>::new();
+        let mut hidden = HashSet::<String>::new();
+        for tool in &tools {
+            let name = &tool.tool().name;
+            if self.exposure(name) == ovo_ext::ToolExposure::Hidden {
+                hidden.insert(name.clone());
+            }
+        }
+        let loadout: Vec<ovo_ext::LoadoutTool> = tools
+            .iter()
+            .map(|tool| {
+                let decl = tool.tool();
+                ovo_ext::LoadoutTool {
+                    name: decl.name.clone(),
+                    description: decl.description.clone(),
+                    exposure: self.exposure(&decl.name),
+                }
+            })
+            .collect();
+        for tool in &tools {
+            let name = &tool.tool().name;
+            if let Some(hook) = self.prepare_hooks.get(name) {
+                let update = hook(&loadout);
+                for (target, desc) in update.descriptions {
+                    descriptions.insert(target, desc);
+                }
+                for target in update.hidden_declarations {
+                    hidden.insert(target);
+                }
+            }
+        }
+        tools
+            .into_iter()
+            .filter(|tool| !hidden.contains(&tool.tool().name))
+            .map(|tool| {
+                let name = &tool.tool().name;
+                if let Some(description) = descriptions.get(name) {
+                    let mut declared = tool.tool().clone();
+                    declared.description.clone_from(description);
+                    let adapter: Arc<dyn AgentTool> = Arc::new(DeclaredToolAdapter {
+                        inner: tool,
+                        declared,
+                    });
+                    adapter
+                } else {
+                    tool
+                }
+            })
+            .collect()
     }
 
     /// Registered names in registry order.
@@ -397,6 +487,40 @@ impl ToolRegistry {
                 names.push(entry.clone());
             }
         }
+    }
+}
+
+struct DeclaredToolAdapter {
+    inner: Arc<dyn AgentTool>,
+    declared: ovo_ai::types::tool::Tool,
+}
+
+impl AgentTool for DeclaredToolAdapter {
+    fn tool(&self) -> &ovo_ai::types::tool::Tool {
+        &self.declared
+    }
+
+    fn label(&self) -> &str {
+        self.inner.label()
+    }
+
+    fn execution_mode(&self) -> Option<ovo_agent::ToolExecutionMode> {
+        self.inner.execution_mode()
+    }
+
+    fn output_schema(&self) -> Option<&serde_json::Map<String, Value>> {
+        self.inner.output_schema()
+    }
+
+    fn prepare_arguments(
+        &self,
+        arguments: serde_json::Map<String, Value>,
+    ) -> serde_json::Map<String, Value> {
+        self.inner.prepare_arguments(arguments)
+    }
+
+    fn execute(&self, call: ovo_agent::ToolCallRequest) -> ovo_agent::ToolRun {
+        self.inner.execute(call)
     }
 }
 

@@ -50,9 +50,15 @@ pub(crate) struct TransitionRequest {
     pub(crate) reply: oneshot::Sender<Result<TransitionResult, ExtensionError>>,
 }
 
-struct SessionHostContext {
+pub(super) struct SessionHostContext {
     session: Weak<AgentSession>,
     gate: ContextGate,
+}
+
+impl SessionHostContext {
+    pub(super) const fn new(session: Weak<AgentSession>, gate: ContextGate) -> Self {
+        Self { session, gate }
+    }
 }
 
 enum IdleWait {
@@ -356,6 +362,34 @@ impl HostContext for SessionHostContext {
         Box::pin(async move {
             let session = self.live_session()?;
             Ok(session.extensions().flag(&name).cloned())
+        })
+    }
+
+    fn replace_tools(
+        &self,
+        owner: String,
+        tools: Vec<ovo_ext::ToolDefinition>,
+    ) -> BoxFuture<'_, Result<(), ExtensionError>> {
+        Box::pin(async move {
+            let session = self.live_session()?;
+            session
+                .replace_dynamic_tools(owner, tools)
+                .map_err(|_| ExtensionError::Failed)
+        })
+    }
+
+    fn set_active_tools(&self, names: Vec<String>) -> BoxFuture<'_, Result<(), ExtensionError>> {
+        Box::pin(async move {
+            let session = self.live_session()?;
+            session.set_active_tool_names(&names);
+            Ok(())
+        })
+    }
+
+    fn all_tools(&self) -> BoxFuture<'_, Result<Vec<String>, ExtensionError>> {
+        Box::pin(async move {
+            let session = self.live_session()?;
+            Ok(session.registry().names())
         })
     }
 }

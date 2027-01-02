@@ -14,7 +14,7 @@ use ovo_ai::types::model::ModelThinkingLevel;
 use serde_json::Value;
 use tokio::sync::watch;
 
-use crate::{ExtensionError, FlagValue};
+use crate::{ExtensionError, FlagValue, ToolDefinition};
 
 /// Host mode exposed to extension contexts.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -263,6 +263,19 @@ pub trait HostContext: Send + Sync {
 
     /// Read a resolved extension flag value.
     fn flag(&self, name: String) -> BoxFuture<'_, Result<Option<FlagValue>, ExtensionError>>;
+
+    /// Atomically replace the dynamic tool set contributed by `owner`.
+    fn replace_tools(
+        &self,
+        owner: String,
+        tools: Vec<ToolDefinition>,
+    ) -> BoxFuture<'_, Result<(), ExtensionError>>;
+
+    /// Replace the active tool names (unknown and hidden tools are ignored).
+    fn set_active_tools(&self, names: Vec<String>) -> BoxFuture<'_, Result<(), ExtensionError>>;
+
+    /// Return all registered tool names in registry order.
+    fn all_tools(&self) -> BoxFuture<'_, Result<Vec<String>, ExtensionError>>;
 }
 
 /// Host backing for slash-command-only actions on [`CommandContext`].
@@ -447,6 +460,50 @@ impl ExtensionContext {
     pub async fn flag(&self, name: impl Into<String>) -> Result<Option<FlagValue>, ExtensionError> {
         self.gate.check()?;
         self.host.flag(name.into()).await
+    }
+
+    /// Replace all dynamic tools contributed by `owner`.
+    ///
+    /// # Errors
+    /// Returns [`ExtensionError::StaleContext`] once retired, or
+    /// [`ExtensionError::InvalidSchema`] if any tool lacks a root object schema.
+    pub async fn replace_tools(
+        &self,
+        owner: impl Into<String>,
+        tools: Vec<ToolDefinition>,
+    ) -> Result<(), ExtensionError> {
+        self.gate.check()?;
+        for definition in &tools {
+            if definition
+                .tool
+                .tool()
+                .parameters
+                .get("type")
+                .and_then(Value::as_str)
+                != Some("object")
+            {
+                return Err(ExtensionError::InvalidSchema);
+            }
+        }
+        self.host.replace_tools(owner.into(), tools).await
+    }
+
+    /// Replace the active tool names; unknown and hidden names are ignored.
+    ///
+    /// # Errors
+    /// Returns [`ExtensionError::StaleContext`] once the session is retired.
+    pub async fn set_active_tools(&self, names: Vec<String>) -> Result<(), ExtensionError> {
+        self.gate.check()?;
+        self.host.set_active_tools(names).await
+    }
+
+    /// Return all registered tool names in registry order.
+    ///
+    /// # Errors
+    /// Returns [`ExtensionError::StaleContext`] once the session is retired.
+    pub async fn all_tools(&self) -> Result<Vec<String>, ExtensionError> {
+        self.gate.check()?;
+        self.host.all_tools().await
     }
 }
 

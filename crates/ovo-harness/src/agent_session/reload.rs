@@ -261,6 +261,11 @@ impl AgentSession {
     fn rebuild_runtime(&self, added_defaults: &[String]) -> Result<(), ReloadError> {
         let shell = self.shell_environment();
         let settings = self.shared.settings();
+        let dynamic = self
+            .dynamic_tools
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         let (registry, new_shell) = create_tool_registry(
             &self.cwd,
             &self.executor,
@@ -269,6 +274,9 @@ impl AgentSession {
             &settings,
             &self.home,
             &self.extensions(),
+            &dynamic,
+            &self.self_weak,
+            &self.context_gate,
         )?;
         drop(settings);
         // `_buildRuntime` replaces the registry wholesale. Navigation and
@@ -305,7 +313,8 @@ impl AgentSession {
             .iter()
             .map(|tool| tool.tool().name.clone())
             .collect::<Vec<_>>();
-        self.agent.set_tools(loadout);
+        self.agent
+            .set_tools(registry.apply_prepare_loadout(loadout));
         self.active_tools
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
