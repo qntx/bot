@@ -13,6 +13,7 @@
 mod app;
 mod args;
 mod auth;
+mod export;
 mod help;
 mod import_pi;
 mod input;

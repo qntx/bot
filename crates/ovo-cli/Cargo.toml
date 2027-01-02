@@ -81,6 +81,11 @@ name              = "rpc_interop_live"
 path              = "tests/rpc_interop_live.rs"
 required-features = ["test-faux"]
 
+[[test]]
+name              = "export"
+path              = "tests/export.rs"
+required-features = ["test-faux"]
+
 [dev-dependencies]
 ovo-ext  = { path = "../ovo-ext", version = "=0.10.0" }
 tokio    = { workspace = true, features = ["process", "io-util", "time", "macros"] }

@@ -1159,12 +1159,16 @@
         "packages/coding-agent/src/core/export-html/index.ts"
       ],
       "vectors": ["vectors/session/export.json", "vectors/session/interop.json"],
-      "rust": ["crates/ovo-session/tests/it/export.rs", "crates/ovo-session/tests/it/interop.rs"],
+      "rust": [
+        "crates/ovo-session/tests/it/export.rs",
+        "crates/ovo-session/tests/it/interop.rs",
+        "crates/ovo-harness/tests/it/export.rs"
+      ],
       "classes": [],
       "audit": {
         "round": 1,
-        "status": "partial",
-        "issues": [229]
+        "status": "proven",
+        "issues": []
       }
     },
     {
@@ -1525,7 +1529,7 @@
       "upstream": ["packages/coding-agent/src/modes/rpc/jsonl.ts"],
       "vectors": ["vectors/harness/rpc.json"],
       "rust": ["crates/ovo-rpc/tests/jsonl.rs", "crates/ovo-cli/tests/rpc_vectors.rs"],
-      "classes": ["engine-error-text", "rpc-export-unsupported"],
+      "classes": ["engine-error-text"],
       "audit": {
         "round": 1,
         "status": "proven",
@@ -1541,7 +1545,7 @@
       ],
       "vectors": ["vectors/harness/rpc.json"],
       "rust": ["crates/ovo-cli/tests/rpc_shutdown.rs", "crates/ovo-cli/tests/rpc_vectors.rs"],
-      "classes": ["engine-error-text", "input-limits", "rpc-export-unsupported"],
+      "classes": ["engine-error-text", "input-limits"],
       "audit": {
         "round": 1,
         "status": "proven",
@@ -1556,7 +1560,7 @@
       ],
       "vectors": ["vectors/harness/rpc.json"],
       "rust": ["crates/ovo-cli/tests/rpc_vectors.rs"],
-      "classes": ["engine-error-text", "rpc-export-unsupported"],
+      "classes": ["engine-error-text"],
       "audit": { "round": 1, "status": "proven", "issues": [] }
     },
     {
@@ -1568,7 +1572,7 @@
       ],
       "vectors": ["vectors/harness/rpc.json"],
       "rust": ["crates/ovo-cli/tests/rpc_vectors.rs"],
-      "classes": ["engine-error-text", "rpc-export-unsupported"],
+      "classes": ["engine-error-text"],
       "audit": { "round": 1, "status": "proven", "issues": [] }
     },
     {
@@ -1599,7 +1603,7 @@
         "crates/ovo-rpc/tests/catalog.rs",
         "crates/ovo-cli/tests/rpc_shutdown.rs"
       ],
-      "classes": ["engine-error-text", "rpc-export-unsupported"],
+      "classes": ["engine-error-text"],
       "audit": { "round": 1, "status": "proven", "issues": [] }
     },
     {
@@ -1612,7 +1616,18 @@
       ],
       "vectors": ["vectors/harness/rpc.json"],
       "rust": ["crates/ovo-cli/tests/rpc_vectors.rs"],
-      "classes": ["engine-error-text", "rpc-export-unsupported"],
+      "classes": ["engine-error-text"],
+      "audit": { "round": 1, "status": "proven", "issues": [] }
+    },
+    {
+      "id": "CLI-EXPORT",
+      "upstream": [
+        "packages/coding-agent/src/main.ts",
+        "packages/coding-agent/src/modes/rpc/rpc-mode.ts"
+      ],
+      "vectors": ["vectors/harness/rpc.json"],
+      "rust": ["crates/ovo-cli/tests/export.rs", "crates/ovo-cli/tests/rpc_vectors.rs"],
+      "classes": ["engine-error-text"],
       "audit": { "round": 1, "status": "proven", "issues": [] }
     },
     {
@@ -2031,6 +2046,19 @@
       }
     },
     {
+      "id": "SDK-PACKAGE",
+      "upstream": [],
+      "vectors": [],
+      "rust": [],
+      "classes": [],
+      "description": "scripts/release/sdk.integration.ts::installs_the_release_tarball and scripts/release/sdk.test.ts::rejects_a_substituted_release",
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
+    },
+    {
       "id": "RPC-INTEROP",
       "upstream": [
         "packages/coding-agent/src/modes/rpc/rpc-mode.ts",
@@ -2065,7 +2093,6 @@
     "input-limits": "Numbers outside the f64 range and nesting deeper than 128 levels are rejected; JSON.parse accepts them.",
     "key-order": "Session, RPC and config data are compared by value; object key order may differ where upstream order depends on assignment order.",
     "engine-error-text": "V8 JSON.parse error details are masked; the surrounding template is compared verbatim.",
-    "rpc-export-unsupported": "Until #229, pi writes HTML at the requested path; ovo returns a correlated export_html is not supported by ovo yet failure and creates no file.",
     "wall-clock": "Values taken from the wall clock (Date.now) are masked; presence and type are compared. durationMs presence itself is wall-clock dependent \u2014 lazy.ts L71 stamps the message before event-stream.ts L98 creates the stream clock whose L127 gate writes durationMs only when the timestamp is not earlier, so an actual message missing durationMs aligns to a numeric expected one.",
     "schema-formats": "Format checks use the jsonschema crate's implementations; the decision may differ from TypeBox on edge cases, messages match.",
     "sdk-headers": "Headers the upstream SDK injects (x-stainless-*) and the client identity User-Agent are not compared; only headers pi sets explicitly are.",

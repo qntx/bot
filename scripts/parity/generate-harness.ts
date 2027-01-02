@@ -5253,10 +5253,7 @@ async function runRpcScenario(
       expected: asJsonObject(
         normalize({ stdout, stderr, exitCode: child.exitCode, files: sessions }, root),
       ),
-      classes: [
-        ...(name === "responses" ? ["engine-error-text"] : []),
-        ...(name === "export" ? ["rpc-export-unsupported"] : []),
-      ],
+      classes: name === "responses" ? ["engine-error-text"] : [],
     };
   } finally {
     clearTimeout(timer);

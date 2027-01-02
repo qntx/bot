@@ -27,6 +27,7 @@ pub mod compaction;
 pub mod convert;
 pub mod credentials;
 pub mod diagnostics;
+pub mod export;
 pub mod model;
 pub mod providers;
 pub mod resources;

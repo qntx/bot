@@ -1939,6 +1939,60 @@ impl AgentSession {
         self.session_file.clone()
     }
 
+    /// Export the live session to a self-contained offline HTML document.
+    ///
+    /// Live snapshots include `systemPrompt` and active `tools` declarations.
+    ///
+    /// # Errors
+    /// Returns [`crate::export::ExportError`] for in-memory, unstarted,
+    /// aliased, non-regular, or unwritable targets.
+    pub async fn export_html(
+        &self,
+        output: Option<&std::path::Path>,
+    ) -> Result<PathBuf, crate::export::ExportError> {
+        let Some(session_file) = self.session_file.clone() else {
+            return Err(crate::export::ExportError::InMemory);
+        };
+        let (header, entries, leaf_id) = self
+            .read_session(|manager| {
+                let session = manager.session();
+                (
+                    session.header().as_map().clone(),
+                    session
+                        .entries()
+                        .map(|entry| entry.as_map().clone())
+                        .collect::<Vec<_>>(),
+                    session.leaf_id().map(str::to_owned),
+                )
+            })
+            .await
+            .map_err(|error| crate::export::ExportError::InvalidSession(error.to_string()))?;
+        let system_prompt = self.system_prompt();
+        let registry = self.registry();
+        let tools = self
+            .active_tool_names()
+            .into_iter()
+            .filter_map(|name| {
+                registry.get(&name).map(|tool| {
+                    let def = tool.tool();
+                    crate::export::ExportToolDefinition {
+                        name: def.name.clone(),
+                        description: def.description.clone(),
+                        parameters: Value::Object(def.parameters.clone()),
+                    }
+                })
+            })
+            .collect();
+        let snapshot = crate::export::ExportSnapshot {
+            header,
+            entries,
+            leaf_id,
+            system_prompt: Some(system_prompt),
+            tools: Some(tools),
+        };
+        crate::export::export_live_snapshot(Some(&session_file), output, &self.cwd, &snapshot)
+    }
+
     /// Model fallback or no-model guidance produced at construction.
     #[must_use]
     pub fn model_fallback_message(&self) -> Option<String> {
