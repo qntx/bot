@@ -494,17 +494,27 @@ async fn run_session(
     Ok(ExitCode::from(outcome.exit_code))
 }
 
+pub(crate) fn is_offline_env(pi_offline_present: bool, ovo_offline: Option<&str>) -> bool {
+    pi_offline_present
+        || ovo_offline.is_some_and(|value| {
+            value == "1" || value.eq_ignore_ascii_case("true") || value.eq_ignore_ascii_case("yes")
+        })
+}
+
+pub(crate) fn is_offline(offline_flag: bool) -> bool {
+    offline_flag
+        || is_offline_env(
+            std::env::var_os("PI_OFFLINE").is_some(),
+            std::env::var("OVO_OFFLINE").ok().as_deref(),
+        )
+}
+
 fn catalog_startup(
     offline: bool,
     pi_offline_present: bool,
     ovo_offline: Option<&str>,
 ) -> CatalogStartup {
-    if offline
-        || pi_offline_present
-        || ovo_offline.is_some_and(|value| {
-            value == "1" || value.eq_ignore_ascii_case("true") || value.eq_ignore_ascii_case("yes")
-        })
-    {
+    if offline || is_offline_env(pi_offline_present, ovo_offline) {
         CatalogStartup::RestoreOnly
     } else {
         CatalogStartup::Refresh

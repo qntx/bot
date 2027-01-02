@@ -79,17 +79,49 @@ pub(crate) fn open_browser(target: &str) {
     }
 }
 
+#[cfg(any(windows, test))]
+const fn raw_console_mode(original: u32) -> u32 {
+    const ENABLE_PROCESSED_INPUT: u32 = 0x0001;
+    const ENABLE_LINE_INPUT: u32 = 0x0002;
+    const ENABLE_ECHO_INPUT: u32 = 0x0004;
+    original & !(ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT)
+}
+
+async fn await_detached_reader(
+    rx: tokio::sync::oneshot::Receiver<Result<String, String>>,
+    signal: &CancellationToken,
+    on_cancel: impl FnOnce(),
+) -> Result<String, String> {
+    tokio::select! {
+        biased;
+        () = signal.cancelled() => {
+            on_cancel();
+            Err(String::from(LOGIN_CANCELLED))
+        }
+        received = rx => received.unwrap_or_else(|_| Err(String::from(LOGIN_CANCELLED))),
+    }
+}
+
 pub(crate) async fn read_secret(
     prompt: &str,
     signal: CancellationToken,
     interrupt: CancellationToken,
 ) -> Result<String, String> {
-    let prompt_owned = prompt.to_owned();
-    let result = tokio::task::spawn_blocking(move || {
-        read_secret_blocking(&prompt_owned, &signal, &interrupt)
-    })
-    .await
-    .map_err(|_| String::from(LOGIN_CANCELLED))?;
+    if signal.is_cancelled() {
+        return Err(String::from(LOGIN_CANCELLED));
+    }
+    let restore = TerminalModeRestore::enter()?;
+    let _drop_guard = TerminalModeDrop(restore.clone());
+    write_stdout_flush(prompt);
+    let thread_signal = signal.clone();
+    let thread_restore = restore.clone();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let _guard = TerminalModeDrop(thread_restore);
+        let result = read_secret_blocking(&thread_signal, &interrupt);
+        drop(tx.send(result));
+    });
+    let result = await_detached_reader(rx, &signal, || restore.restore()).await;
     write_stdout_flush("\n");
     result
 }
@@ -103,9 +135,21 @@ pub(crate) async fn read_question(
         return Err(String::from(LOGIN_CANCELLED));
     }
     write_stdout_flush(prompt);
-    tokio::task::spawn_blocking(move || read_question_blocking(&signal, &interrupt))
-        .await
-        .map_err(|_| String::from(LOGIN_CANCELLED))?
+    let thread_signal = signal.clone();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let result = read_question_blocking(&thread_signal, &interrupt);
+        drop(tx.send(result));
+    });
+    await_detached_reader(rx, &signal, || {}).await
+}
+
+struct TerminalModeDrop(TerminalModeRestore);
+
+impl Drop for TerminalModeDrop {
+    fn drop(&mut self) {
+        self.0.restore();
+    }
 }
 
 fn write_stdout_flush(text: &str) {
@@ -145,12 +189,11 @@ fn process_secret_chunk(
 }
 
 #[cfg(unix)]
-struct RawModeGuard {
-    original: rustix::termios::Termios,
-}
+#[derive(Clone)]
+struct TerminalModeRestore(std::sync::Arc<std::sync::Mutex<Option<rustix::termios::Termios>>>);
 
 #[cfg(unix)]
-impl RawModeGuard {
+impl TerminalModeRestore {
     fn enter() -> Result<Self, String> {
         use rustix::termios::{
             InputModes, LocalModes, OptionalActions, SpecialCodeIndex, tcgetattr, tcsetattr,
@@ -166,20 +209,18 @@ impl RawModeGuard {
         raw.special_codes[SpecialCodeIndex::VTIME] = 0;
         tcsetattr(&stdin, OptionalActions::Now, &raw)
             .map_err(|error| format!("Terminal error: {error}"))?;
-        Ok(Self { original })
+        Ok(Self(std::sync::Arc::new(std::sync::Mutex::new(Some(
+            original,
+        )))))
     }
-}
 
-#[cfg(unix)]
-impl Drop for RawModeGuard {
-    fn drop(&mut self) {
-        let stdin = std::io::stdin();
-        rustix::termios::tcsetattr(
-            &stdin,
-            rustix::termios::OptionalActions::Now,
-            &self.original,
-        )
-        .ok();
+    fn restore(&self) {
+        let saved = self.0.lock().ok().and_then(|mut slot| slot.take());
+        if let Some(original) = saved {
+            let stdin = std::io::stdin();
+            rustix::termios::tcsetattr(&stdin, rustix::termios::OptionalActions::Now, &original)
+                .ok();
+        }
     }
 }
 
@@ -198,17 +239,11 @@ fn poll_stdin_readable() -> bool {
 
 #[cfg(unix)]
 fn read_secret_blocking(
-    prompt: &str,
     signal: &CancellationToken,
     interrupt: &CancellationToken,
 ) -> Result<String, String> {
     use std::io::Read as _;
 
-    if signal.is_cancelled() {
-        return Err(String::from(LOGIN_CANCELLED));
-    }
-    let _guard = RawModeGuard::enter()?;
-    write_stdout_flush(prompt);
     let mut value = String::new();
     let mut pending = Vec::new();
     let mut buf = [0u8; 64];
@@ -304,47 +339,39 @@ fn read_question_blocking(
 }
 
 #[cfg(windows)]
-struct ConsoleModeGuard {
-    original: u32,
-}
+#[derive(Clone)]
+struct TerminalModeRestore(std::sync::Arc<std::sync::Mutex<Option<u32>>>);
 
 #[cfg(windows)]
-impl ConsoleModeGuard {
+impl TerminalModeRestore {
     fn enter() -> Result<Self, String> {
-        const ENABLE_LINE_INPUT: u32 = 0x0002;
-        const ENABLE_ECHO_INPUT: u32 = 0x0004;
-
         let handle = winapi_util::HandleRef::stdin();
         let original = winapi_util::console::mode(&handle)
             .map_err(|error| format!("Terminal error: {error}"))?;
-        let next = original & !(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT);
+        let next = raw_console_mode(original);
         winapi_util::console::set_mode(&handle, next)
             .map_err(|error| format!("Terminal error: {error}"))?;
-        Ok(Self { original })
+        Ok(Self(std::sync::Arc::new(std::sync::Mutex::new(Some(
+            original,
+        )))))
     }
-}
 
-#[cfg(windows)]
-impl Drop for ConsoleModeGuard {
-    fn drop(&mut self) {
-        let handle = winapi_util::HandleRef::stdin();
-        drop(winapi_util::console::set_mode(&handle, self.original));
+    fn restore(&self) {
+        let saved = self.0.lock().ok().and_then(|mut slot| slot.take());
+        if let Some(original) = saved {
+            let handle = winapi_util::HandleRef::stdin();
+            drop(winapi_util::console::set_mode(&handle, original));
+        }
     }
 }
 
 #[cfg(windows)]
 fn read_secret_blocking(
-    prompt: &str,
     signal: &CancellationToken,
     interrupt: &CancellationToken,
 ) -> Result<String, String> {
     use std::io::Read as _;
 
-    if signal.is_cancelled() {
-        return Err(String::from(LOGIN_CANCELLED));
-    }
-    let _guard = ConsoleModeGuard::enter()?;
-    write_stdout_flush(prompt);
     let mut stdin = std::io::stdin().lock();
     let mut value = String::new();
     let mut buf = [0u8; 64];
@@ -466,5 +493,63 @@ mod tests {
             Some(Err(String::from(LOGIN_CANCELLED)))
         );
         assert!(interrupt.is_cancelled());
+    }
+
+    #[test]
+    fn raw_console_mode_clears_processed_line_and_echo_bits() {
+        assert_eq!(
+            raw_console_mode(0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0200),
+            0x0010 | 0x0200
+        );
+        assert_eq!(raw_console_mode(0x0001), 0);
+    }
+
+    #[test]
+    fn await_detached_reader_cancels_promptly_without_blocking_runtime_drop() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("build runtime");
+        let (unblock_tx, unblock_rx) = std::sync::mpsc::channel::<()>();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let reader_thread = std::thread::spawn(move || {
+            unblock_rx.recv().expect("unblock reader");
+            drop(tx.send(Ok(String::from("late"))));
+        });
+        let signal = CancellationToken::new();
+        let cancel_signal = signal.clone();
+        let restored = AtomicUsize::new(0);
+        let started = Instant::now();
+        let result = runtime.block_on(async {
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                cancel_signal.cancel();
+            });
+            await_detached_reader(rx, &signal, || {
+                restored.fetch_add(1, Ordering::SeqCst);
+            })
+            .await
+        });
+        let cancel_elapsed = started.elapsed();
+        assert_eq!(result, Err(String::from(LOGIN_CANCELLED)));
+        assert_eq!(restored.load(Ordering::SeqCst), 1);
+        assert!(
+            cancel_elapsed < Duration::from_millis(200),
+            "cancellation took too long: {cancel_elapsed:?}"
+        );
+
+        let drop_started = Instant::now();
+        drop(runtime);
+        let drop_elapsed = drop_started.elapsed();
+        assert!(
+            drop_elapsed < Duration::from_millis(200),
+            "runtime drop blocked on detached reader: {drop_elapsed:?}"
+        );
+
+        unblock_tx.send(()).expect("signal reader");
+        reader_thread.join().expect("join reader thread");
     }
 }

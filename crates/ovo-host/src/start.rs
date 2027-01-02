@@ -312,7 +312,7 @@ pub async fn build_auth_models(
         }
     });
     let models = ovo_ai::providers::builtin_models(create, &http)?;
-    if matches!(purpose, AuthPurpose::LoginLogout) {
+    if matches!(purpose, AuthPurpose::Print | AuthPurpose::LoginLogout) {
         wrap_remote_catalogs(&models, &http, &options);
     }
     let load = ovo_config::ModelsConfig::load(&agent_dir.models_path());

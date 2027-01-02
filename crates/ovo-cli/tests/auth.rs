@@ -497,6 +497,114 @@ async fn assert_oauth_check_and_failure_redaction() {
     );
 }
 
+async fn assert_print_restores_remote_catalog() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    let root = Root::new();
+    std::fs::create_dir_all(root.agent_dir()).expect("mkdir agent");
+    std::fs::write(
+        root.agent_dir().join("models-store.json"),
+        json!({
+            "anthropic": {
+                "checkedAt": 2_000_000_000_000_i64,
+                "lastModified": 2_000_000_000_000_i64,
+                "models": [{
+                    "id": "claude-remote-only-test",
+                    "name": "Claude Remote Only",
+                    "api": "anthropic-messages",
+                    "provider": "anthropic",
+                    "baseUrl": "https://api.anthropic.com",
+                    "reasoning": false,
+                    "input": ["text"],
+                    "cost": { "input": 1, "output": 2, "cacheRead": 0, "cacheWrite": 0 },
+                    "contextWindow": 200_000,
+                    "maxTokens": 16_384
+                }]
+            },
+            "openai-codex": {
+                "checkedAt": 2_000_000_000_000_i64,
+                "lastModified": 2_000_000_000_000_i64,
+                "models": [{
+                    "id": "codex-remote-only-test",
+                    "name": "Codex Remote Only",
+                    "api": "openai-codex-responses",
+                    "provider": "openai-codex",
+                    "baseUrl": "https://chatgpt.com/backend-api",
+                    "reasoning": false,
+                    "input": ["text"],
+                    "cost": { "input": 1, "output": 2, "cacheRead": 0, "cacheWrite": 0 },
+                    "contextWindow": 200_000,
+                    "maxTokens": 16_384
+                }]
+            }
+        })
+        .to_string(),
+    )
+    .expect("seed models-store.json");
+    root.write_auth(&json!({
+        "anthropic": { "type": "api_key", "key": "synth-stored-anthropic-remote" },
+        "openai-codex": {
+            "type": "oauth",
+            "access": "synth-stored-codex-remote",
+            "refresh": "synth-stored-codex-refresh",
+            "expires": future_ms(3_600_000)
+        }
+    }));
+
+    let api_out = root
+        .command(&[
+            "auth",
+            "print-api-key",
+            "--model",
+            "anthropic/claude-remote-only-test",
+        ])
+        .env("OVO_TEST_CATALOG_BASE_URL", server.uri())
+        .output()
+        .expect("print-api-key remote model");
+    assert_eq!(
+        exit_code(&api_out),
+        0,
+        "print-api-key must restore models-store.json; stderr: {}",
+        stderr_str(&api_out)
+    );
+    assert_eq!(
+        stdout_str(&api_out),
+        "synth-stored-anthropic-remote\n",
+        "print-api-key outputs stored Anthropic secret"
+    );
+
+    let oauth_out = root
+        .command(&[
+            "auth",
+            "print-bearer-token",
+            "--model",
+            "openai-codex/codex-remote-only-test",
+        ])
+        .env("OVO_TEST_CATALOG_BASE_URL", server.uri())
+        .output()
+        .expect("print-bearer-token remote model");
+    assert_eq!(
+        exit_code(&oauth_out),
+        0,
+        "print-bearer-token must restore models-store.json; stderr: {}",
+        stderr_str(&oauth_out)
+    );
+    assert_eq!(
+        stdout_str(&oauth_out),
+        "synth-stored-codex-remote\n",
+        "print-bearer-token outputs stored Codex token"
+    );
+
+    assert_eq!(
+        server.received_requests().await.unwrap_or_default().len(),
+        0,
+        "print commands must perform zero catalog HTTP requests"
+    );
+}
+
 fn assert_print_and_flag_validation() {
     let api_root = Root::new();
     api_root.write_auth(&json!({
@@ -637,6 +745,8 @@ async fn auth_check_and_print() {
     assert_readonly_templates_and_oauth();
     assert_oauth_refresh_and_failures().await;
     assert_oauth_check_and_failure_redaction().await;
+    // 1. Seed models-store.json with newer remote-only models for both API-key and OAuth print.
+    assert_print_restores_remote_catalog().await;
     assert_print_and_flag_validation();
     assert_ambiguity_and_flag_validation();
 }
@@ -891,7 +1001,11 @@ fn assert_login_non_tty_and_usage() {
 fn assert_pty_api_key_happy_and_limits() {
     let root = Root::new();
     let secret = "synth-hidden-api-key-12345";
-    let mut pty = PtySession::spawn(&root, &["auth", "login", "anthropic", "--api-key"], &[]);
+    let mut pty = PtySession::spawn(
+        &root,
+        &["auth", "login", "anthropic", "--api-key"],
+        &[("OVO_OFFLINE", "1")],
+    );
     let before = pty.termios();
     let prompt = pty.read_until("Enter Anthropic API key");
     pty.write_all(format!("{secret}\r").as_bytes());
@@ -928,7 +1042,7 @@ fn assert_pty_api_key_happy_and_limits() {
     let mut pty = PtySession::spawn(
         &exact_root,
         &["auth", "login", "anthropic", "--api-key"],
-        &[],
+        &[("OVO_OFFLINE", "1")],
     );
     let before_exact = pty.termios();
     let prompt_exact = pty.read_until("Enter Anthropic API key");
@@ -944,7 +1058,7 @@ fn assert_pty_api_key_happy_and_limits() {
     let mut pty = PtySession::spawn(
         &over_root,
         &["auth", "login", "anthropic", "--api-key"],
-        &[],
+        &[("OVO_OFFLINE", "1")],
     );
     let before_over = pty.termios();
     let prompt_over = pty.read_until("Enter Anthropic API key");
@@ -1164,13 +1278,166 @@ fn assert_auth_logout() {
     assert!(!stderr_str(&bad).contains('\x1b'), "control chars stripped");
 }
 
+fn assert_custom_provider_listing_and_oauth_only() {
+    let custom_root = Root::new();
+    custom_root.write_models(&json!({
+        "providers": {
+            "my-gateway": {
+                "baseUrl": "https://gw.example.com/v1",
+                "api": "openai-completions",
+                "models": [{ "id": "m1" }]
+            }
+        }
+    }));
+    let out = custom_root.run(&["auth", "login", "unknown-provider"]);
+    assert_eq!(exit_code(&out), 1, "unknown provider exits 1");
+    let err = stderr_str(&out);
+    assert!(
+        err.contains("Providers:") && err.contains("my-gateway"),
+        "custom models.json provider must appear in Providers list; stderr: {err}"
+    );
+}
+
+#[cfg(unix)]
+fn assert_pty_custom_provider_login() {
+    let root = Root::new();
+    root.write_models(&json!({
+        "providers": {
+            "my-gateway": {
+                "baseUrl": "https://gw.example.com/v1",
+                "api": "openai-completions",
+                "models": [{ "id": "m1" }]
+            }
+        }
+    }));
+    let secret = "synth-custom-gw-key-98765";
+    let mut pty = PtySession::spawn(
+        &root,
+        &["auth", "login", "my-gateway"],
+        &[("OVO_OFFLINE", "1")],
+    );
+    let before = pty.termios();
+    let prompt = pty.read_until("Enter API key");
+    pty.write_all(format!("{secret}\r").as_bytes());
+    let (stdout, stderr, code, after) = pty.finish(prompt);
+    assert_eq!(code, 0, "custom provider login failed; stderr: {stderr}");
+    assert!(!stdout.contains(secret), "custom secret echoed to stdout");
+    assert!(!stderr.contains(secret), "custom secret echoed to stderr");
+    assert_termios_restored(&before, &after, "custom-provider");
+    let auth_path = root.agent_dir().join("auth.json");
+    let saved: Value =
+        serde_json::from_str(&std::fs::read_to_string(&auth_path).expect("read auth"))
+            .expect("parse auth");
+    assert_eq!(
+        saved["my-gateway"]["type"], "api_key",
+        "custom provider credential type saved"
+    );
+    assert_eq!(
+        saved["my-gateway"]["key"], secret,
+        "custom provider API key saved"
+    );
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&auth_path)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "auth.json created with mode 0600");
+    }
+
+    let oauth_root = Root::new();
+    oauth_root.write_models(&json!({
+        "providers": {
+            "openai-codex": {
+                "baseUrl": "https://codex.example.invalid/backend-api"
+            }
+        }
+    }));
+    let pty = PtySession::spawn(
+        &oauth_root,
+        &["auth", "login", "openai-codex", "--api-key"],
+        &[],
+    );
+    let (_, stderr, code, _) = pty.finish(String::new());
+    assert_eq!(code, 1, "oauth-only provider rejects --api-key");
+    assert!(
+        stderr.contains("has no API key login. Omit --api-key to sign in."),
+        "oauth-only error mismatch; stderr: {stderr}"
+    );
+}
+
+#[cfg(unix)]
+async fn assert_pty_login_offline_and_catalog_url() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/models/providers/anthropic"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("last-modified", "Fri, 01 Jan 2027 00:00:00 GMT")
+                .set_body_json(json!([])),
+        )
+        .mount(&server)
+        .await;
+    let uri = server.uri();
+
+    for (extra_args, extra_env, label) in [
+        (&["--offline"][..], vec![], "flag-offline"),
+        (&[][..], vec![("PI_OFFLINE", "")], "pi-offline-empty"),
+        (&[][..], vec![("PI_OFFLINE", "1")], "pi-offline-1"),
+        (&[][..], vec![("OVO_OFFLINE", "1")], "ovo-offline-1"),
+    ] {
+        let root = Root::new();
+        let mut argv = vec!["auth", "login", "anthropic", "--api-key"];
+        argv.extend_from_slice(extra_args);
+        let mut env = vec![("OVO_TEST_CATALOG_BASE_URL", uri.as_str())];
+        env.extend(extra_env);
+        let mut pty = PtySession::spawn(&root, &argv, &env);
+        let prompt = pty.read_until("Enter Anthropic API key");
+        pty.write_all(b"synth-offline-login-key\r");
+        let (stdout, stderr, code, _) = pty.finish(prompt);
+        assert_eq!(code, 0, "{label} failed; stderr: {stderr}");
+        assert!(
+            !stdout.contains("could not be refreshed"),
+            "{label} printed refresh warning; stdout: {stdout}"
+        );
+    }
+    assert_eq!(
+        server.received_requests().await.unwrap_or_default().len(),
+        0,
+        "offline post-login refresh must perform zero catalog GETs"
+    );
+
+    let online_root = Root::new();
+    let mut pty = PtySession::spawn(
+        &online_root,
+        &["auth", "login", "anthropic", "--api-key"],
+        &[("OVO_TEST_CATALOG_BASE_URL", uri.as_str())],
+    );
+    let prompt = pty.read_until("Enter Anthropic API key");
+    pty.write_all(b"synth-online-login-key\r");
+    let (_, stderr, code, _) = pty.finish(prompt);
+    assert_eq!(code, 0, "online login failed; stderr: {stderr}");
+    assert!(
+        !server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .is_empty(),
+        "online post-login refresh must hit OVO_TEST_CATALOG_BASE_URL"
+    );
+}
+
 /// parity: CLI-LOGIN
 #[tokio::test(flavor = "multi_thread")]
 async fn auth_login_logout() {
     assert_login_non_tty_and_usage();
+    assert_custom_provider_listing_and_oauth_only();
     #[cfg(unix)]
     {
         assert_pty_api_key_flows();
+        assert_pty_custom_provider_login();
+        assert_pty_login_offline_and_catalog_url().await;
         assert_pty_oauth_and_refresh_cancel().await;
     }
     assert_auth_logout();

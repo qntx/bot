@@ -473,9 +473,10 @@ async fn prompt_secret_key(
 }
 
 impl ApiKeyAuth {
-    /// Standard interactive secret-key prompt used by `envApiKeyAuth` and
-    /// Anthropic's API-key login.
-    pub(crate) fn secret_key_login(name: &str) -> ApiKeyLogin {
+    /// Standard interactive secret-key prompt used by `envApiKeyAuth`,
+    /// Anthropic's API-key login, and custom `models.json` providers.
+    #[must_use]
+    pub fn secret_key_login(name: &str) -> ApiKeyLogin {
         let prompt_message = format!("Enter {name}");
         Arc::new(move |interaction| {
             Box::pin(prompt_secret_key(prompt_message.clone(), interaction))

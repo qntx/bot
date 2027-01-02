@@ -81,10 +81,7 @@ pub(crate) async fn run_update(
         return ExitCode::from(1);
     }
 
-    #[cfg(feature = "test-faux")]
-    let catalog_base_url = std::env::var("OVO_TEST_CATALOG_BASE_URL").ok();
-    #[cfg(not(feature = "test-faux"))]
-    let catalog_base_url: Option<String> = None;
+    let catalog_base_url = test_catalog_base_url();
 
     let token = CancellationToken::new();
     let refresh_token = token.clone();
@@ -707,6 +704,17 @@ async fn collect_print_candidates(
     Ok(candidates)
 }
 
+fn test_catalog_base_url() -> Option<String> {
+    #[cfg(feature = "test-faux")]
+    {
+        std::env::var("OVO_TEST_CATALOG_BASE_URL").ok()
+    }
+    #[cfg(not(feature = "test-faux"))]
+    {
+        None
+    }
+}
+
 pub(crate) async fn run_auth(
     args: &[String],
     agent: &ovo_config::AgentDir,
@@ -721,12 +729,14 @@ pub(crate) async fn run_auth(
         .map(|(first, rest)| (first.as_str(), rest))
     {
         Some(("login", rest)) => {
+            let offline_flag = rest.iter().any(|arg| arg.as_str() == "--offline");
             let filtered: Vec<String> = rest
                 .iter()
                 .filter(|arg| arg.as_str() != "--offline")
                 .cloned()
                 .collect();
-            return run_auth_login(&filtered, agent, cwd).await;
+            return run_auth_login(&filtered, agent, cwd, crate::app::is_offline(offline_flag))
+                .await;
         }
         Some(("logout", rest)) => {
             let filtered: Vec<String> = rest
@@ -1095,7 +1105,12 @@ fn spawn_ctrl_c_listener(signal: CancellationToken) -> tokio::task::JoinHandle<(
     })
 }
 
-async fn run_auth_login(args: &[String], agent: &ovo_config::AgentDir, cwd: &Path) -> ExitCode {
+async fn run_auth_login(
+    args: &[String],
+    agent: &ovo_config::AgentDir,
+    cwd: &Path,
+    offline: bool,
+) -> ExitCode {
     let request = match parse_login_request(args) {
         Ok(request) => request,
         Err(message) => {
@@ -1103,14 +1118,20 @@ async fn run_auth_login(args: &[String], agent: &ovo_config::AgentDir, cwd: &Pat
             return ExitCode::from(1);
         }
     };
-    let auth_models =
-        match ovo_host::build_auth_models(AuthPurpose::LoginLogout, agent, cwd, None).await {
-            Ok(models) => models,
-            Err(error) => {
-                stderr_line(&format!("Error: {error}"));
-                return ExitCode::from(1);
-            }
-        };
+    let auth_models = match ovo_host::build_auth_models(
+        AuthPurpose::LoginLogout,
+        agent,
+        cwd,
+        test_catalog_base_url(),
+    )
+    .await
+    {
+        Ok(models) => models,
+        Err(error) => {
+            stderr_line(&format!("Error: {error}"));
+            return ExitCode::from(1);
+        }
+    };
     let providers = auth_models.models.get_providers();
     let Some(provider) = find_matching_provider(&providers, &request.provider_ref) else {
         let mut login_ids: Vec<&str> = providers
@@ -1199,7 +1220,7 @@ async fn run_auth_login(args: &[String], agent: &ovo_config::AgentDir, cwd: &Pat
         "{saved_label}. Credentials saved to {}\n",
         agent.auth_path().display()
     ));
-    refresh_provider_catalog(provider.as_ref(), &auth_models.models, &signal).await;
+    refresh_provider_catalog(provider.as_ref(), &auth_models.models, &signal, offline).await;
     ctrl_c.abort();
     // Extension point for post-login provider integration (e.g. Radius MCP config).
     ExitCode::SUCCESS
@@ -1209,11 +1230,12 @@ async fn refresh_provider_catalog(
     provider: &dyn Provider,
     models: &ovo_ai::models::Models,
     signal: &CancellationToken,
+    offline: bool,
 ) {
     let refresh_signal = signal.child_token();
     let mut options = ovo_ai::models::ModelsRefreshOptions::default();
     options.providers = Some(vec![provider.id().to_owned()]);
-    options.allow_network = Some(true);
+    options.allow_network = Some(!offline);
     options.signal = Some(refresh_signal.clone());
     let outcome = tokio::select! {
         biased;

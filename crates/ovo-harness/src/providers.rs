@@ -328,7 +328,12 @@ pub fn compose_api_key_auth(
     };
     ApiKeyAuth {
         check: Some(check),
-        login: inherited.as_ref().and_then(|auth| auth.login.clone()),
+        login: Some(
+            inherited
+                .as_ref()
+                .and_then(|auth| auth.login.clone())
+                .unwrap_or_else(|| ApiKeyAuth::secret_key_login("API key")),
+        ),
         name: inherited
             .as_ref()
             .map_or_else(|| String::from("API key"), |auth| auth.name.clone()),
@@ -874,21 +879,24 @@ fn compose_provider(
     let inherited = base
         .as_ref()
         .and_then(|provider| provider.auth().api_key.clone());
-    let raw_headers = config.headers().map_or_default(string_headers);
-    let api_key_auth = compose_api_key_auth(
-        inherited.as_ref(),
-        config.api_key(),
-        raw_headers,
-        config.auth_header().unwrap_or(false),
-        env,
-    );
     // composeOAuthAuth: the base provider's OAuth auth carries over.
-    let auth = ProviderAuth {
-        api_key: Some(api_key_auth),
-        oauth: base
-            .as_ref()
-            .and_then(|provider| provider.auth().oauth.clone()),
+    let oauth = base
+        .as_ref()
+        .and_then(|provider| provider.auth().oauth.clone());
+    // OAuth-only providers get no fabricated API-key login method.
+    let api_key = if inherited.is_none() && config.api_key().is_none() && oauth.is_some() {
+        None
+    } else {
+        let raw_headers = config.headers().map_or_default(string_headers);
+        Some(compose_api_key_auth(
+            inherited.as_ref(),
+            config.api_key(),
+            raw_headers,
+            config.auth_header().unwrap_or(false),
+            env,
+        ))
     };
+    let auth = ProviderAuth { api_key, oauth };
 
     if let Some(base) = base {
         let wrapped: Arc<dyn Provider> = Arc::new(AuthComposedProvider { base, auth });
