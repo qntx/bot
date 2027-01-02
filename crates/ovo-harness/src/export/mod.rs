@@ -229,18 +229,19 @@ fn load_snapshot_from_file(path: &Path, cwd: &Path) -> Result<ExportSnapshot, Ex
             source,
         })?;
     let records = parse_session_lines(&text);
-    let has_header = records
-        .iter()
-        .any(|value| value.get("type").and_then(Value::as_str) == Some("session"));
-    if !has_header {
-        return Err(ExportError::InvalidSession(
-            "missing session header".to_owned(),
-        ));
-    }
-    let session_cwd = records
-        .iter()
-        .find(|value| value.get("type").and_then(Value::as_str) == Some("session"))
-        .and_then(|value| value.get("cwd").and_then(Value::as_str))
+    let Some(header) = records.first().and_then(Value::as_object).filter(|header| {
+        header.get("type").and_then(Value::as_str) == Some("session")
+            && header.get("id").and_then(Value::as_str).is_some()
+    }) else {
+        return Err(ExportError::InvalidSession(format!(
+            "Session file is not a valid {} session: {}",
+            ovo_config::APP_NAME,
+            path.display()
+        )));
+    };
+    let session_cwd = header
+        .get("cwd")
+        .and_then(Value::as_str)
         .filter(|value| Path::new(value).is_absolute())
         .map_or_else(|| cwd.to_string_lossy().into_owned(), str::to_owned);
     let session = Session::from_records(

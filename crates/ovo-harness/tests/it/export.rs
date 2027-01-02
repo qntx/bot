@@ -18,6 +18,7 @@ use ovo_session::{
     CreateOptions, NewEntry, NewSessionOptions, Session, SessionManager, SessionStore,
     SystemSources,
 };
+use proptest::prelude::*;
 use serde_json::{Value, json};
 
 fn extract_session_data(html: &str) -> Value {
@@ -386,5 +387,128 @@ async fn html_snapshot_matches_pi() {
         assert_eq!(tool["name"].as_str(), Some(expected_name.as_str()));
         assert!(tool["description"].is_string());
         assert!(tool["parameters"].is_object());
+    }
+}
+
+fn assert_invalid_session_export(path: &Path, cwd: &Path, content: &str, expect_exact_msg: bool) {
+    fs::write(path, content).expect("write invalid session");
+    let out = cwd.join("should-not-exist.html");
+    let err = export_from_file(path, Some(&out), cwd).expect_err("invalid header must fail");
+    assert!(
+        matches!(err, ExportError::InvalidSession(_)),
+        "expected InvalidSession for {content:?}, got {err:?}"
+    );
+    if expect_exact_msg {
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "Session file is not a valid {} session: {}",
+                ovo_config::APP_NAME,
+                path.display()
+            )
+        );
+    }
+    assert!(!out.exists(), "must not create output for {content:?}");
+}
+
+#[test]
+fn file_export_rejects_invalid_or_nonfirst_session_headers() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cwd = dir.path();
+    let bad = cwd.join("bad.jsonl");
+    let valid_tail = "{\"type\":\"session\",\"version\":3,\"id\":\"s1\",\"cwd\":\"/tmp\"}\n";
+
+    for content in [
+        "{\"type\":\"session\",\"version\":1}\n".to_owned(),
+        "{\"type\":\"session\",\"version\":3}\n".to_owned(),
+        "{\"type\":\"session\",\"version\":3,\"id\":42}\n".to_owned(),
+        format!("5\n{valid_tail}"),
+        format!("{{\"type\":\"message\",\"id\":\"m1\"}}\n{valid_tail}"),
+        String::new(),
+        "   \n\t\n".to_owned(),
+    ] {
+        assert_invalid_session_export(&bad, cwd, &content, true);
+    }
+
+    assert_invalid_session_export(
+        &bad,
+        cwd,
+        "{\"type\":\"session\",\"version\":1,\"id\":\"s1\",\"cwd\":\"/tmp\"}\n",
+        false,
+    );
+
+    let prefixed = cwd.join("prefixed.jsonl");
+    let prefixed_text = format!(
+        "\nnull\n0\nfalse\n\"\"\nnot-json\n{{\"type\":\"session\",\"version\":3,\"id\":\"ok\",\"cwd\":\"{}\"}}\n",
+        cwd.display()
+    );
+    fs::write(&prefixed, prefixed_text).expect("write prefixed session");
+    let out = cwd.join("prefixed.html");
+    export_from_file(&prefixed, Some(&out), cwd)
+        .expect("blank, falsy, and malformed lines before header are skipped");
+    let snap = extract_session_data(&fs::read_to_string(&out).expect("read prefixed html"));
+    assert_eq!(snap["header"]["id"], "ok");
+}
+
+fn invalid_header_strategy() -> impl Strategy<Value = String> {
+    let prefix = prop::collection::vec(
+        prop_oneof![
+            Just(String::new()),
+            Just("  ".to_owned()),
+            Just("null".to_owned()),
+            Just("0".to_owned()),
+            Just("false".to_owned()),
+            Just("\"\"".to_owned()),
+            Just("not-json".to_owned()),
+        ],
+        0..4,
+    );
+    let non_header = prop_oneof![
+        (1_u32..100).prop_map(|n| n.to_string()),
+        Just("\"str\"".to_owned()),
+        Just("true".to_owned()),
+        Just("[1]".to_owned()),
+        Just("{\"type\":\"message\",\"id\":\"m1\"}".to_owned()),
+    ];
+    let bad_session_id = (0_u32..5, prop_oneof![Just(None), Just(Some("42")), Just(Some("true")), Just(Some("null"))])
+        .prop_map(|(ver, id)| match id {
+            None => format!("{{\"type\":\"session\",\"version\":{ver}}}"),
+            Some(raw) => format!("{{\"type\":\"session\",\"version\":{ver},\"id\":{raw}}}"),
+        });
+    let bad_version = prop_oneof![
+        Just("{\"type\":\"session\",\"id\":\"s1\",\"cwd\":\"/tmp\"}".to_owned()),
+        Just("{\"type\":\"session\",\"version\":null,\"id\":\"s1\",\"cwd\":\"/tmp\"}".to_owned()),
+        Just("{\"type\":\"session\",\"version\":\"3\",\"id\":\"s1\",\"cwd\":\"/tmp\"}".to_owned()),
+        (0_u32..3).prop_map(|ver| format!("{{\"type\":\"session\",\"version\":{ver},\"id\":\"s1\",\"cwd\":\"/tmp\"}}")),
+    ];
+    let body = prop_oneof![
+        non_header.prop_map(|first| {
+            format!("{first}\n{{\"type\":\"session\",\"version\":3,\"id\":\"s1\",\"cwd\":\"/tmp\"}}")
+        }),
+        bad_session_id,
+        bad_version,
+    ];
+    (prefix, body).prop_map(|(lines, body)| {
+        if lines.is_empty() {
+            format!("{body}\n")
+        } else {
+            format!("{}\n{body}\n", lines.join("\n"))
+        }
+    })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(48))]
+
+    #[test]
+    fn file_export_rejects_generated_invalid_headers(content in invalid_header_strategy()) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("gen.jsonl");
+        let out = dir.path().join("out.html");
+        fs::write(&path, &content).expect("write generated");
+        let err = export_from_file(&path, Some(&out), dir.path())
+            .expect_err("generated invalid header must fail");
+        prop_assert!(matches!(err, ExportError::InvalidSession(_)));
+        prop_assert!(!out.exists());
     }
 }

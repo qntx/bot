@@ -402,3 +402,59 @@ fn export_paths_and_rpc() {
     assert_cli_failures(root, &session, &original_bytes);
     assert_rpc_exports(root, &session);
 }
+
+#[test]
+fn export_cli_rejects_invalid_headers() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root_buf = fs::canonicalize(temp.path()).expect("canonical root");
+    let root = root_buf.as_path();
+    for dir in ["work", "home", "tmp", "agent"] {
+        fs::create_dir_all(root.join(dir)).expect("mkdir");
+    }
+    let bad = root.join("work/bad.jsonl");
+    let out = root.join("work/out.html");
+    fs::write(&bad, "{\"type\":\"session\",\"version\":1}\n").expect("write bad");
+    let bad_res = ovo_cmd(root)
+        .args([
+            "--export",
+            bad.to_str().expect("utf8"),
+            out.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("run --export bad");
+    assert_eq!(bad_res.status.code(), Some(1), "bad header exits 1");
+    assert!(
+        String::from_utf8_lossy(&bad_res.stderr).contains("Session file is not a valid ovo session:"),
+        "stderr: {}",
+        String::from_utf8_lossy(&bad_res.stderr)
+    );
+    assert!(!out.exists(), "bad header creates no output file");
+
+    let nonfirst = root.join("work/nonfirst.jsonl");
+    let out2 = root.join("work/out2.html");
+    fs::write(
+        &nonfirst,
+        "5\n{\"type\":\"session\",\"version\":3,\"id\":\"s1\",\"cwd\":\"/tmp\"}\n",
+    )
+    .expect("write nonfirst");
+    let nonfirst_res = ovo_cmd(root)
+        .args([
+            "--export",
+            nonfirst.to_str().expect("utf8"),
+            out2.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("run --export nonfirst");
+    assert_eq!(
+        nonfirst_res.status.code(),
+        Some(1),
+        "nonfirst header exits 1"
+    );
+    assert!(
+        String::from_utf8_lossy(&nonfirst_res.stderr)
+            .contains("Session file is not a valid ovo session:"),
+        "stderr: {}",
+        String::from_utf8_lossy(&nonfirst_res.stderr)
+    );
+    assert!(!out2.exists(), "nonfirst header creates no output file");
+}
