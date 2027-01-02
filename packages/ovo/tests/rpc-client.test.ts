@@ -191,6 +191,20 @@ async function roundTrip<T>(
   return pending;
 }
 
+async function raceDeadline<T>(promise: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error("timed out")), 250);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function recordUntilEditorText(
   uiRequests: Array<Record<string, unknown>>,
   getUnsubscribe: () => () => void,
@@ -284,7 +298,10 @@ const terminalCases = [
   { cause: "writer error", reason: "sink gone" },
 ] as const;
 
-function blockedTransport(cause: (typeof terminalCases)[number]["cause"]) {
+function blockedTransport(
+  cause: (typeof terminalCases)[number]["cause"],
+  keepWriteBlocked = false,
+) {
   const blocked = new Promise<void>(() => undefined);
   let end = (): void => undefined;
   const readable = new ReadableStream<Uint8Array>({
@@ -294,7 +311,9 @@ function blockedTransport(cause: (typeof terminalCases)[number]["cause"]) {
     cancel: async () => blocked,
   });
   let fail = (): void => undefined;
-  const write = vi.fn(async () => (cause === "writer error" ? undefined : blocked));
+  const write = vi.fn(async () =>
+    cause === "writer error" && !keepWriteBlocked ? undefined : blocked,
+  );
   const writable = new WritableStream<Uint8Array>({
     start(c) {
       fail = () => c.error(new Error("sink gone"));
@@ -1618,4 +1637,75 @@ describe("OvoRpcClient", () => {
     await g.client.close();
     await g.results;
   });
+
+  test("rejects respondExtensionUi when write throws or rejects", async () => {
+    const syncInbound = new TransformStream<Uint8Array, Uint8Array>();
+    const syncWritable = new WritableStream<Uint8Array>({
+      write() {
+        throw new Error("boom write");
+      },
+    });
+    const syncClient = new OvoRpcClient(syncInbound.readable, syncWritable);
+    await expect(
+      raceDeadline(
+        syncClient.respondExtensionUi({
+          type: "extension_ui_response",
+          id: "u1",
+          confirmed: true,
+        }),
+      ),
+    ).rejects.toThrow("boom write");
+    expect([syncInbound.readable.locked, syncWritable.locked]).toStrictEqual([false, false]);
+    await syncClient.close();
+
+    const asyncInbound = new TransformStream<Uint8Array, Uint8Array>();
+    const asyncWritable = new WritableStream<Uint8Array>({
+      async write() {
+        await Promise.resolve();
+        throw new Error("async boom");
+      },
+    });
+    const asyncClient = new OvoRpcClient(asyncInbound.readable, asyncWritable);
+    await expect(
+      raceDeadline(
+        asyncClient.respondExtensionUi({
+          type: "extension_ui_response",
+          id: "u2",
+          value: "x",
+        }),
+      ),
+    ).rejects.toThrow("async boom");
+    expect([asyncInbound.readable.locked, asyncWritable.locked]).toStrictEqual([false, false]);
+    await asyncClient.close();
+  });
+
+  test.each(terminalCases)(
+    "rejects in-flight and queued respondExtensionUi despite blocked I/O: $cause",
+    async ({ cause, reason }) => {
+      vi.useFakeTimers();
+      const { client, write, readable, writable, terminate } = blockedTransport(cause, true);
+      const inFlight = captureRejection(
+        client.respondExtensionUi({
+          type: "extension_ui_response",
+          id: "u1",
+          value: "first",
+        }),
+      );
+      const queued = captureRejection(
+        client.respondExtensionUi({
+          type: "extension_ui_response",
+          id: "u2",
+          confirmed: true,
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(write).toHaveBeenCalledTimes(1);
+      terminate();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(vi.getTimerCount()).toBe(0);
+      expect([readable.locked, writable.locked]).toStrictEqual([false, false]);
+      await expect(Promise.all([inFlight, queued])).resolves.toStrictEqual([reason, reason]);
+      await client.close();
+    },
+  );
 });

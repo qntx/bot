@@ -148,11 +148,12 @@ impl<R: AsyncRead + Unpin> RpcInput<R> {
         }
     }
 
-    fn push_overflow(&mut self, record: String) {
+    fn push_overflow(&mut self, record: String, ui: &RpcUiHost) {
         if self.overflow.len() < MAX_IN_FLIGHT {
             self.overflow.push_back(Output::Reply(record));
         } else {
             self.overloaded = true;
+            ui.close();
         }
     }
 
@@ -180,7 +181,7 @@ impl<R: AsyncRead + Unpin> RpcInput<R> {
             Decoded::Reject(record) => record,
             Decoded::UiResponse(_) | Decoded::Ignore => return Ok(()),
         };
-        self.push_overflow(record);
+        self.push_overflow(record, ui);
         Ok(())
     }
 

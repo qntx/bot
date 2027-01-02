@@ -865,6 +865,138 @@ async fn run_live_cancel(via_signal: bool) {
     assert_eq!(tokio::join!(server, client).0, expected);
 }
 
+async fn run_startup_overload() {
+    let dir = tempfile::tempdir().expect("temp");
+    let log = Arc::new(RecordedAnswers::default());
+    let log_for_start = Arc::clone(&log);
+    let mut options = make_host_options(&dir, Vec::new());
+    let executor = Arc::new(LocalExecutor::new());
+    let exec_for_start = Arc::<LocalExecutor>::clone(&executor);
+    let (mut tx, input) = tokio::io::duplex(64 * 1024);
+    let (reader, output) = tokio::io::duplex(64 * 1024);
+    let (diag_tx, mut diag_rx) = mpsc::unbounded_channel();
+    let payload = "{}\n".repeat(513);
+    tx.write_all(payload.as_bytes())
+        .await
+        .expect("write 513 lines");
+    tx.flush().await.expect("flush overload payload");
+    let server = run_rpc_mode(
+        move |ui| async move {
+            let answer = ui
+                .confirm(ConfirmRequest {
+                    title: "Trust".to_owned(),
+                    message: "Allow?".to_owned(),
+                    timeout: None,
+                })
+                .await;
+            log_for_start.push(format!("startup-confirm={answer:?}"));
+            options.ui = ui;
+            let runtime = ovo_host::start(options, exec_for_start, |_| {})
+                .await
+                .expect("host");
+            Startup::Session(runtime, CatalogStartup::RestoreOnly)
+        },
+        executor,
+        tokio::runtime::Handle::current(),
+        input,
+        Box::new(Pipe(output)),
+        futures::stream::pending(),
+        move |error| drop(diag_tx.send(error.to_owned())),
+    );
+    let drain = async move {
+        let mut lines = BufReader::new(reader).lines();
+        while lines.next_line().await.expect("drain").is_some() {}
+    };
+    let (code, ()) = Box::pin(tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(server, drain)
+    }))
+    .await
+    .expect("startup overload must cancel pending dialog without hanging");
+    drop(tx);
+    assert_eq!(code, 1);
+    assert_eq!(log.snapshot(), vec!["startup-confirm=None"]);
+    assert_eq!(
+        diag_rx.try_recv().ok().as_deref(),
+        Some("RPC reply capacity exceeded; connection closed")
+    );
+}
+
+async fn run_replacement_overload() {
+    let dir = tempfile::tempdir().expect("temp");
+    let dir2 = dir.path().join("project-two");
+    std::fs::create_dir_all(&dir2).expect("dir2");
+    add_trust_marker(&dir2);
+    let dir2_canon = dir2.canonicalize().expect("canon dir2");
+    let target_session = dir.path().join("target-session.jsonl");
+    let header = json!({
+        "type": "session",
+        "version": 3,
+        "id": "target-overload-id",
+        "timestamp": "2026-01-01T00:00:00.000Z",
+        "cwd": dir2_canon,
+    });
+    std::fs::write(&target_session, format!("{header}\n")).expect("write target session");
+    let log = Arc::new(RecordedAnswers::default());
+    let (ui_tx, mut ui_rx) = mpsc::unbounded_channel();
+    let mut options = make_host_options(
+        &dir,
+        vec![Arc::new(ReplaceIsolationExt {
+            log: Arc::clone(&log),
+            switch_cwd: dir2_canon,
+            ui_tx,
+        })],
+    );
+    let executor = Arc::new(LocalExecutor::new());
+    let exec_for_start = Arc::<LocalExecutor>::clone(&executor);
+    let (mut tx, input) = tokio::io::duplex(64 * 1024);
+    let (reader, output) = tokio::io::duplex(64 * 1024);
+    let (diag_tx, mut diag_rx) = mpsc::unbounded_channel();
+    let server = run_rpc_mode(
+        move |ui| async move {
+            options.ui = ui;
+            let runtime = ovo_host::start(options, exec_for_start, |_| {})
+                .await
+                .expect("host");
+            Startup::Session(runtime, CatalogStartup::RestoreOnly)
+        },
+        executor,
+        tokio::runtime::Handle::current(),
+        input,
+        Box::new(Pipe(output)),
+        futures::stream::pending(),
+        move |error| drop(diag_tx.send(error.to_owned())),
+    );
+    let client = async move {
+        let mut lines = BufReader::new(reader).lines();
+        let _ui = capture_ui(&mut tx, &mut lines, &mut ui_rx, "/capture-ui").await;
+        send_json(
+            &mut tx,
+            &json!({ "id": "sw1", "type": "switch_session", "sessionPath": target_session }),
+        )
+        .await;
+        let _first = read_json(&mut lines).await;
+        let _second = read_json(&mut lines).await;
+        let payload = "{}\n".repeat(513);
+        tx.write_all(payload.as_bytes())
+            .await
+            .expect("write 513 lines");
+        tx.flush().await.expect("flush overload payload");
+        while lines.next_line().await.expect("drain").is_some() {}
+        drop(tx);
+    };
+    let (code, ()) = Box::pin(tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(server, client)
+    }))
+    .await
+    .expect("replacement overload must cancel pending dialogs without hanging");
+    assert_eq!(code, 1);
+    assert_eq!(log.snapshot(), vec!["switch-trust=(None,None)"]);
+    assert_eq!(
+        diag_rx.try_recv().ok().as_deref(),
+        Some("RPC reply capacity exceeded; connection closed")
+    );
+}
+
 /// parity: RPC-EXT-UI
 #[tokio::test]
 async fn extension_ui_round_trip() {
@@ -876,4 +1008,11 @@ async fn extension_ui_round_trip() {
     run_replacement_isolation().await;
     run_live_cancel(false).await;
     run_live_cancel(true).await;
+}
+
+/// parity: RPC-EXT-UI
+#[tokio::test]
+async fn extension_ui_overload_cancels_dialogs() {
+    Box::pin(run_startup_overload()).await;
+    Box::pin(run_replacement_overload()).await;
 }

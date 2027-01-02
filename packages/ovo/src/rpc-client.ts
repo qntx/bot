@@ -659,13 +659,17 @@ export class OvoRpcClient {
     this.#writing = true;
     try {
       while (this.#uiResponses.length > 0 || this.#queued.size > 0) {
-        const uiResponse = this.#uiResponses.shift();
+        const [uiResponse] = this.#uiResponses;
         if (uiResponse !== undefined) {
           const write = this.#writer.write(uiResponse.bytes);
           this.#monitorWrite();
           // oxlint-disable-next-line no-await-in-loop -- only write completion advances the queue
           await write;
           this.#stopWriteCheck();
+          if (this.#terminalError !== undefined) {
+            break;
+          }
+          this.#uiResponses.shift();
           uiResponse.resolve();
           continue;
         }
