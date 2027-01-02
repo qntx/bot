@@ -420,6 +420,20 @@ fn validate_session_flags(args: &Args) -> Result<(), RunError> {
     Ok(())
 }
 
+async fn await_rpc_startup(task: tokio::task::JoinHandle<Startup>) -> Startup {
+    #[cfg(feature = "test-faux")]
+    if std::env::var_os("OVO_TEST_RPC_HOLD_HANDOFF").is_some() {
+        std::future::pending::<()>().await;
+    }
+    match task.await {
+        Ok(result) => result,
+        Err(error) => {
+            stderr_line(&format!("Error: RPC startup task failed: {error}"));
+            Startup::Failure
+        }
+    }
+}
+
 async fn run_session(
     args: &Args,
     agent: &ovo_config::AgentDir,
@@ -468,7 +482,7 @@ async fn run_session(
         std::env::var_os("PI_OFFLINE").is_some(),
         std::env::var("OVO_OFFLINE").ok().as_deref(),
     );
-    let startup = start_session(host, host_executor, args.list_models.clone(), refresh);
+    let list_models_arg = args.list_models.clone();
     let prompts = match input {
         Input::Prompts(prompts) => prompts,
         Input::Rpc { signals, output } => {
@@ -480,25 +494,16 @@ async fn run_session(
                     stderr_line(&format!("{signal:?}"));
                 }
             });
-            // Host startup includes synchronous configuration reads.
-            let task = tokio::task::spawn_blocking(move || {
-                tokio::runtime::Handle::current().block_on(startup)
-            });
-            let ready = async {
-                #[cfg(feature = "test-faux")]
-                if std::env::var_os("OVO_TEST_RPC_HOLD_HANDOFF").is_some() {
-                    std::future::pending::<()>().await;
-                }
-                match task.await {
-                    Ok(result) => result,
-                    Err(error) => {
-                        stderr_line(&format!("Error: RPC startup task failed: {error}"));
-                        Startup::Failure
-                    }
-                }
-            };
             let outcome = ovo_rpc::rpc::run_rpc_mode(
-                ready,
+                move |ui| {
+                    host.ui = ui;
+                    let startup = start_session(host, host_executor, list_models_arg, refresh);
+                    // Host startup includes synchronous configuration reads.
+                    let task = tokio::task::spawn_blocking(move || {
+                        tokio::runtime::Handle::current().block_on(startup)
+                    });
+                    await_rpc_startup(task)
+                },
                 executor,
                 tokio::runtime::Handle::current(),
                 tokio::io::stdin(),
@@ -510,6 +515,7 @@ async fn run_session(
             force_exit(outcome);
         }
     };
+    let startup = start_session(host, host_executor, list_models_arg, refresh);
     let runtime = match startup.await {
         Startup::Session(runtime, _) => runtime,
         Startup::Failure => return Ok(ExitCode::FAILURE),

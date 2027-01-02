@@ -4,9 +4,10 @@ TypeScript SDK for [ovo](https://github.com/qntx/bot): protocol types, JSONL fra
 
 ## Protocol types
 
-Generated TypeScript wire types for `RpcCommand`, `RpcResponse`, `RpcSessionState`,
-`RpcSlashCommand`, `RpcTreeNode`, and `JsonSessionEvent` (plus the nested message, model, tool, and
-compaction types they reference) are re-exported as types from `@qntx/ovo`.
+Generated TypeScript wire types for `RpcCommand`, `RpcResponse`, `RpcExtensionUiRequest`,
+`RpcExtensionUiResponse`, `RpcSessionState`, `RpcSlashCommand`, `RpcTreeNode`, and
+`JsonSessionEvent` (plus the nested message, model, tool, and compaction types they reference)
+are re-exported as types from `@qntx/ovo`.
 
 ## RPC client
 
@@ -23,15 +24,31 @@ const unsubscribe = client.onEvent((event: JsonSessionEvent) => {
     console.log("settled", event.aborted);
   }
 });
+const unsubscribeUi = client.onExtensionUi((request) => {
+  if (request.method === "confirm") {
+    void client.respondExtensionUi({
+      type: "extension_ui_response",
+      id: request.id,
+      confirmed: true,
+    });
+  }
+});
 
 try {
   const state = await client.getState();
   const events = await client.promptAndWait(`Summarize session ${state.sessionId}`);
 } finally {
+  unsubscribeUi();
   unsubscribe();
   await client.close();
 }
 ```
+
+Subscribe with `onExtensionUi` before starting work so startup and replacement dialogs are handled
+immediately. `respondExtensionUi` validates the response shape locally, writes ahead of queued
+commands under backpressure, creates no command waiter, and resolves on write with no server
+acknowledgement. Extension UI requests never appear on `onEvent`, `waitForIdle`, `collectEvents`,
+or `promptAndWait`.
 
 Commands use sequential `req_1`… ids and time out after 30 s. `RpcTimeoutError.outcome` is
 `not_sent` for an expired queued command or `unknown` after dispatch. Check session state before

@@ -313,6 +313,18 @@ struct TestExtensionSpec {
     flags: Vec<TestFlagSpec>,
     #[serde(default)]
     tools: Vec<TestToolSpec>,
+    #[serde(default)]
+    ui_script: Option<TestUiScriptSpec>,
+}
+
+#[derive(Clone, serde::Deserialize)]
+struct TestUiScriptSpec {
+    #[serde(default)]
+    startup_confirm: bool,
+    #[serde(default)]
+    concurrent_on_new: bool,
+    #[serde(default)]
+    flow_command: Option<String>,
 }
 
 #[derive(Clone, serde::Deserialize)]
@@ -366,6 +378,7 @@ struct TestFlagExtension {
     kind: ovo_ext::ExtensionKind,
     flags: Vec<TestFlagSpec>,
     tools: Vec<TestToolSpec>,
+    ui_script: Option<TestUiScriptSpec>,
     log: Option<std::path::PathBuf>,
 }
 
@@ -429,7 +442,180 @@ impl TestFlagExtension {
                 Box::pin(std::future::ready(Ok(())))
             })));
         }
+        if let Some(script) = &self.ui_script {
+            self.register_ui_script(r, script)?;
+        }
         Ok(())
+    }
+
+    fn register_ui_script(
+        &self,
+        r: &mut ovo_ext::Registrar,
+        script: &TestUiScriptSpec,
+    ) -> Result<(), ovo_ext::ExtensionError> {
+        let Some(log) = self.log.clone() else {
+            return Ok(());
+        };
+        if script.startup_confirm {
+            register_trust_confirm(r, log.clone());
+        }
+        if script.concurrent_on_new {
+            register_replace_dialogs(r, log.clone())?;
+        }
+        if let Some(cmd_name) = &script.flow_command {
+            register_ui_flow_command(r, cmd_name.clone(), log)?;
+        }
+        Ok(())
+    }
+}
+
+async fn run_trust_confirm(
+    ui: Arc<dyn ovo_ext::TrustUi>,
+    log: std::path::PathBuf,
+) -> Result<ovo_ext::TrustDecision, ovo_ext::ExtensionError> {
+    let answer = ui
+        .confirm(ovo_ext::ConfirmRequest {
+            title: "Trust workspace".to_owned(),
+            message: "Allow project config?".to_owned(),
+            timeout: None,
+        })
+        .await;
+    append_json_log(
+        &log,
+        &serde_json::json!({ "event": "project_trust", "confirmed": answer }),
+    );
+    Ok(if answer == Some(true) {
+        ovo_ext::TrustDecision::Yes { remember: false }
+    } else {
+        ovo_ext::TrustDecision::No { remember: false }
+    })
+}
+
+fn register_trust_confirm(r: &mut ovo_ext::Registrar, log: std::path::PathBuf) {
+    r.on(ovo_ext::Handler::ProjectTrust(Box::new(move |event| {
+        Box::pin(run_trust_confirm(Arc::clone(&event.ui), log.clone()))
+    })));
+}
+
+async fn run_replace_dialogs(
+    ui: Arc<dyn ovo_ext::ExtensionUi>,
+    log: std::path::PathBuf,
+    round: usize,
+) -> Result<(), ovo_ext::ExtensionError> {
+    let u1 = Arc::clone(&ui);
+    let u2 = Arc::clone(&ui);
+    let (a1, a2) = futures::join!(
+        u1.input(ovo_ext::InputRequest {
+            title: format!("r{round}-first"),
+            placeholder: None,
+            timeout: None,
+        }),
+        u2.input(ovo_ext::InputRequest {
+            title: format!("r{round}-second"),
+            placeholder: None,
+            timeout: None,
+        }),
+    );
+    append_json_log(
+        &log,
+        &serde_json::json!({
+            "event": "replace_dialogs",
+            "round": round,
+            "first": a1,
+            "second": a2,
+        }),
+    );
+    Ok(())
+}
+
+fn register_replace_dialogs(
+    r: &mut ovo_ext::Registrar,
+    log: std::path::PathBuf,
+) -> Result<(), ovo_ext::ExtensionError> {
+    let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    r.register_command(ovo_ext::Command {
+        name: "replace-dialogs".to_owned(),
+        description: Some("Open two concurrent dialogs on the active UI".to_owned()),
+        handler: Arc::new(move |_args, ctx| {
+            let round = count.fetch_add(1, Ordering::SeqCst);
+            Box::pin(run_replace_dialogs(ctx.ui(), log.clone(), round))
+        }),
+    })
+}
+
+async fn run_ui_flow(
+    ui: Arc<dyn ovo_ext::ExtensionUi>,
+    log: std::path::PathBuf,
+) -> Result<(), ovo_ext::ExtensionError> {
+    ui.notify("interop info".to_owned(), ovo_ext::NotifyKind::Info);
+    ui.set_status("st".to_owned(), Some("working".to_owned()));
+    ui.set_widget(
+        "wg".to_owned(),
+        Some(vec!["row".to_owned()]),
+        Some(ovo_ext::WidgetPlacement::AboveEditor),
+    );
+    ui.set_title("ovo-interop".to_owned());
+    ui.set_editor_text("draft-text".to_owned());
+    let selected = ui
+        .select(ovo_ext::SelectRequest {
+            title: "Choose".to_owned(),
+            options: vec!["one".to_owned(), "two".to_owned()],
+            timeout: Some(std::time::Duration::from_secs(10)),
+        })
+        .await;
+    let input = ui
+        .input(ovo_ext::InputRequest {
+            title: "Enter".to_owned(),
+            placeholder: Some("hint".to_owned()),
+            timeout: Some(std::time::Duration::from_secs(10)),
+        })
+        .await;
+    let edited = ui
+        .editor(ovo_ext::EditorRequest {
+            title: "Write".to_owned(),
+            prefill: Some("seed".to_owned()),
+        })
+        .await;
+    let cancelled = ui
+        .confirm(ovo_ext::ConfirmRequest {
+            title: "Cancel?".to_owned(),
+            message: "Cancel this dialog".to_owned(),
+            timeout: None,
+        })
+        .await;
+    append_json_log(
+        &log,
+        &serde_json::json!({
+            "event": "ui_flow",
+            "selected": selected,
+            "input": input,
+            "edited": edited,
+            "cancelled": cancelled,
+        }),
+    );
+    Ok(())
+}
+
+fn register_ui_flow_command(
+    r: &mut ovo_ext::Registrar,
+    name: String,
+    log: std::path::PathBuf,
+) -> Result<(), ovo_ext::ExtensionError> {
+    r.register_command(ovo_ext::Command {
+        name,
+        description: Some("Exercise all 9 RPC extension UI methods".to_owned()),
+        handler: Arc::new(move |_args, ctx| Box::pin(run_ui_flow(ctx.ui(), log.clone()))),
+    })
+}
+
+fn append_json_log(log: &std::path::Path, record: &serde_json::Value) {
+    if let Ok(line) = ovo_ai::json::to_string(record)
+        && let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)
+    {
+        drop(writeln!(file, "{line}"));
     }
 }
 
@@ -483,6 +669,7 @@ pub(crate) fn extensions_from_env() -> Result<Vec<Arc<dyn ovo_ext::Extension>>, 
                 kind,
                 flags: ext.flags,
                 tools: ext.tools,
+                ui_script: ext.ui_script,
                 log: spec.log.clone(),
             });
             ext

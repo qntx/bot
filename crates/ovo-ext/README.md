@@ -62,3 +62,16 @@ watch borrows before dispatch. A slow observer can miss intervening errors.
 The deadline is 30 seconds per callback. Expiry drops the pending future and
 rejects results at or after the deadline. Linked code must yield cooperatively.
 Keep ids and declaration names public and keep payloads out of diagnostics.
+
+## Context, tools, and UI
+
+Slash command handlers receive a generation-bound `CommandContext`, and
+lifecycle hooks can inspect `ExtensionContext`. Calls made after a session
+has been replaced or closed fail with `ExtensionError::StaleContext`.
+Extensions can register tools via `Registrar::register_tool`, replace dynamic
+tool definitions with `ExtensionContext::replace_tools`, and intercept calls
+with `before_tool_call` / `after_tool_call` and `prepare_loadout`.
+
+Interactive dialogs and notifications go through `ExtensionUi` (and restricted
+`TrustUi` during `project_trust`). Print and JSON modes install `NoopUi`
+(`has_ui() == false`). RPC mode supplies a duplex stdin/stdout bridge.

@@ -851,10 +851,146 @@ async function runSessionRoundTrip(
   };
 }
 
+async function runExtensionUiInterop(
+  ovoBin: string,
+  workRoot: string,
+): Promise<Record<string, unknown>> {
+  const spawnedPids: number[] = [];
+  const dir = join(workRoot, "ext-ui");
+  const { work, env } = prepareEnv(dir);
+  mkdirSync(join(work, ".agents", "skills"), { recursive: true });
+  const logPath = join(dir, "ext-log.jsonl");
+  const extSpecPath = join(dir, "ext.json");
+  writeFileSync(
+    extSpecPath,
+    JSON.stringify({
+      log: logPath,
+      extensions: [
+        {
+          id: "rpc-ui-interop",
+          ui_script: {
+            startup_confirm: true,
+            concurrent_on_new: true,
+            flow_command: "ui-flow",
+          },
+        },
+      ],
+    }),
+  );
+
+  const child = spawn(ovoBin, ["--mode", "rpc"], {
+    cwd: work,
+    env: { ...env, OVO_TEST_FAUX_EXTENSIONS: extSpecPath },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  if (typeof child.pid === "number") {
+    spawnedPids.push(child.pid);
+  }
+  const client = toOvoClient(child);
+  const methodsSeen: string[] = [];
+  const idsSeen = new Set<string>();
+  const deferredReplacement: Array<{ id: string; title: string }> = [];
+  let unmatchedSent = false;
+
+  const unsubscribe = client.onExtensionUi((req) => {
+    assert.ok(!idsSeen.has(req.id), `duplicate extension UI id: ${req.id}`);
+    idsSeen.add(req.id);
+    methodsSeen.push(req.method);
+    if (req.method === "confirm" && req.title === "Trust workspace") {
+      void client.respondExtensionUi({
+        type: "extension_ui_response",
+        id: req.id,
+        confirmed: true,
+      });
+    } else if (req.method === "select") {
+      if (!unmatchedSent) {
+        unmatchedSent = true;
+        void client.respondExtensionUi({
+          type: "extension_ui_response",
+          id: "00000000-0000-4000-8000-000000000000",
+          value: "ghost",
+        });
+      }
+      void client.respondExtensionUi({ type: "extension_ui_response", id: req.id, value: "two" });
+      void client.respondExtensionUi({
+        type: "extension_ui_response",
+        id: req.id,
+        value: "duplicate",
+      });
+    } else if (req.method === "input" && req.title === "Enter") {
+      void client.respondExtensionUi({ type: "extension_ui_response", id: req.id, value: "typed" });
+    } else if (req.method === "editor") {
+      void client.respondExtensionUi({
+        type: "extension_ui_response",
+        id: req.id,
+        value: "edited",
+      });
+    } else if (req.method === "confirm" && req.title === "Cancel?") {
+      void client.respondExtensionUi({
+        type: "extension_ui_response",
+        id: req.id,
+        cancelled: true,
+      });
+    } else if (req.method === "input" && req.title.startsWith("r")) {
+      deferredReplacement.push({ id: req.id, title: req.title });
+      if (deferredReplacement.length === 2) {
+        // Answer in reverse order (#2 before #1).
+        const [first, second] = deferredReplacement;
+        if (second !== undefined && first !== undefined) {
+          void client.respondExtensionUi({
+            type: "extension_ui_response",
+            id: second.id,
+            value: `rev-${second.title}`,
+          });
+          void client.respondExtensionUi({
+            type: "extension_ui_response",
+            id: first.id,
+            value: `rev-${first.title}`,
+          });
+        }
+      }
+    }
+  });
+
+  try {
+    const state = await client.getState();
+    assert.ok(state.sessionId.length > 0);
+    const flowEvents = await client.promptAndWait("/ui-flow");
+    assert.deepEqual(flowEvents, []);
+    const replaced = await client.newSession();
+    assert.equal(replaced.cancelled, false);
+    const concurrentEvents = await client.promptAndWait("/replace-dialogs");
+    assert.deepEqual(concurrentEvents, []);
+  } finally {
+    unsubscribe();
+    await client.close();
+    if (child.exitCode === null) {
+      await once(child, "exit");
+    }
+  }
+
+  const logLines = readFileSync(logPath, "utf8")
+    .trim()
+    .split("\n")
+    .filter((line) => line.length > 0)
+    .map((line) => parseJsonObject(line));
+  const survivingPids = await waitForPidsDead(spawnedPids);
+
+  return {
+    ok: true,
+    survivingPids,
+    methodsSeen,
+    uniqueIdCount: idsSeen.size,
+    records: logLines,
+  };
+}
+
 if (mode === "rpc-all") {
   console.log(JSON.stringify(await runRpcAll(ovoBin, workRoot)));
 } else if (mode === "session-round-trip") {
   console.log(JSON.stringify(await runSessionRoundTrip(ovoBin, workRoot)));
+} else if (mode === "extension-ui") {
+  console.log(JSON.stringify(await runExtensionUiInterop(ovoBin, workRoot)));
 } else {
   throw new Error(`unknown driver mode: ${mode}`);
 }

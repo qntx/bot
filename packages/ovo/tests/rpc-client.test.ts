@@ -191,6 +191,18 @@ async function roundTrip<T>(
   return pending;
 }
 
+function recordUntilEditorText(
+  uiRequests: Array<Record<string, unknown>>,
+  getUnsubscribe: () => () => void,
+): (request: Extract<Record<string, unknown>, { method?: string }>) => void {
+  return (request) => {
+    uiRequests.push(request);
+    if (request["method"] === "set_editor_text") {
+      getUnsubscribe()();
+    }
+  };
+}
+
 function recordUntilAgentStart(
   events: JsonSessionEvent[],
   getUnsubscribe: () => () => void,
@@ -1434,5 +1446,176 @@ describe("OvoRpcClient", () => {
     );
     expect(inbound.readable.locked).toBe(false);
     expect(outbound.writable.locked).toBe(false);
+  });
+
+  /// parity: RPC-EXT-UI
+  test("routes_extension_ui_without_command_waiters", async () => {
+    const h = createHarness();
+    const uiRequests: Array<Record<string, unknown>> = [];
+    const events: JsonSessionEvent[] = [];
+    const unsubscribeEvents = h.client.onEvent((event) => events.push(event));
+    let unsubscribeUi = (): void => undefined;
+    unsubscribeUi = h.client.onExtensionUi(recordUntilEditorText(uiRequests, () => unsubscribeUi));
+
+    const frames = [
+      {
+        type: "extension_ui_request",
+        id: "u1",
+        method: "select",
+        title: "Pick",
+        options: ["a", "b"],
+        timeout: 1000,
+      },
+      {
+        type: "extension_ui_request",
+        id: "u2",
+        method: "confirm",
+        title: "Ok?",
+        message: "Proceed",
+      },
+      {
+        type: "extension_ui_request",
+        id: "u3",
+        method: "input",
+        title: "Name",
+        placeholder: "you",
+        timeout: 500,
+      },
+      { type: "extension_ui_request", id: "u4", method: "editor", title: "Edit", prefill: "hello" },
+      {
+        type: "extension_ui_request",
+        id: "u5",
+        method: "notify",
+        message: "Heads up",
+        notifyType: "warning",
+      },
+      {
+        type: "extension_ui_request",
+        id: "u6",
+        method: "setStatus",
+        statusKey: "k",
+        statusText: "v",
+      },
+      {
+        type: "extension_ui_request",
+        id: "u7",
+        method: "setWidget",
+        widgetKey: "w",
+        widgetLines: ["l1"],
+        widgetPlacement: "aboveEditor",
+      },
+      { type: "extension_ui_request", id: "u8", method: "setTitle", title: "Title" },
+      { type: "extension_ui_request", id: "u9", method: "set_editor_text", text: "draft" },
+      { type: "extension_ui_request", id: "u10", method: "setTitle", title: "After unsubscribe" },
+    ];
+    for (const frame of frames) {
+      // oxlint-disable-next-line no-await-in-loop -- preserve wire order
+      await h.sendJson(frame);
+    }
+
+    const statePromise = h.client.getState();
+    await roundTrip(h, statePromise, { type: "get_state", id: "req_1" }, STATE);
+
+    expect(uiRequests).toHaveLength(9);
+    expect(uiRequests.map((req) => req["method"])).toStrictEqual([
+      "select",
+      "confirm",
+      "input",
+      "editor",
+      "notify",
+      "setStatus",
+      "setWidget",
+      "setTitle",
+      "set_editor_text",
+    ]);
+    expect(events).toStrictEqual([]);
+
+    // respondExtensionUi resolves on write with no server ack and no command id.
+    const r1 = h.client.respondExtensionUi({ type: "extension_ui_response", id: "u1", value: "a" });
+    await expect(h.readCommand()).resolves.toStrictEqual({
+      type: "extension_ui_response",
+      id: "u1",
+      value: "a",
+    });
+    await r1;
+    const r2 = h.client.respondExtensionUi({
+      type: "extension_ui_response",
+      id: "u2",
+      confirmed: true,
+    });
+    await expect(h.readCommand()).resolves.toStrictEqual({
+      type: "extension_ui_response",
+      id: "u2",
+      confirmed: true,
+    });
+    await r2;
+    const r3 = h.client.respondExtensionUi({
+      type: "extension_ui_response",
+      id: "u3",
+      cancelled: true,
+    });
+    await expect(h.readCommand()).resolves.toStrictEqual({
+      type: "extension_ui_response",
+      id: "u3",
+      cancelled: true,
+    });
+    await r3;
+
+    // Invalid response payloads reject locally without writing.
+    await expect(
+      h.client.respondExtensionUi({
+        type: "extension_ui_response",
+        id: "u1",
+        cancelled: false,
+      } as never),
+    ).rejects.toThrow(TypeError);
+
+    // UI frames never enter waitForIdle / collectEvents / promptAndWait.
+    const collected = h.client.collectEvents();
+    await h.sendJson({
+      type: "extension_ui_request",
+      id: "u11",
+      method: "setTitle",
+      title: "ignored",
+    });
+    await h.sendJson({ type: "agent_settled", aborted: false });
+    await expect(collected).resolves.toStrictEqual([{ type: "agent_settled", aborted: false }]);
+
+    unsubscribeEvents();
+    await h.client.close();
+    await expect(
+      h.client.respondExtensionUi({ type: "extension_ui_response", id: "u1", value: "late" }),
+    ).rejects.toThrow("RPC client closed");
+
+    // Invalid extension_ui_request terminates the client with Invalid RPC record.
+    const bad = createHarness();
+    const pending = captureRejection(bad.client.getState());
+    await bad.readCommand();
+    await bad.sendJson({ type: "extension_ui_request", id: "bad", method: "unknown" });
+    await expect(pending).resolves.toBe("Invalid RPC record");
+    await bad.client.close();
+  });
+
+  test("prioritizes respondExtensionUi ahead of queued commands under backpressure", async () => {
+    const g = gatedCommands();
+    await vi.waitFor(() => expect(g.started).toHaveBeenCalledTimes(1));
+    const uiReply = g.client.respondExtensionUi({
+      type: "extension_ui_response",
+      id: "u-prio",
+      confirmed: true,
+    });
+    g.release();
+    await uiReply;
+    await vi.waitFor(() => expect(g.writes.length).toBeGreaterThanOrEqual(3));
+    const parsed = g.writes.map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(parsed[0]).toMatchObject({ type: "get_state" });
+    expect(parsed[1]).toStrictEqual({
+      type: "extension_ui_response",
+      id: "u-prio",
+      confirmed: true,
+    });
+    expect(parsed[2]).toMatchObject({ type: "set_session_name" });
+    await g.client.close();
+    await g.results;
   });
 });

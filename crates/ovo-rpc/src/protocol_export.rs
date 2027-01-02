@@ -26,6 +26,7 @@ use specta::{Format, FormatError, Type, Types};
 use specta_typescript::Typescript;
 
 use crate::protocol::{PromptDisposition, QueuedInputDisposition};
+use crate::ui::{RpcNotifyType, RpcWidgetPlacement};
 
 /// Errors returned when rendering the RPC protocol TypeScript bindings.
 #[derive(Debug, thiserror::Error)]
@@ -185,6 +186,8 @@ pub fn render_protocol_types() -> Result<String, ProtocolExportError> {
     let types = Types::default()
         .register::<RpcCommand>()
         .register::<RpcResponse>()
+        .register::<RpcExtensionUiRequest>()
+        .register::<RpcExtensionUiResponse>()
         .register::<RpcSessionState>()
         .register::<RpcSlashCommand>()
         .register::<RpcTreeNode>()
@@ -1035,6 +1038,154 @@ literal_type!(
 literal_type!(LiteralCommandSetSessionName, "\"set_session_name\"");
 literal_type!(LiteralCommandGetMessages, "\"get_messages\"");
 literal_type!(LiteralCommandGetCommands, "\"get_commands\"");
+literal_type!(LiteralExtensionUiRequest, "\"extension_ui_request\"");
+literal_type!(LiteralExtensionUiResponse, "\"extension_ui_response\"");
+literal_type!(LiteralUiSelect, "\"select\"");
+literal_type!(LiteralUiConfirm, "\"confirm\"");
+literal_type!(LiteralUiInput, "\"input\"");
+literal_type!(LiteralUiEditor, "\"editor\"");
+literal_type!(LiteralUiNotify, "\"notify\"");
+literal_type!(LiteralUiSetStatus, "\"setStatus\"");
+literal_type!(LiteralUiSetWidget, "\"setWidget\"");
+literal_type!(LiteralUiSetTitle, "\"setTitle\"");
+literal_type!(LiteralUiSetEditorText, "\"set_editor_text\"");
+
+/// Wire schema for `RpcExtensionUiRequest` (all 9 extension UI methods).
+#[derive(Serialize, Type)]
+#[serde(untagged)]
+#[allow(dead_code, reason = "wire schema definition for specta export")]
+enum RpcExtensionUiRequest {
+    Select {
+        #[specta(type = LiteralExtensionUiRequest)]
+        r#type: (),
+        id: String,
+        #[specta(type = LiteralUiSelect)]
+        method: (),
+        title: String,
+        options: Vec<String>,
+        #[specta(optional, type = u64)]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        timeout: Option<u64>,
+    },
+    Confirm {
+        #[specta(type = LiteralExtensionUiRequest)]
+        r#type: (),
+        id: String,
+        #[specta(type = LiteralUiConfirm)]
+        method: (),
+        title: String,
+        message: String,
+        #[specta(optional, type = u64)]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        timeout: Option<u64>,
+    },
+    Input {
+        #[specta(type = LiteralExtensionUiRequest)]
+        r#type: (),
+        id: String,
+        #[specta(type = LiteralUiInput)]
+        method: (),
+        title: String,
+        #[specta(optional, type = String)]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        placeholder: Option<String>,
+        #[specta(optional, type = u64)]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        timeout: Option<u64>,
+    },
+    Editor {
+        #[specta(type = LiteralExtensionUiRequest)]
+        r#type: (),
+        id: String,
+        #[specta(type = LiteralUiEditor)]
+        method: (),
+        title: String,
+        #[specta(optional, type = String)]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        prefill: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Notify {
+        #[specta(type = LiteralExtensionUiRequest)]
+        r#type: (),
+        id: String,
+        #[specta(type = LiteralUiNotify)]
+        method: (),
+        message: String,
+        #[specta(optional, type = RpcNotifyType)]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        notify_type: Option<RpcNotifyType>,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetStatus {
+        #[specta(type = LiteralExtensionUiRequest)]
+        r#type: (),
+        id: String,
+        #[specta(type = LiteralUiSetStatus)]
+        method: (),
+        status_key: String,
+        #[specta(optional, type = String)]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        status_text: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetWidget {
+        #[specta(type = LiteralExtensionUiRequest)]
+        r#type: (),
+        id: String,
+        #[specta(type = LiteralUiSetWidget)]
+        method: (),
+        widget_key: String,
+        #[specta(optional, type = Vec<String>)]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        widget_lines: Option<Vec<String>>,
+        #[specta(optional, type = RpcWidgetPlacement)]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        widget_placement: Option<RpcWidgetPlacement>,
+    },
+    SetTitle {
+        #[specta(type = LiteralExtensionUiRequest)]
+        r#type: (),
+        id: String,
+        #[specta(type = LiteralUiSetTitle)]
+        method: (),
+        title: String,
+    },
+    SetEditorText {
+        #[specta(type = LiteralExtensionUiRequest)]
+        r#type: (),
+        id: String,
+        #[specta(type = LiteralUiSetEditorText)]
+        method: (),
+        text: String,
+    },
+}
+
+/// Wire schema for `RpcExtensionUiResponse` (all 3 dialog answer variants).
+#[derive(Serialize, Type)]
+#[serde(untagged)]
+#[allow(dead_code, reason = "wire schema definition for specta export")]
+enum RpcExtensionUiResponse {
+    Value {
+        #[specta(type = LiteralExtensionUiResponse)]
+        r#type: (),
+        id: String,
+        value: String,
+    },
+    Confirmed {
+        #[specta(type = LiteralExtensionUiResponse)]
+        r#type: (),
+        id: String,
+        confirmed: bool,
+    },
+    Cancelled {
+        #[specta(type = LiteralExtensionUiResponse)]
+        r#type: (),
+        id: String,
+        #[specta(type = LiteralTrue)]
+        cancelled: (),
+    },
+}
 
 #[derive(Serialize, Type)]
 #[allow(dead_code, reason = "wire schema definition for specta export")]

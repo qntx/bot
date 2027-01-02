@@ -114,10 +114,12 @@ impl Host {
     async fn run(self, input: impl AsyncRead + Unpin, output: Output, expected: u8) -> Vec<String> {
         let mut errors = Vec::new();
         let code = Box::pin(run_rpc_mode(
-            std::future::ready(Startup::Session(
-                self.runtime,
-                ovo_rpc::rpc::CatalogStartup::RestoreOnly,
-            )),
+            |_| {
+                std::future::ready(Startup::Session(
+                    self.runtime,
+                    ovo_rpc::rpc::CatalogStartup::RestoreOnly,
+                ))
+            },
             self.executor,
             tokio::runtime::Handle::current(),
             input,

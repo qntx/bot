@@ -188,7 +188,7 @@ mod tests {
         // Any attempted write fails.
         let (done, output) = oneshot::channel();
         let server = Box::pin(run_rpc_mode(
-            startup,
+            |_| startup,
             Arc::new(LocalExecutor::new()),
             tokio::runtime::Handle::current(),
             tokio::io::empty(),
@@ -711,7 +711,7 @@ mod tests {
         let (client, input) = tokio::io::duplex(32);
         let (ready, startup) = oneshot::channel();
         let mut server = std::pin::pin!(run_rpc_mode(
-            async {
+            |_| async {
                 Startup::Session(
                     startup.await.expect("ready"),
                     ovo_rpc::rpc::CatalogStartup::Refresh,

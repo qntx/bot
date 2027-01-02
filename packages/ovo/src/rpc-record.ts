@@ -458,15 +458,170 @@ const dataChecks: { [K in Command]: Check<RpcData<K>> } = {
   }),
 };
 
+const nonEmptyString = (v: unknown): v is string => typeof v === "string" && v.length > 0;
+const notifyType = oneOf("info", "warning", "error");
+const widgetPlacement = oneOf("aboveEditor", "belowEditor");
+
+function strictFields<T extends Record<string, unknown>>(
+  requiredType: string,
+  fields: Fields<T>,
+): Check<T> {
+  const matches = shape<T>(fields);
+  return (v): v is T =>
+    matches(v) &&
+    v["type"] === requiredType &&
+    Object.keys(v).every((key) => Object.hasOwn(fields, key));
+}
+
+const uiRequestChecks: Record<string, Check<Wire.RpcExtensionUiRequest>> = {
+  select: strictFields<Extract<Wire.RpcExtensionUiRequest, { method: "select" }>>(
+    "extension_ui_request",
+    {
+      type: oneOf("extension_ui_request"),
+      id: nonEmptyString,
+      method: oneOf("select"),
+      title: string,
+      options: list(string),
+      timeout: either(absent, count),
+    },
+  ),
+  confirm: strictFields<Extract<Wire.RpcExtensionUiRequest, { method: "confirm" }>>(
+    "extension_ui_request",
+    {
+      type: oneOf("extension_ui_request"),
+      id: nonEmptyString,
+      method: oneOf("confirm"),
+      title: string,
+      message: string,
+      timeout: either(absent, count),
+    },
+  ),
+  input: strictFields<Extract<Wire.RpcExtensionUiRequest, { method: "input" }>>(
+    "extension_ui_request",
+    {
+      type: oneOf("extension_ui_request"),
+      id: nonEmptyString,
+      method: oneOf("input"),
+      title: string,
+      placeholder: either(absent, string),
+      timeout: either(absent, count),
+    },
+  ),
+  editor: strictFields<Extract<Wire.RpcExtensionUiRequest, { method: "editor" }>>(
+    "extension_ui_request",
+    {
+      type: oneOf("extension_ui_request"),
+      id: nonEmptyString,
+      method: oneOf("editor"),
+      title: string,
+      prefill: either(absent, string),
+    },
+  ),
+  notify: strictFields<Extract<Wire.RpcExtensionUiRequest, { method: "notify" }>>(
+    "extension_ui_request",
+    {
+      type: oneOf("extension_ui_request"),
+      id: nonEmptyString,
+      method: oneOf("notify"),
+      message: string,
+      notifyType: either(absent, notifyType),
+    },
+  ),
+  setStatus: strictFields<Extract<Wire.RpcExtensionUiRequest, { method: "setStatus" }>>(
+    "extension_ui_request",
+    {
+      type: oneOf("extension_ui_request"),
+      id: nonEmptyString,
+      method: oneOf("setStatus"),
+      statusKey: string,
+      statusText: either(absent, string),
+    },
+  ),
+  setWidget: strictFields<Extract<Wire.RpcExtensionUiRequest, { method: "setWidget" }>>(
+    "extension_ui_request",
+    {
+      type: oneOf("extension_ui_request"),
+      id: nonEmptyString,
+      method: oneOf("setWidget"),
+      widgetKey: string,
+      widgetLines: either(absent, list(string)),
+      widgetPlacement: either(absent, widgetPlacement),
+    },
+  ),
+  setTitle: strictFields<Extract<Wire.RpcExtensionUiRequest, { method: "setTitle" }>>(
+    "extension_ui_request",
+    {
+      type: oneOf("extension_ui_request"),
+      id: nonEmptyString,
+      method: oneOf("setTitle"),
+      title: string,
+    },
+  ),
+  set_editor_text: strictFields<Extract<Wire.RpcExtensionUiRequest, { method: "set_editor_text" }>>(
+    "extension_ui_request",
+    {
+      type: oneOf("extension_ui_request"),
+      id: nonEmptyString,
+      method: oneOf("set_editor_text"),
+      text: string,
+    },
+  ),
+};
+
+function isExtensionUiRequest(v: unknown): v is Wire.RpcExtensionUiRequest {
+  if (!record(v) || v["type"] !== "extension_ui_request" || !string(v["method"])) {
+    return false;
+  }
+  const check = Object.hasOwn(uiRequestChecks, v["method"])
+    ? uiRequestChecks[v["method"]]
+    : undefined;
+  return check?.(v) === true;
+}
+
+const uiResponseValue = strictFields<Extract<Wire.RpcExtensionUiResponse, { value: string }>>(
+  "extension_ui_response",
+  {
+    type: oneOf("extension_ui_response"),
+    id: nonEmptyString,
+    value: string,
+  },
+);
+const uiResponseConfirmed = strictFields<
+  Extract<Wire.RpcExtensionUiResponse, { confirmed: boolean }>
+>("extension_ui_response", {
+  type: oneOf("extension_ui_response"),
+  id: nonEmptyString,
+  confirmed: bool,
+});
+const uiResponseCancelled = strictFields<Extract<Wire.RpcExtensionUiResponse, { cancelled: true }>>(
+  "extension_ui_response",
+  {
+    type: oneOf("extension_ui_response"),
+    id: nonEmptyString,
+    cancelled: (v): v is true => v === true,
+  },
+);
+
+export function isExtensionUiResponse(v: unknown): v is Wire.RpcExtensionUiResponse {
+  return uiResponseValue(v) || uiResponseConfirmed(v) || uiResponseCancelled(v);
+}
+
 type Envelope =
   | Wire.JsonSessionEvent
+  | Wire.RpcExtensionUiRequest
   | ({ type: "response"; id: string; command: string } & (
       | { success: false; error: string }
       | { success: true; data?: unknown }
     ));
 
 export function isEnvelope(v: unknown): v is Envelope {
-  if (!record(v) || v["type"] !== "response") {
+  if (!record(v)) {
+    return false;
+  }
+  if (v["type"] === "extension_ui_request") {
+    return isExtensionUiRequest(v);
+  }
+  if (v["type"] !== "response") {
     return event(v);
   }
   return (

@@ -4,7 +4,7 @@
 
 mod owner;
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::io::Write;
 use std::sync::Arc;
 
@@ -12,6 +12,7 @@ use futures::future::BoxFuture;
 use futures::stream::FuturesUnordered;
 use futures::{FutureExt as _, Stream, StreamExt as _, TryFutureExt as _};
 use ovo_ai::models::{ModelsRefreshOptions, ModelsRefreshResult};
+use ovo_ext::ExtensionUi;
 use ovo_harness::{AgentSession, AgentSessionRuntime, SessionEvent, SessionEvents};
 use ovo_tools::LocalExecutor;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
@@ -22,6 +23,7 @@ use self::owner::{Owner, Transition};
 use crate::jsonl::{JsonlEncoder, JsonlLines};
 use crate::output::{StdoutWriteError, StdoutWriter};
 use crate::protocol::{Control, Decoded, Output, Replacement, Replies, Request, StartPhase};
+use crate::ui::{RpcUiHost, UiOutbound, create_ui_bridge};
 
 /// Signals that initiate RPC shutdown.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -80,9 +82,136 @@ const MAX_IN_FLIGHT: usize = 256;
 
 type Handler = BoxFuture<'static, Result<Option<Control>, ovo_ai::json::JsonError>>;
 
+struct LazyWriter {
+    output: Option<Box<dyn Write + Send>>,
+    writer: Option<StdoutWriter>,
+}
+
+impl LazyWriter {
+    fn new(output: Box<dyn Write + Send>) -> Self {
+        Self {
+            output: Some(output),
+            writer: None,
+        }
+    }
+
+    fn ensure_started(
+        &mut self,
+        handle: &tokio::runtime::Handle,
+    ) -> Result<&mut StdoutWriter, RpcError> {
+        if self.writer.is_none() {
+            let output = self.output.take().ok_or(RpcError::Closed)?;
+            self.writer = Some(StdoutWriter::spawn(output, handle)?);
+        }
+        self.writer.as_mut().ok_or(RpcError::Closed)
+    }
+
+    fn has_pending(&self) -> bool {
+        self.writer.as_ref().is_some_and(StdoutWriter::has_pending)
+    }
+
+    async fn drain(&mut self) -> Result<(), StdoutWriteError> {
+        if let Some(writer) = &mut self.writer {
+            writer.drain().await?;
+        }
+        Ok(())
+    }
+
+    async fn finish_if_started(self) -> Result<(), StdoutWriteError> {
+        if let Some(writer) = self.writer {
+            writer.finish().await?;
+        }
+        Ok(())
+    }
+}
+
+struct RpcInput<R> {
+    reader: R,
+    lines: JsonlLines,
+    buf: Box<[u8; 8192]>,
+    eof: bool,
+    buffered: VecDeque<Decoded>,
+    overflow: VecDeque<Output>,
+    overloaded: bool,
+}
+
+impl<R: AsyncRead + Unpin> RpcInput<R> {
+    fn new(reader: R) -> Self {
+        Self {
+            reader,
+            lines: JsonlLines::default(),
+            buf: Box::new([0; 8192]),
+            eof: false,
+            buffered: VecDeque::new(),
+            overflow: VecDeque::new(),
+            overloaded: false,
+        }
+    }
+
+    fn push_overflow(&mut self, record: String) {
+        if self.overflow.len() < MAX_IN_FLIGHT {
+            self.overflow.push_back(Output::Reply(record));
+        } else {
+            self.overloaded = true;
+        }
+    }
+
+    fn push_decoded(
+        &mut self,
+        decoded: Decoded,
+        ui: &RpcUiHost,
+        max_buffered: Option<usize>,
+    ) -> Result<(), RpcError> {
+        let other = match decoded {
+            Decoded::UiResponse(response) => {
+                ui.respond(response);
+                return Ok(());
+            }
+            Decoded::Ignore => return Ok(()),
+            other => other,
+        };
+        if max_buffered.is_none_or(|cap| self.buffered.len() < cap) {
+            self.buffered.push_back(other);
+            return Ok(());
+        }
+        let record = match other {
+            Decoded::Run(request) => request.busy()?,
+            Decoded::Replace(replacement) => replacement.busy()?,
+            Decoded::Reject(record) => record,
+            Decoded::UiResponse(_) | Decoded::Ignore => return Ok(()),
+        };
+        self.push_overflow(record);
+        Ok(())
+    }
+
+    async fn read_step(
+        &mut self,
+        ui: &RpcUiHost,
+        max_buffered: Option<usize>,
+    ) -> Result<(), RpcError> {
+        let count = self.reader.read(self.buf.as_mut_slice()).await?;
+        if count == 0 {
+            self.eof = true;
+            if let Some(line) = std::mem::take(&mut self.lines).finish() {
+                let decoded = Request::decode(line)?;
+                self.push_decoded(decoded, ui, max_buffered)?;
+            }
+            ui.close();
+            return Ok(());
+        }
+        let batch = self.lines.push(self.buf.split_at(count).0);
+        for line in batch {
+            let decoded = Request::decode(line)?;
+            self.push_decoded(decoded, ui, max_buffered)?;
+        }
+        Ok(())
+    }
+}
+
 struct Dispatcher {
     owner: Owner,
     session: Arc<AgentSession>,
+    ui: RpcUiHost,
     stop: Option<watch::Sender<()>>,
     refresh: Option<tokio_util::sync::DropGuard>,
     pending: FuturesUnordered<Handler>,
@@ -93,9 +222,10 @@ struct Dispatcher {
 impl Dispatcher {
     // Admission is paused here, but the forwarder keeps draining through
     // abort, persistence and the last event of the outgoing session.
-    async fn replace(
+    async fn replace<R: AsyncRead + Unpin>(
         &mut self,
         command: Replacement,
+        input: &mut RpcInput<R>,
         replies: &mut Replies,
     ) -> Result<String, RpcError> {
         self.owner
@@ -107,6 +237,10 @@ impl Dispatcher {
             let change = tokio::select! {
                 biased;
                 change = self.owner.transitions.recv() => change.ok_or(RpcError::Runtime)?,
+                read = input.read_step(&self.ui, Some(MAX_IN_FLIGHT)), if !input.eof && !input.overloaded => {
+                    read?;
+                    continue;
+                }
                 Some(result) = self.pending.next() => {
                     let reservation = result?;
                     if let Some(kind) = reservation { self.reserved.remove(&kind); }
@@ -123,6 +257,7 @@ impl Dispatcher {
                     let stop = self.stop.take().ok_or(RpcError::Closed)?;
                     stop.send_replace(());
                     self.session.abort_bash();
+                    self.ui.cancel_all();
                     self.settle().await?;
                     self.reserved.clear();
                     ready.send(()).map_err(|()| RpcError::Runtime)?;
@@ -150,19 +285,26 @@ impl Dispatcher {
 
     // A handler owns either ordinary capacity or its kind's reservation
     // until settlement. Repeated aborts cannot occupy the other kind's slot.
-    async fn admit(
+    async fn admit<R: AsyncRead + Unpin>(
         &mut self,
-        line: Result<String, std::str::Utf8Error>,
+        decoded: Decoded,
+        input: &mut RpcInput<R>,
         replies: &mut Replies,
     ) -> Result<Option<String>, RpcError> {
-        let request = match Request::decode(line)? {
+        let request = match decoded {
+            Decoded::UiResponse(response) => {
+                self.ui.respond(response);
+                return Ok(None);
+            }
             Decoded::Ignore => return Ok(None),
             Decoded::Reject(record) => return Ok(Some(record)),
             Decoded::Run(request) => request,
-            Decoded::Replace(command) => return self.replace(command, replies).await.map(Some),
+            Decoded::Replace(command) => {
+                return self.replace(command, input, replies).await.map(Some);
+            }
         };
         let request = match request.into_extension_command(&self.session) {
-            Ok(command) => return self.replace(command, replies).await.map(Some),
+            Ok(command) => return self.replace(command, input, replies).await.map(Some),
             Err(request) => request,
         };
         // Only queries can safely wait for stdout capacity: no running
@@ -191,17 +333,24 @@ impl Dispatcher {
 
     // Finish decoding this bounded read, including its controls, but
     // never read another batch on overload.
-    async fn admit_batch(
+    async fn drain_buffered<R: AsyncRead + Unpin>(
         &mut self,
-        batch: impl IntoIterator<Item = Result<String, std::str::Utf8Error>>,
+        input: &mut RpcInput<R>,
         replies: &mut Replies,
     ) -> Result<Vec<Output>, RpcError> {
         let mut overflow = Vec::new();
-        for line in batch {
+        while let Some(reply) = input.overflow.pop_front() {
+            match replies.output.try_send(reply) {
+                Ok(()) => {}
+                Err(mpsc::error::TrySendError::Closed(_)) => return Err(RpcError::Closed),
+                Err(mpsc::error::TrySendError::Full(reply)) => overflow.push(reply),
+            }
+        }
+        while let Some(decoded) = input.buffered.pop_front() {
             if self.stop.is_none() {
                 break;
             }
-            let Some(record) = self.admit(line, replies).await? else {
+            let Some(record) = self.admit(decoded, input, replies).await? else {
                 continue;
             };
             match replies.output.try_send(Output::Reply(record)) {
@@ -213,39 +362,35 @@ impl Dispatcher {
         Ok(overflow)
     }
 
-    async fn serve(
+    async fn serve<R: AsyncRead + Unpin>(
         &mut self,
-        input: &mut (impl AsyncRead + Unpin),
+        input: &mut RpcInput<R>,
         replies: &mut Replies,
     ) -> Result<Vec<Output>, RpcError> {
-        let mut lines = JsonlLines::default();
-        let mut bytes = [0; 8192];
         loop {
-            let count = tokio::select! {
+            let overflow = self.drain_buffered(input, replies).await?;
+            if self.stop.is_none() || !overflow.is_empty() || input.overloaded {
+                return Ok(overflow);
+            }
+            if input.eof {
+                return Ok(overflow);
+            }
+            tokio::select! {
                 biased;
-                result = input.read(&mut bytes) => result?,
+                result = input.read_step(&self.ui, None) => result?,
                 Some(result) = self.pending.next() => {
                     let reservation = result?;
                     if let Some(kind) = reservation { self.reserved.remove(&kind); }
-                    continue;
                 }
-                Some(result) = self.queries.next() => { result?; continue; }
-            };
-            if count == 0 {
-                return self.admit_batch(lines.finish(), replies).await;
-            }
-            let overflow = self
-                .admit_batch(lines.push(bytes.split_at(count).0), replies)
-                .await?;
-            if self.stop.is_none() || !overflow.is_empty() {
-                return Ok(overflow);
+                Some(result) = self.queries.next() => result?,
             }
         }
     }
 
-    async fn drive(
+    async fn drive<R: AsyncRead + Unpin>(
         &mut self,
-        input: &mut (impl AsyncRead + Unpin),
+        input: &mut RpcInput<R>,
+        ui_out: UiOutbound,
         writer: &mut StdoutWriter,
         shutdown: &mut watch::Receiver<Option<ShutdownSignal>>,
         mut refresh: Option<InlineRefresh>,
@@ -260,6 +405,8 @@ impl Dispatcher {
         let mut forward = Forwarder {
             events: self.session.subscribe(),
             requests,
+            ui: ui_out,
+            ui_open: true,
             reply: None,
             backlog: 0,
             retrying: false,
@@ -303,13 +450,14 @@ impl Dispatcher {
             report(CATALOG_REFRESH_TIMEOUT_MESSAGE);
         }
         self.refresh = None;
+        self.ui.close();
         forward.events.close();
         let failed = self.stop.take().is_none();
         self.session.abort_bash();
         let Some(overflow) = stopped? else {
             return Ok(None);
         };
-        let overloaded = !overflow.is_empty();
+        let overloaded = !overflow.is_empty() || input.overloaded;
         let finish = async move {
             for reply in overflow {
                 replies
@@ -346,6 +494,8 @@ struct Forwarder {
     session: Arc<AgentSession>,
     events: SessionEvents,
     requests: mpsc::Receiver<Output>,
+    ui: UiOutbound,
+    ui_open: bool,
     reply: Option<Output>,
     backlog: usize,
     retrying: bool,
@@ -375,10 +525,23 @@ impl Forwarder {
             } else {
                 tokio::select! {
                     biased;
+                    frame = self.ui.recv(), if self.ui_open => {
+                        if let Some(frame) = frame {
+                            writer.submit_drained(frame)?;
+                        } else {
+                            self.ui_open = false;
+                        }
+                    }
                     request = self.requests.recv() => {
                         self.reply = request;
                         self.backlog = self.events.size_hint().0;
-                        if self.reply.is_none() && self.backlog == 0 { return Ok(()); }
+                        if self.reply.is_none() && self.backlog == 0 {
+                            while let Some(frame) = self.ui.try_recv() {
+                                writer.drain().await?;
+                                writer.submit_drained(frame)?;
+                            }
+                            return Ok(());
+                        }
                     }
                     Some(event) = self.events.next() => {
                         self.submit_event(writer, &event, report)?;
@@ -558,19 +721,187 @@ pub enum Startup {
     Listing(String),
 }
 
+async fn dispose_after_startup_error(startup: impl Future<Output = Startup>) {
+    if let Startup::Session(runtime, _) = startup.await {
+        runtime.dispose().await;
+    }
+}
+
+async fn drive_startup<F, R>(
+    startup: F,
+    ui_host: &RpcUiHost,
+    ui_out: &mut UiOutbound,
+    input: &mut RpcInput<R>,
+    writer: &mut LazyWriter,
+    shutdown: &mut watch::Receiver<Option<ShutdownSignal>>,
+    handle: &tokio::runtime::Handle,
+) -> Result<Startup, RpcError>
+where
+    F: Future<Output = Startup>,
+    R: AsyncRead + Unpin,
+{
+    let mut startup_fut = std::pin::pin!(startup);
+    let mut shutdown_seen = shutdown.borrow().is_some();
+    if shutdown_seen {
+        ui_host.close();
+    }
+    loop {
+        tokio::select! {
+            biased;
+            result = &mut startup_fut => return Ok(result),
+            Ok(()) = shutdown.changed(), if !shutdown_seen => {
+                shutdown_seen = true;
+                ui_host.close();
+            }
+            drain = writer.drain(), if writer.has_pending() => {
+                if let Err(err) = drain {
+                    ui_host.close();
+                    dispose_after_startup_error(startup_fut).await;
+                    return Err(RpcError::Write(err));
+                }
+            }
+            Some(frame) = ui_out.recv(), if !writer.has_pending() => {
+                let started = match writer.ensure_started(handle) {
+                    Ok(started) => started,
+                    Err(err) => {
+                        ui_host.close();
+                        dispose_after_startup_error(startup_fut).await;
+                        return Err(err);
+                    }
+                };
+                if let Err(err) = started.submit_drained(frame) {
+                    ui_host.close();
+                    dispose_after_startup_error(startup_fut).await;
+                    return Err(RpcError::Write(err));
+                }
+            }
+            read = input.read_step(ui_host, Some(MAX_IN_FLIGHT)), if !input.eof && !input.overloaded => {
+                if let Err(err) = read {
+                    ui_host.close();
+                    dispose_after_startup_error(startup_fut).await;
+                    return Err(err);
+                }
+            }
+        }
+    }
+}
+
+struct RpcContext<R> {
+    input: RpcInput<R>,
+    writer: LazyWriter,
+    ui_host: RpcUiHost,
+    ui_out: UiOutbound,
+    shutdown: watch::Receiver<Option<ShutdownSignal>>,
+    handle: tokio::runtime::Handle,
+}
+
+async fn run_started<R: AsyncRead + Unpin>(
+    started: Startup,
+    ctx: RpcContext<R>,
+    report: &mut impl FnMut(&str),
+) -> Result<u8, RpcError> {
+    let RpcContext {
+        mut input,
+        mut writer,
+        ui_host,
+        ui_out,
+        mut shutdown,
+        handle,
+    } = ctx;
+    let pending = *shutdown.borrow();
+    if let Some(signal) = pending {
+        ui_host.close();
+        if let Startup::Session(runtime, _) = started {
+            runtime.dispose().await;
+        }
+        if signal != ShutdownSignal::Term {
+            writer.finish_if_started().await?;
+        }
+        return Ok(signal.code());
+    }
+    let service = match started {
+        Startup::Failure => {
+            ui_host.close();
+            writer.finish_if_started().await?;
+            return Ok(1);
+        }
+        Startup::Listing(text) => Service::Listing(text),
+        Startup::Session(runtime, refresh) => Service::Session(runtime, refresh),
+    };
+    let mut active_writer = match writer.ensure_started(&handle) {
+        Ok(_) => writer.writer.take().ok_or(RpcError::Closed)?,
+        Err(error) => {
+            ui_host.close();
+            if let Service::Session(runtime, _) = service {
+                runtime.dispose().await;
+            }
+            return Err(error);
+        }
+    };
+    let service_result = match service {
+        Service::Listing(text) => {
+            ui_host.close();
+            active_writer.write(text).await?;
+            active_writer.drain().await?;
+            None
+        }
+        Service::Session(runtime, refresh) => {
+            let (cancel, inline_refresh) = (refresh == CatalogStartup::Refresh)
+                .then(|| start_inline_refresh(runtime.session()))
+                .unzip();
+            let mut live = Dispatcher {
+                session: Arc::clone(runtime.session()),
+                owner: Owner::start(runtime, handle.clone())?,
+                ui: ui_host,
+                stop: Some(watch::channel(()).0),
+                refresh: cancel,
+                pending: FuturesUnordered::new(),
+                queries: FuturesUnordered::new(),
+                reserved: HashSet::new(),
+            };
+            let stopped = live
+                .drive(
+                    &mut input,
+                    ui_out,
+                    &mut active_writer,
+                    &mut shutdown,
+                    inline_refresh,
+                    report,
+                )
+                .await;
+            // EOF already drained queries. After a signal or pipe failure
+            // no reply can be delivered; don't wait on credential probes.
+            live.queries.clear();
+            // A shell still owns its cancellation, recording and token cleanup.
+            let settled = live.settle().await;
+            live.owner.dispose().await?;
+            report_history_failure(&live.session, report);
+            stopped.and_then(|code| settled.map(|()| code)).transpose()
+        }
+    };
+    drop(input);
+    // EOF owns the outcome once service stops, even if disposal sees one signal.
+    if service_result.is_some() || *shutdown.borrow() != Some(ShutdownSignal::Term) {
+        active_writer.finish().await?;
+    }
+    service_result.unwrap_or_else(|| Ok(shutdown.borrow().map_or(0, ShutdownSignal::code)))
+}
+
 /// Run RPC through startup, service and disposal, returning a process status.
 ///
 /// Supply a Tokio handle, a diagnostic callback and a signal stream connected
-/// to host cleanup. Startup must yield so the loop can observe signals. The CLI
-/// offloads blocking work to Tokio and exits with the returned status. On Unix
-/// it connects the stream to the scoped command runner in `HostOptions`.
+/// to host cleanup. Startup receives an [`ExtensionUi`] wired to the live RPC
+/// streams and must yield so the loop can observe signals and route dialog
+/// responses. The CLI offloads blocking work to Tokio and exits with the
+/// returned status. On Unix it connects the stream to the scoped command runner
+/// in `HostOptions`.
 ///
 /// A queued signal takes priority over [`Startup`], even if it arrives during
 /// the final startup poll. The loop disposes a late session without accepting
 /// requests, discards a late listing and preserves the signal status on late
 /// failure. Neither a startup failure nor an already queued signal starts
-/// the stdout writer or flushes the sink. Without a signal, startup failure
-/// returns 1.
+/// the stdout writer or flushes the sink unless startup already emitted an
+/// extension UI request. Without a signal, startup failure returns 1.
 ///
 /// Session replacements serialize admission. Validation errors leave the
 /// current route live. After retirement the outgoing events drain before the
@@ -593,15 +924,18 @@ pub enum Startup {
 /// A second signal returns its own status immediately, even during startup,
 /// disposal or a blocked write. Bytes already written remain visible and
 /// may form only a prefix of the listing.
-pub async fn run_rpc_mode(
-    startup: impl Future<Output = Startup>,
+pub async fn run_rpc_mode<F>(
+    startup: impl FnOnce(Arc<dyn ExtensionUi>) -> F,
     executor: Arc<LocalExecutor>,
     handle: tokio::runtime::Handle,
-    mut input: impl AsyncRead + Unpin,
+    input: impl AsyncRead + Unpin,
     output: Box<dyn Write + Send>,
     signals: impl Stream<Item = ShutdownSignal> + Unpin,
     mut report: impl FnMut(&str),
-) -> u8 {
+) -> u8
+where
+    F: Future<Output = Startup>,
+{
     let mut signals = signals.fuse().inspect(|_| executor.kill_all());
     let (stop, mut shutdown) = watch::channel(None);
     let mut repeated = std::pin::pin!(
@@ -611,90 +945,54 @@ pub async fn run_rpc_mode(
         }
         .fuse()
     );
+    let (ui_host, mut ui_out, ui) = create_ui_bridge();
+    let mut input = RpcInput::new(input);
+    let mut writer = LazyWriter::new(output);
     // A signal can arrive inside the poll that produces the startup result.
     // Give the same signal owner priority again before committing that result.
     let started = tokio::select! {
         biased;
-        Some(signal) = &mut repeated => return signal.code(),
-        result = startup => result,
+        Some(signal) = &mut repeated => {
+            ui_host.close();
+            return signal.code();
+        }
+        result = drive_startup(
+            startup(ui),
+            &ui_host,
+            &mut ui_out,
+            &mut input,
+            &mut writer,
+            &mut shutdown,
+            &handle,
+        ) => result,
     };
+    let close_on_err = ui_host.clone();
     let run = async {
-        // A startup failure or an already-queued signal never produces
-        // output: skip the writer thread entirely instead of spawning it
-        // only to drop it. A session handed off under a signal is disposed
-        // without accepting requests.
-        let pending = *shutdown.borrow();
-        if let Some(signal) = pending {
-            if let Startup::Session(runtime, _) = started {
-                runtime.dispose().await;
-            }
-            return Ok(signal.code());
-        }
-        let service = match started {
-            Startup::Failure => return Ok(1),
-            Startup::Listing(text) => Service::Listing(text),
-            Startup::Session(runtime, refresh) => Service::Session(runtime, refresh),
-        };
-        let mut writer = match StdoutWriter::spawn(output, &handle) {
-            Ok(writer) => writer,
-            Err(error) => {
-                if let Service::Session(runtime, _) = service {
-                    runtime.dispose().await;
-                }
-                return Err(RpcError::Write(error));
-            }
-        };
-        let service_result = match service {
-            Service::Listing(text) => {
-                writer.write(text).await?;
-                writer.drain().await?;
-                None
-            }
-            Service::Session(runtime, refresh) => {
-                let (cancel, inline_refresh) = (refresh == CatalogStartup::Refresh)
-                    .then(|| start_inline_refresh(runtime.session()))
-                    .unzip();
-                let mut live = Dispatcher {
-                    session: Arc::clone(runtime.session()),
-                    owner: Owner::start(runtime, handle.clone())?,
-                    stop: Some(watch::channel(()).0),
-                    refresh: cancel,
-                    pending: FuturesUnordered::new(),
-                    queries: FuturesUnordered::new(),
-                    reserved: HashSet::new(),
-                };
-                let stopped = live
-                    .drive(
-                        &mut input,
-                        &mut writer,
-                        &mut shutdown,
-                        inline_refresh,
-                        &mut report,
-                    )
-                    .await;
-                // EOF already drained queries. After a signal or pipe failure
-                // no reply can be delivered; don't wait on credential probes.
-                live.queries.clear();
-                // A shell still owns its cancellation, recording and token cleanup.
-                let settled = live.settle().await;
-                live.owner.dispose().await?;
-                report_history_failure(&live.session, &mut report);
-                stopped.and_then(|code| settled.map(|()| code)).transpose()
-            }
-        };
-        drop(input);
-        // EOF owns the outcome once service stops, even if disposal sees one signal.
-        if service_result.is_some() || *shutdown.borrow() != Some(ShutdownSignal::Term) {
-            writer.finish().await?;
-        }
-        service_result.unwrap_or_else(|| Ok(shutdown.borrow().map_or(0, ShutdownSignal::code)))
+        let started = started?;
+        run_started(
+            started,
+            RpcContext {
+                input,
+                writer,
+                ui_host,
+                ui_out,
+                shutdown,
+                handle,
+            },
+            &mut report,
+        )
+        .await
     };
     let code = tokio::select! {
         biased;
-        Some(signal) = repeated => return signal.code(),
+        Some(signal) = repeated => {
+            close_on_err.close();
+            return signal.code();
+        }
         result = run => match result {
             Ok(code) => code,
             Err(error) => {
+                close_on_err.close();
                 report(&error.to_string());
                 1
             }
@@ -726,7 +1024,7 @@ mod tests {
         let code = tokio::time::timeout(
             Duration::from_secs(10),
             run_rpc_mode(
-                async move { startup },
+                |_| async move { startup },
                 executor,
                 tokio::runtime::Handle::current(),
                 tokio::io::empty(),

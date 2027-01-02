@@ -830,6 +830,15 @@ impl ReplacementCommand {
 }
 
 impl Replacement {
+    pub(crate) fn busy(self) -> Result<String, json::JsonError> {
+        RpcResponse {
+            command: &self.name,
+            id: self.id.as_deref(),
+            result: Err("Too many in-flight commands".into()),
+        }
+        .encode()
+    }
+
     pub(crate) async fn execute(
         self,
         runtime: &mut AgentSessionRuntime,
@@ -849,9 +858,31 @@ impl Replacement {
 
 pub(crate) enum Decoded {
     Replace(Replacement),
+    UiResponse(crate::ui::RpcExtensionUiResponse),
     Ignore,
     Reject(String),
     Run(Request),
+}
+
+fn parse_ui_response(
+    fields: &mut HashMap<String, Field>,
+) -> Option<crate::ui::RpcExtensionUiResponse> {
+    let Field::Text(id) = fields.remove("id")? else {
+        return None;
+    };
+    let answer = match (
+        fields.remove("value"),
+        fields.remove("confirmed"),
+        fields.remove("cancelled"),
+    ) {
+        (Some(Field::Text(value)), None, None) => crate::ui::RpcExtensionUiAnswer::Value(value),
+        (None, Some(Field::Flag(confirmed)), None) => {
+            crate::ui::RpcExtensionUiAnswer::Confirmed(confirmed)
+        }
+        (None, None, Some(Field::Flag(true))) => crate::ui::RpcExtensionUiAnswer::Cancelled,
+        _ => return None,
+    };
+    Some(crate::ui::RpcExtensionUiResponse { id, answer })
 }
 
 pub(crate) struct Request {
@@ -896,14 +927,14 @@ impl Request {
         let Some(Field::Text(name)) = fields.remove("type") else {
             return invalid();
         };
+        if name == "extension_ui_response" {
+            return Ok(parse_ui_response(&mut fields).map_or(Decoded::Ignore, Decoded::UiResponse));
+        }
         let id = match fields.remove("id") {
             Some(Field::Text(id)) => Some(id),
             None => None,
             Some(_) => return invalid(),
         };
-        if name == "extension_ui_response" {
-            return Ok(Decoded::Ignore);
-        }
         let replacement = match name.as_str() {
             "new_session" => {
                 optional_text(&name, fields.remove("parentSession")).map(ReplacementCommand::New)
