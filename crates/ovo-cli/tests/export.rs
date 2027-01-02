@@ -8,7 +8,7 @@
 )]
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -315,10 +315,17 @@ fn run_rpc_commands(
         .lines()
         .map(|line| serde_json::from_str(&line.expect("line")).expect("json"))
         .collect();
+    let mut stderr = String::new();
+    child
+        .stderr
+        .take()
+        .expect("stderr")
+        .read_to_string(&mut stderr)
+        .expect("read rpc stderr");
     assert_eq!(
         child.wait().expect("wait rpc").code(),
         Some(0),
-        "rpc child exits 0"
+        "rpc child exits 0 (stderr: {stderr})"
     );
     replies
 }

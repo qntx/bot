@@ -337,6 +337,7 @@ async fn html_snapshot_matches_pi() {
         "Cannot export in-memory session to HTML"
     );
     assert!(!dir.path().join("inmem.html").exists());
+    in_mem_session.close().await;
 
     let store = SessionStore::new(dir.path().join("sessions"), Arc::clone(&sources));
     let unstarted = store
@@ -352,6 +353,7 @@ async fn html_snapshot_matches_pi() {
         "Nothing to export yet - start a conversation first"
     );
     assert!(!dir.path().join("unstarted.html").exists());
+    unstarted_session.close().await;
 
     let mut live_manager = store
         .create(cwd.to_string_lossy().as_ref(), CreateOptions::default())
@@ -389,6 +391,7 @@ async fn html_snapshot_matches_pi() {
         assert!(tool["description"].is_string());
         assert!(tool["parameters"].is_object());
     }
+    live_session.close().await;
 }
 
 fn assert_invalid_session_export(path: &Path, cwd: &Path, content: &str, expect_exact_msg: bool) {
@@ -622,6 +625,7 @@ async fn live_export_follows_input_symlinks_and_guards_dangling_or_nonregular() 
         "expected NonRegularInput for fifo symlink, got {fifo_err:?}"
     );
     assert!(!fifo_out.exists());
+    session.close().await;
 }
 
 #[test]
