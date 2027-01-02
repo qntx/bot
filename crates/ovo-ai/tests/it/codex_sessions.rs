@@ -115,7 +115,7 @@ async fn codex_continuation_vectors() {
             });
             if let Some(payload) = opts.get("payload").cloned() {
                 base.on_payload = Some(Arc::new(move |_, _| {
-                    Box::pin(std::future::ready(Some(payload.clone())))
+                    Box::pin(std::future::ready(Ok(Some(payload.clone()))))
                 }));
             }
             base.temperature = opts["temperature"].as_f64();
@@ -236,7 +236,48 @@ enum Action {
     CloseBusy,
     Drop,
     Abort,
+    CancelPre,
+    CancelPayload,
     Endpoint,
+}
+
+async fn run_cancelled(
+    api: &OpenAiCodexResponsesApi,
+    model: &Model,
+    mut base: StreamOptions,
+    via_payload: bool,
+) {
+    let signal = CancellationToken::new();
+    base.signal = Some(signal.clone());
+    if via_payload {
+        let cancel = signal;
+        base.on_payload = Some(Arc::new(move |_, _| {
+            cancel.cancel();
+            Box::pin(std::future::ready(Ok(None)))
+        }));
+    } else {
+        signal.cancel();
+    }
+    let mut stream = start(api, model, base);
+    let mut kinds = Vec::new();
+    while let Some(event) = tokio::time::timeout(LIMIT, stream.next())
+        .await
+        .unwrap_or_else(|_| panic!("no next event"))
+    {
+        kinds.push(json!(event)["type"].clone());
+    }
+    let result = stream.result().await;
+    assert_eq!(kinds, ["error"], "cancelled turn events");
+    assert_eq!(
+        result.stop_reason,
+        StopReason::Aborted,
+        "cancelled turn stop reason"
+    );
+    assert_eq!(
+        result.error_message.as_deref(),
+        Some("Request was aborted"),
+        "cancelled turn error message"
+    );
 }
 
 fn gated(mut base: StreamOptions) -> (StreamOptions, Arc<Notify>, Arc<Notify>) {
@@ -296,6 +337,46 @@ async fn contend(
     }
 }
 
+async fn check_sticky_sse(
+    api: &OpenAiCodexResponsesApi,
+    model: &Model,
+    server: &Loopback,
+    opt: impl Fn(usize) -> StreamOptions,
+    sticky_steps: usize,
+) {
+    for step in 0..sticky_steps {
+        assert_eq!(
+            events(start(api, model, opt(step % 2))).await,
+            ["start", "done"],
+            "fallback"
+        );
+        api.close_websocket_sessions(None);
+    }
+    assert_eq!(
+        server.recording().posts.len(),
+        sticky_steps,
+        "sticky across accounts"
+    );
+    assert_eq!(
+        server.recording().upgrades.len(),
+        3,
+        "retried despite sticky SSE"
+    );
+    run_cancelled(api, model, opt(0), false).await;
+    assert_eq!(
+        server.recording().posts.len(),
+        sticky_steps,
+        "cancelled turn must not dispatch SSE"
+    );
+    assert_eq!(
+        api.websocket_debug_stats(SESSION)
+            .map(|stats| stats.sse_fallbacks),
+        u64::try_from(sticky_steps).ok(),
+        "cancelled turn must not count as SSE fallback"
+    );
+    api.reset_websocket_debug_stats(Some(SESSION));
+}
+
 async fn sequence(actions: Vec<Action>, cancel_connect: bool, sticky_steps: usize) {
     let mut scripts: Vec<_> = (0..(actions.len() * 2 + 5)).map(script).collect();
     scripts[0].never_open = true;
@@ -330,31 +411,15 @@ async fn sequence(actions: Vec<Action>, cancel_connect: bool, sticky_steps: usiz
         api.close_websocket_sessions(Some(SESSION));
     }
     assert_eq!(events(connecting).await, ["error"], "stopped handshake");
-    for step in 0..sticky_steps {
-        assert_eq!(
-            events(start(&api, &model, opt(step % 2))).await,
-            ["start", "done"],
-            "fallback"
-        );
-        api.close_websocket_sessions(None);
-    }
-    assert_eq!(
-        server.recording().posts.len(),
-        sticky_steps,
-        "sticky across accounts"
-    );
-    assert_eq!(
-        server.recording().upgrades.len(),
-        3,
-        "retried despite sticky SSE"
-    );
-    api.reset_websocket_debug_stats(Some(SESSION));
+    check_sticky_sse(&api, &model, &server, opt, sticky_steps).await;
     let mut last = [None; 2];
     let mut account = 0;
     for action in actions {
         match action {
             Action::Switch => account ^= 1,
             Action::Repeat => {}
+            Action::CancelPre => run_cancelled(&api, &model, opt(account), false).await,
+            Action::CancelPayload => run_cancelled(&api, &model, opt(account), true).await,
             Action::Reset => api.reset_websocket_debug_stats(None),
             Action::Expire | Action::Restart | Action::Stop => {
                 match action {
@@ -1650,6 +1715,112 @@ async fn codex_idle_peer_close_evicts_and_acknowledges() {
     assert_eq!(stats.full_context_requests, 2);
 }
 
+#[tokio::test]
+async fn codex_cancelled_turn_preserves_idle_socket() {
+    let vectors = vector("vectors/ai/codex-sessions.json");
+    for case in ["pre-cancelled", "on-payload-cancel"] {
+        let mut conn0 = script(0);
+        conn0.turns = vec![vec![completed("reply-0")], vec![completed("reply-1")]];
+        let server = Loopback::start(vec![conn0, script(1)], vec![]).await;
+        let model = model(&vectors, &server);
+        let api = new_api();
+        let base = options("account", SESSION);
+        assert_eq!(
+            events(start(&api, &model, base.clone())).await,
+            ["start", "done"]
+        );
+
+        let signal = CancellationToken::new();
+        let mut cancelled = base.clone();
+        cancelled.signal = Some(signal.clone());
+        if case == "pre-cancelled" {
+            signal.cancel();
+        } else {
+            let cancel = signal.clone();
+            cancelled.on_payload = Some(Arc::new(move |_, _| {
+                cancel.cancel();
+                Box::pin(std::future::ready(Ok(None)))
+            }));
+        }
+        let result = tokio::time::timeout(LIMIT, start(&api, &model, cancelled).result())
+            .await
+            .expect("cancelled result");
+        assert_eq!(result.stop_reason, StopReason::Aborted, "{case}");
+        assert_eq!(
+            result.error_message.as_deref(),
+            Some("Request was aborted"),
+            "{case}"
+        );
+        repeat(&api, &server, &model, base, Some(0)).await;
+        let stats = api.websocket_debug_stats(SESSION).expect("stats");
+        assert_eq!(server.recording().upgrades.len(), 1, "{case}");
+        assert_eq!(stats.connections_created, 1, "{case}");
+        assert_eq!(stats.connections_reused, 1, "{case}");
+        assert_eq!(stats.delta_requests, 1, "{case}");
+    }
+}
+
+#[tokio::test]
+async fn codex_cancelled_turn_preserves_sticky_sse_stats_and_redacts_effort() {
+    let vectors = vector("vectors/ai/codex-sessions.json");
+    let mut failing = script(0);
+    failing.frames = vec![FrameScript::Close {
+        code: Some(1011),
+        reason: None,
+    }];
+    let server = Loopback::start(
+        vec![failing],
+        vec![ResponseScript {
+            sse: vectors["sse"].as_str().map(str::to_owned),
+            ..ResponseScript::default()
+        }],
+    )
+    .await;
+    let base_model = model(&vectors, &server);
+    let api = new_api();
+    let base = options("account", SESSION);
+    assert_eq!(
+        events(start(&api, &base_model, base.clone())).await,
+        ["start", "done"]
+    );
+    let before = api.websocket_debug_stats(SESSION).expect("stats");
+    assert_eq!(before.websocket_fallback_active, Some(true));
+    assert_eq!(before.sse_fallbacks, 1);
+
+    run_cancelled(&api, &base_model, base.clone(), false).await;
+    run_cancelled(&api, &base_model, base.clone(), true).await;
+    assert_eq!(server.recording().posts.len(), 1);
+    assert_eq!(
+        api.websocket_debug_stats(SESSION)
+            .expect("stats")
+            .sse_fallbacks,
+        1
+    );
+
+    let marker = uuid::Uuid::now_v7().to_string();
+    let redacting_model = effort_model(&base_model, &format!("effort-{marker}"));
+    let mut opts = OpenAiCodexResponsesOptions::default();
+    opts.base = base;
+    opts.base.headers = Some(serde_json::from_value(json!({"x-private": marker})).unwrap());
+    opts.reasoning_effort = Some(ModelThinkingLevel::High);
+    let signal = CancellationToken::new();
+    signal.cancel();
+    opts.base.signal = Some(signal);
+    let context: Context = serde_json::from_value(
+        json!({"messages":[{"role":"user","content":"repeat","timestamp":0}]}),
+    )
+    .expect("context");
+    let result = api
+        .stream_with(&redacting_model, normalize_context(&context), opts)
+        .result()
+        .await;
+    assert_eq!(result.stop_reason, StopReason::Aborted);
+    assert!(
+        !format!("{result:?} {}", json!(result)).contains(&marker),
+        "pre-cancelled effort leaked: {result:?}"
+    );
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
     /// parity: AI-API-CODEX
@@ -1657,7 +1828,8 @@ proptest! {
     fn codex_session_sequences(
         actions in proptest::collection::vec(prop::sample::select(vec![
             Action::Repeat, Action::Switch, Action::Reset, Action::Expire, Action::Stop,
-            Action::Restart, Action::Busy, Action::CloseBusy, Action::Drop, Action::Abort, Action::Endpoint,
+            Action::Restart, Action::Busy, Action::CloseBusy, Action::Drop, Action::Abort,
+            Action::CancelPre, Action::CancelPayload, Action::Endpoint,
         ]), 4..13),
         cancel_connect in any::<bool>(), sticky_steps in 2..5usize,
     ) {

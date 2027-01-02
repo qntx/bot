@@ -12,7 +12,7 @@ use serde_json::Map;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-use super::sessions::Lease;
+use super::sessions::{Acquire, Lease};
 use super::websocket::{self, Connection, Continuation, SESSION_CLOSED, WsError};
 use super::{
     ABORTED, OpenAiCodexResponsesApi, OpenAiCodexResponsesOptions, cancellable, node_timeout,
@@ -164,12 +164,26 @@ impl OpenAiCodexResponsesApi {
             }
         };
         let mut effort = request.provider_thinking_level.take();
-        if let Some(ws) = request.websocket.take()
-            && let Some(mut lease) = self
+        if signal.is_cancelled() {
+            let ws_headers = request.websocket.as_ref().map(|ws| &ws.headers);
+            return abort_before_transport(&request, ws_headers, effort, sender).await;
+        }
+        let acquired = match request.websocket.take() {
+            None => None,
+            Some(ws) => match self
                 .sessions
-                .acquire(&options.base, &ws.account, &request.url)
+                .acquire(&options.base, &ws.account, &request.url, signal)
                 .await
-        {
+            {
+                Acquire::Aborted => {
+                    return abort_before_transport(&request, Some(&ws.headers), effort, sender)
+                        .await;
+                }
+                Acquire::StickySse => None,
+                Acquire::Leased(lease) => Some((ws, lease)),
+            },
+        };
+        if let Some((ws, mut lease)) = acquired {
             let mut turn = WsTurn {
                 remaining: MAX_RESPONSE_BYTES,
                 model,
@@ -248,16 +262,23 @@ impl OpenAiCodexResponsesApi {
             sender.redactor_mut().merge(connection.handshake.clone());
         }
         let headers = bind_headers(turn.ws_headers, sender);
-        publish_effort(sender, effort.take()).await?;
+        if let Err(error) = publish_effort(sender, effort.take()).await {
+            lease.return_untouched().await;
+            return Err(error);
+        }
         loop {
             let mut started = false;
             let outcome = tokio::select! {
                 biased;
-                () = signal.cancelled() => return Err(String::from(ABORTED)),
+                () = signal.cancelled() => {
+                    lease.return_untouched().await;
+                    return Err(String::from(ABORTED));
+                }
                 () = owner.cancelled() => return Err(String::from(SESSION_CLOSED)),
                 outcome = self.websocket_turn(turn, sender, &mut started, lease, &headers) => outcome,
             };
             if signal.is_cancelled() {
+                lease.return_untouched().await;
                 return Err(String::from(ABORTED));
             }
             if owner.is_cancelled() {
@@ -422,6 +443,20 @@ impl OpenAiCodexResponsesApi {
         check_cancelled(signal, owner)?;
         state.finish_turn().map_err(WsError::Transport)
     }
+}
+
+async fn abort_before_transport(
+    request: &super::CodexRequest,
+    ws_headers: Option<&Map<String, Value>>,
+    effort: Option<String>,
+    sender: &mut AssistantStreamSender,
+) -> Result<DoneReason, String> {
+    if let Some(ws_headers) = ws_headers {
+        bind_headers(ws_headers, sender);
+    }
+    bind_headers(&request.headers, sender);
+    publish_effort(sender, effort).await?;
+    Err(String::from(ABORTED))
 }
 
 fn check_cancelled(signal: &CancellationToken, owner: &CancellationToken) -> Result<(), WsError> {

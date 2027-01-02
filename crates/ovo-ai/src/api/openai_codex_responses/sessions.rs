@@ -141,6 +141,13 @@ impl OpenAiCodexResponsesApi {
     }
 }
 
+/// Outcome of attempting to acquire a session WebSocket slot.
+pub(super) enum Acquire<'a> {
+    Leased(Box<Lease<'a>>),
+    StickySse,
+    Aborted,
+}
+
 impl Sessions {
     fn lock(&self) -> MutexGuard<'_, Pool> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
@@ -159,14 +166,18 @@ impl Sessions {
         owns
     }
 
-    /// `None` selects sticky SSE. A contending turn has a session for
-    /// diagnostics but no right to publish or evict a connection.
+    /// A contending turn has a session for diagnostics but no right to publish
+    /// or evict a connection.
     pub(super) async fn acquire<'a>(
         &'a self,
         base: &'a StreamOptions,
         account: &str,
         url: &str,
-    ) -> Option<Lease<'a>> {
+        signal: &CancellationToken,
+    ) -> Acquire<'a> {
+        if signal.is_cancelled() {
+            return Acquire::Aborted;
+        }
         let mut lease = Lease {
             sessions: self,
             session: base
@@ -176,17 +187,21 @@ impl Sessions {
             key: None,
             owner: Arc::new(CancellationToken::new()),
             connection: None,
+            reused_deadline: None,
         };
         let Some(session) = lease.session else {
-            return Some(lease);
+            return Acquire::Leased(Box::new(lease));
         };
         let (key, old) = {
             let mut pool = self.lock();
+            if signal.is_cancelled() {
+                return Acquire::Aborted;
+            }
             if let Some(stats) = pool.stats.get_mut(session)
                 && stats.websocket_fallback_active == Some(true)
             {
                 stats.sse_fallbacks += 1;
-                return None;
+                return Acquire::StickySse;
             }
             let key = Key {
                 session: session.to_owned(),
@@ -195,7 +210,7 @@ impl Sessions {
             if let Some(entry) = pool.entries.get(&key)
                 && entry.idle.is_none()
             {
-                return Some(lease);
+                return Acquire::Leased(Box::new(lease));
             }
             let reservation = Entry {
                 owner: Arc::clone(&lease.owner),
@@ -209,9 +224,15 @@ impl Sessions {
         // the reservation.
         lease.key = Some(key);
         if let Some(idle) = old.and_then(|entry| entry.idle) {
+            let deadline = idle.deadline;
             lease.connection = take_reusable(idle, url).await;
+            lease.reused_deadline = lease.connection.as_ref().map(|_| deadline);
         }
-        Some(lease)
+        if signal.is_cancelled() {
+            lease.return_untouched().await;
+            return Acquire::Aborted;
+        }
+        Acquire::Leased(Box::new(lease))
     }
 }
 
@@ -241,6 +262,7 @@ pub(super) struct Lease<'a> {
     key: Option<Key>,
     pub owner: Arc<CancellationToken>,
     pub connection: Option<Connection>,
+    reused_deadline: Option<Instant>,
 }
 
 impl Lease<'_> {
@@ -248,18 +270,40 @@ impl Lease<'_> {
         self.key.is_some()
     }
 
-    pub(super) async fn release(&mut self, mut connection: Connection) {
+    pub(super) async fn release(&mut self, connection: Connection) {
+        self.reused_deadline = None;
+        self.release_until(connection, Instant::now() + IDLE).await;
+    }
+
+    pub(super) async fn return_untouched(&mut self) {
+        let deadline = self.reused_deadline.take();
+        let Some(mut connection) = self.connection.take() else {
+            return;
+        };
+        if self.owner.is_cancelled() {
+            connection.socket.close_async("debug_close").await;
+            return;
+        }
+        let deadline = deadline.unwrap_or_else(|| Instant::now() + IDLE);
+        self.release_until(connection, deadline).await;
+    }
+
+    async fn release_until(&mut self, mut connection: Connection, deadline: Instant) {
         let Some(key) = self.key.take() else {
             connection.socket.close_async("done").await;
             return;
         };
+        if Instant::now() >= deadline {
+            self.sessions.remove_owned(&key, &self.owner);
+            connection.socket.close_async("idle_timeout").await;
+            return;
+        }
         if connection.socket.has_unsolicited_data_or_error() {
             self.sessions.remove_owned(&key, &self.owner);
             connection.socket.close_async("done").await;
             return;
         }
         let (cmd_tx, cmd_rx) = oneshot::channel();
-        let deadline = Instant::now() + IDLE;
         let idle = Box::new(Idle {
             opened: connection.opened,
             deadline,
@@ -269,6 +313,7 @@ impl Lease<'_> {
         let installed = {
             let mut pool = self.sessions.lock();
             if let Some(entry) = pool.entries.get_mut(&key)
+                && !self.owner.is_cancelled()
                 && Arc::ptr_eq(&entry.owner, &self.owner)
             {
                 entry.idle = Some(idle);
@@ -352,5 +397,119 @@ impl Drop for Lease<'_> {
         if let Some(key) = &self.key {
             self.sessions.remove_owned(key, &self.owner);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use tokio::sync::oneshot;
+    use tokio::time::Instant;
+    use tokio_util::sync::CancellationToken;
+    use tokio_websockets::Limits;
+
+    use super::{Acquire, Entry, Idle, Key, Sessions};
+    use crate::api::openai_codex_responses::websocket::{Connection, IdleCommand, Socket};
+    use crate::auth::redact::CredentialRedactor;
+    use crate::options::StreamOptions;
+
+    async fn upgraded_socket() -> (reqwest::Upgraded, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 512];
+            assert!(stream.read(&mut buf).await.unwrap() > 0);
+            stream
+                .write_all(
+                    b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            let mut drain = [0u8; 64];
+            drop(stream.read(&mut drain).await);
+        });
+        let response = reqwest::Client::new()
+            .get(format!("http://{addr}/"))
+            .header(reqwest::header::UPGRADE, "websocket")
+            .header(reqwest::header::CONNECTION, "upgrade")
+            .send()
+            .await
+            .unwrap();
+        (response.upgrade().await.unwrap(), server)
+    }
+
+    #[tokio::test]
+    async fn acquire_cancelled_during_take_reusable_restores_connection_and_deadline() {
+        let (upgraded, server) = upgraded_socket().await;
+        let url = "https://example.invalid/codex";
+        let sessions = Sessions::default();
+        let key = Key {
+            session: String::from("sess"),
+            account: String::from("acct"),
+        };
+        let original_deadline = Instant::now() + Duration::from_secs(120);
+        let (cmd_tx, cmd_rx) = oneshot::channel();
+        sessions.lock().entries.insert(
+            key.clone(),
+            Entry {
+                owner: Arc::new(CancellationToken::new()),
+                idle: Some(Box::new(Idle {
+                    opened: Instant::now(),
+                    deadline: original_deadline,
+                    url: String::from(url),
+                    cmd: Some(cmd_tx),
+                })),
+            },
+        );
+        let base = StreamOptions {
+            session_id: Some(String::from("sess")),
+            ..StreamOptions::default()
+        };
+        let signal = CancellationToken::new();
+        let mut acquire = std::pin::pin!(sessions.acquire(&base, "acct", url, &signal));
+        let reply_tx = tokio::select! {
+            _ = &mut acquire => None,
+            cmd = cmd_rx => match cmd.unwrap() {
+                IdleCommand::Take(reply_tx) => Some(reply_tx),
+                IdleCommand::Close(_) => None,
+            },
+        }
+        .expect("acquire must wait for IdleCommand::Take");
+        signal.cancel();
+        let conn = Connection {
+            socket: Socket::new(upgraded, Limits::default()),
+            opened: Instant::now(),
+            url: String::from(url),
+            handshake: CredentialRedactor::unconfigured(),
+            continuation: None,
+        };
+        assert!(reply_tx.send(Some(conn)).is_ok(), "reply channel open");
+        assert!(
+            matches!(acquire.await, Acquire::Aborted),
+            "acquire must abort after cancellation"
+        );
+
+        let restored_deadline = sessions
+            .lock()
+            .entries
+            .get(&key)
+            .and_then(|entry| entry.idle.as_ref())
+            .map(|idle| idle.deadline);
+        assert_eq!(restored_deadline, Some(original_deadline));
+
+        let fresh = CancellationToken::new();
+        let leased = match sessions.acquire(&base, "acct", url, &fresh).await {
+            Acquire::Leased(lease) => Some(lease),
+            Acquire::StickySse | Acquire::Aborted => None,
+        };
+        let mut lease = leased.expect("restored socket acquirable");
+        let mut restored_conn = lease.connection.take().expect("restored connection");
+        restored_conn.socket.close_async("done").await;
+        server.await.unwrap();
     }
 }
