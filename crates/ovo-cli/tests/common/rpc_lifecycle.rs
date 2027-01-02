@@ -116,7 +116,7 @@ impl Host {
         let code = Box::pin(run_rpc_mode(
             std::future::ready(Startup::Session(
                 self.runtime,
-                ovo_rpc::rpc::CatalogRefresh::Offline,
+                ovo_rpc::rpc::CatalogStartup::RestoreOnly,
             )),
             self.executor,
             tokio::runtime::Handle::current(),

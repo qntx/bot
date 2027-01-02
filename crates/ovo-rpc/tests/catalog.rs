@@ -14,7 +14,7 @@ mod tests {
     use ovo_ai::stream::AssistantStream;
     use ovo_ai::transcript::TranscriptContext;
     use ovo_ai::types::model::{AnyModel, Model};
-    use ovo_rpc::rpc::{CatalogRefresh, Startup, run_rpc_mode};
+    use ovo_rpc::rpc::{CatalogStartup, Startup, run_rpc_mode};
     use ovo_testkit::faux::{FauxOptions, faux_provider};
     use ovo_tools::LocalExecutor;
     use tokio::sync::mpsc;
@@ -112,9 +112,9 @@ mod tests {
             fail: end == End::Failure,
         }));
         let refresh = if end == End::Offline {
-            CatalogRefresh::Offline
+            CatalogStartup::RestoreOnly
         } else {
-            CatalogRefresh::Background
+            CatalogStartup::Refresh
         };
         let (mut client, input) = tokio::io::duplex(32);
         let mut errors = vec![];
@@ -167,7 +167,11 @@ mod tests {
         };
         let (code, context) = tokio::join!(server, exercise);
         assert_eq!(code, 0);
-        assert_eq!(errors, Vec::<String>::new());
+        if end == End::Deadline {
+            assert_eq!(errors, vec!["Model catalog refresh timed out"]);
+        } else {
+            assert_eq!(errors, Vec::<String>::new());
+        }
         assert!(observed.try_recv().is_err());
         if let Some(context) = context {
             assert!(context.signal.is_cancelled());

@@ -711,7 +711,7 @@ mod tests {
             async {
                 Startup::Session(
                     startup.await.expect("ready"),
-                    ovo_rpc::rpc::CatalogRefresh::Background,
+                    ovo_rpc::rpc::CatalogStartup::Refresh,
                 )
             },
             Arc::clone(&executor),
@@ -759,5 +759,58 @@ mod tests {
         read.await.expect("join");
         assert_eq!(output.await.expect("writer closed"), flushes);
         check_child(child, group).await;
+    }
+
+    /// parity: AI-CATALOG-REMOTE
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn catalog_signal() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let dir = tempfile::tempdir().expect("temp");
+        let agent = dir.path().join("agent");
+        std::fs::create_dir_all(&agent).expect("agent");
+        std::fs::write(
+            agent.join("models.json"),
+            serde_json::json!({
+                "providers": {
+                    "openai": { "apiKey": "synthetic-openai-key" }
+                }
+            })
+            .to_string(),
+        )
+        .expect("models.json");
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+            .mount(&server)
+            .await;
+        let fifo = dir.path().join("script.json");
+        make_fifo(&fifo).await;
+        let mut child = rpc_command(dir.path())
+            .env("OVO_CODING_AGENT_DIR", &agent)
+            .env("OVO_TEST_CATALOG_BASE_URL", server.uri())
+            .spawn()
+            .expect("spawn");
+        let _stdin = child.stdin.take();
+        let pid = child.id().expect("running");
+        let status = tokio::time::timeout(TIMEOUT, async {
+            let mut script = open_script(&fifo, &mut child).await;
+            acknowledge(&mut child, "-TERM").await;
+            script.write_all(SCRIPT.as_bytes()).await.expect("release");
+            drop(script);
+            child.wait_with_output().await.expect("wait")
+        })
+        .await
+        .expect("catalog_signal hung");
+        assert_eq!(status.status.code(), Some(143));
+        assert_eq!(status.stdout, Vec::<u8>::new());
+        check_group(pid.into()).await;
+        assert_eq!(
+            server.received_requests().await.unwrap_or_default().len(),
+            0,
+            "pre-handoff SIGTERM must make zero catalog HTTP GETs"
+        );
     }
 }

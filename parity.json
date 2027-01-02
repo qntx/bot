@@ -459,12 +459,19 @@
         "packages/coding-agent/src/core/agent-session-services.ts"
       ],
       "vectors": ["vectors/harness/catalog.json"],
-      "rust": ["crates/ovo-harness/tests/it/catalog.rs"],
+      "rust": [
+        "crates/ovo-harness/tests/it/catalog.rs",
+        "crates/ovo-ai/tests/it/catalog.rs",
+        "crates/ovo-host/tests/it/catalog.rs",
+        "crates/ovo-rpc/tests/backpressure.rs",
+        "crates/ovo-cli/tests/cli.rs",
+        "crates/ovo-cli/tests/rpc_shutdown.rs"
+      ],
       "classes": ["key-order"],
       "audit": {
         "round": 1,
-        "status": "missing",
-        "issues": [281, 282, 333, 345]
+        "status": "proven",
+        "issues": []
       }
     },
     {
@@ -1338,7 +1345,7 @@
       "audit": {
         "round": 1,
         "status": "missing",
-        "issues": [281, 285, 298, 341, 342, 343, 344]
+        "issues": [285, 298, 341, 342, 343, 344]
       }
     },
     {

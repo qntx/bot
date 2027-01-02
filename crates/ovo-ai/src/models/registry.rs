@@ -46,6 +46,32 @@ pub trait ModelsStore: Send + Sync {
         provider_id: &'a str,
         signal: Option<&'a CancellationToken>,
     ) -> BoxFuture<'a, Result<(), ModelsError>>;
+    /// Optional single-snapshot read of all stored provider entries.
+    ///
+    /// Returning `Ok(None)` instructs [`crate::models::Models::refresh`] to
+    /// fall back to per-provider [`Self::read`] calls.
+    fn read_all<'a>(
+        &'a self,
+        signal: Option<&'a CancellationToken>,
+    ) -> BoxFuture<'a, Result<Option<HashMap<String, ModelsStoreEntry>>, ModelsError>> {
+        let _ = signal;
+        Box::pin(async { Ok(None) })
+    }
+    /// Conditionally write `entry` for `provider_id` only when the persisted
+    /// entry still matches `expected`. Returns `Ok(false)` on rival mismatch.
+    fn revalidate<'a>(
+        &'a self,
+        provider_id: &'a str,
+        expected: Option<&'a ModelsStoreEntry>,
+        entry: &'a ModelsStoreEntry,
+        signal: Option<&'a CancellationToken>,
+    ) -> BoxFuture<'a, Result<bool, ModelsError>> {
+        let _ = expected;
+        Box::pin(async move {
+            self.write(provider_id, entry, signal).await?;
+            Ok(true)
+        })
+    }
 }
 /// `InMemoryModelsStore` — the upstream default.
 #[derive(Debug, Default)]
@@ -124,6 +150,63 @@ impl ModelsStore for InMemoryModelsStore {
             Ok(())
         })
     }
+
+    fn read_all<'a>(
+        &'a self,
+        signal: Option<&'a CancellationToken>,
+    ) -> BoxFuture<'a, Result<Option<HashMap<String, ModelsStoreEntry>>, ModelsError>> {
+        Box::pin(async move {
+            let entries = self
+                .entries
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if signal.is_some_and(CancellationToken::is_cancelled) {
+                return Err(ModelsError::new(
+                    ModelsErrorCode::ModelSource,
+                    "Model store read cancelled",
+                ));
+            }
+            Ok(Some(entries.clone()))
+        })
+    }
+
+    fn revalidate<'a>(
+        &'a self,
+        provider_id: &'a str,
+        expected: Option<&'a ModelsStoreEntry>,
+        entry: &'a ModelsStoreEntry,
+        signal: Option<&'a CancellationToken>,
+    ) -> BoxFuture<'a, Result<bool, ModelsError>> {
+        Box::pin(async move {
+            let expected_value = encode_optional_entry(expected)?;
+            let mut entries = self
+                .entries
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if signal.is_some_and(CancellationToken::is_cancelled) {
+                return Err(ModelsError::new(
+                    ModelsErrorCode::ModelSource,
+                    "Model store write cancelled",
+                ));
+            }
+            let current_value = encode_optional_entry(entries.get(provider_id))?;
+            if current_value != expected_value {
+                return Ok(false);
+            }
+            entries.insert(provider_id.to_owned(), entry.clone());
+            drop(entries);
+            Ok(true)
+        })
+    }
+}
+
+fn encode_optional_entry(
+    entry: Option<&ModelsStoreEntry>,
+) -> Result<Option<serde_json::Value>, ModelsError> {
+    entry
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|error| ModelsError::new(ModelsErrorCode::ModelSource, error.to_string()))
 }
 /// `mergeHeaders` — case-insensitive: `override` keys replace any
 /// `base` key with the same lowercase name, then append.

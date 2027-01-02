@@ -84,8 +84,12 @@ the same documentation lives at the source of each public surface:
 - Providers and models: [`src/providers.rs`](src/providers.rs) registers the
   built-in providers (including dynamic [`providers::radius`](src/providers/radius.rs)
   configured via `RadiusOptions` and fetched through
-  `HttpClient::get_bounded`); [`src/catalog.rs`](src/catalog.rs) owns the embedded
-  model catalogs. Provider-specific request preparation and options live in
+  `HttpClient::get_bounded`); [`src/catalog/mod.rs`](src/catalog/mod.rs) owns
+  the embedded model catalogs, remote `pi.dev` catalog overlays
+  (`with_remote_catalog`, `RemoteCatalogOptions`), and OpenRouter
+  `/models/user` personalization (`with_personalized_catalog`,
+  `personalize_openrouter_catalog`, `openrouter_cost`). Provider-specific
+  request preparation and options live in
   the adapter modules listed by [`src/api.rs`](src/api.rs). Anthropic
   workload identity federation is enabled via
   `AnthropicMessagesApi::with_federation` using `FileRead::open_file`.

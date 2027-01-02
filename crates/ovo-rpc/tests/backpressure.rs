@@ -182,7 +182,7 @@ mod tests {
         let server = run_rpc_mode(
             std::future::ready(Startup::Session(
                 runtime,
-                ovo_rpc::rpc::CatalogRefresh::Offline,
+                ovo_rpc::rpc::CatalogStartup::RestoreOnly,
             )),
             executor,
             tokio::runtime::Handle::current(),
@@ -214,5 +214,128 @@ mod tests {
             .build()
             .expect("runtime")
             .block_on(exchange(counter, parked));
+    }
+
+    struct StalledProvider {
+        inner: Arc<dyn ovo_ai::provider::Provider>,
+        started: Arc<tokio::sync::Notify>,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl ovo_ai::provider::Provider for StalledProvider {
+        fn id(&self) -> &str {
+            self.inner.id()
+        }
+        fn name(&self) -> &str {
+            self.inner.name()
+        }
+        fn auth(&self) -> &ovo_ai::provider::ProviderAuth {
+            self.inner.auth()
+        }
+        fn get_models(&self) -> Arc<[Model]> {
+            self.inner.get_models()
+        }
+        fn get_all_models(&self) -> Arc<[ovo_ai::types::model::AnyModel]> {
+            self.inner.get_all_models()
+        }
+        fn refresh_models(&self) -> Option<&dyn ovo_ai::provider::RefreshModels> {
+            Some(self)
+        }
+        fn stream(&self, m: &Model, c: TranscriptContext, o: StreamOptions) -> AssistantStream {
+            self.inner.stream(m, c, o)
+        }
+        fn stream_simple(
+            &self,
+            m: &Model,
+            c: TranscriptContext,
+            o: ovo_ai::options::SimpleStreamOptions,
+        ) -> AssistantStream {
+            self.inner.stream_simple(m, c, o)
+        }
+    }
+
+    impl ovo_ai::provider::RefreshModels for StalledProvider {
+        fn refresh(
+            &self,
+            context: ovo_ai::provider::RefreshModelsContext,
+        ) -> ovo_ai::provider::BoxFuture<'_, Result<(), ovo_ai::models_error::ModelsError>>
+        {
+            if !context.allow_network {
+                return Box::pin(std::future::ready(Ok(())));
+            }
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.started.notify_one();
+            Box::pin(async move {
+                context.signal.cancelled().await;
+                Ok(())
+            })
+        }
+    }
+
+    /// parity: AI-CATALOG-REMOTE
+    #[tokio::test(start_paused = true)]
+    async fn rpc_catalog_start() {
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+
+        let dir = tempfile::tempdir().expect("temp");
+        let mut options = ovo_host::HostOptions::new(
+            dir.path().to_owned(),
+            ovo_config::AgentDir::new(dir.path().join("agent")),
+            Arc::new(ovo_session::SystemSources),
+        );
+        options.session.mode = ovo_host::SessionMode::InMemory;
+        let executor = Arc::new(LocalExecutor::new());
+        let runtime = ovo_host::start(options, Arc::<LocalExecutor>::clone(&executor), |_| {})
+            .await
+            .expect("host");
+        let started = Arc::new(tokio::sync::Notify::new());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let local = faux_provider(FauxOptions::default())
+            .expect("faux")
+            .provider;
+        runtime.session().models().clear_providers();
+        runtime
+            .session()
+            .models()
+            .set_provider(Arc::new(StalledProvider {
+                inner: local,
+                started: Arc::clone(&started),
+                calls: Arc::clone(&calls),
+            }));
+
+        let (mut commands, input) = tokio::io::duplex(256);
+        let (reader, output) = tokio::io::duplex(4096);
+        let mut errors = Vec::new();
+        let server = run_rpc_mode(
+            std::future::ready(Startup::Session(
+                runtime,
+                ovo_rpc::rpc::CatalogStartup::Refresh,
+            )),
+            executor,
+            tokio::runtime::Handle::current(),
+            input,
+            Box::new(Pipe(output)),
+            futures::stream::pending(),
+            |error| errors.push(error.to_owned()),
+        );
+        let client = async move {
+            started.notified().await;
+            commands
+                .write_all(b"{\"id\":\"q1\",\"type\":\"get_state\"}\n")
+                .await
+                .expect("write query");
+            let mut lines = BufReader::new(reader).lines();
+            let reply = lines.next_line().await.expect("line").expect("reply");
+            let parsed: Value = serde_json::from_str(&reply).expect("valid jsonl");
+            assert_eq!(parsed["id"], "q1");
+            assert_eq!(parsed["success"], true);
+            tokio::time::advance(std::time::Duration::from_secs(15)).await;
+            tokio::task::yield_now().await;
+            drop(commands);
+            assert!(lines.next_line().await.expect("eof").is_none());
+        };
+        assert_eq!(tokio::join!(server, client).0, 0);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(errors, vec!["Model catalog refresh timed out"]);
     }
 }

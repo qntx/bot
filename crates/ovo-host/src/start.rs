@@ -155,6 +155,7 @@ async fn build_models(
         catalog_store,
     )));
     let models = ovo_ai::providers::builtin_models(create, &http)?;
+    wrap_remote_catalogs(&models, &http, options);
 
     for register in &options.providers {
         register(models.as_ref()).map_err(HostError::ProviderRegistration)?;
@@ -203,6 +204,68 @@ async fn build_models(
     }
 
     Ok((models, runtime_credentials))
+}
+
+fn wrap_remote_catalogs(
+    models: &ovo_ai::models::Models,
+    http: &Arc<ovo_ai::http::client::HttpClient>,
+    options: &HostOptions,
+) {
+    let sources = Arc::clone(&options.sources);
+    let clock: ovo_ai::auth::resolve::AuthClock = Arc::new(move || {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "epoch milliseconds stay below 2^53"
+        )]
+        {
+            sources.now_ms() as f64
+        }
+    });
+    let local_generated_at = ovo_ai::catalog::generated_at_ms();
+    for provider in models.get_providers() {
+        if provider.id() == "radius" {
+            continue;
+        }
+        let mut remote_opts = ovo_ai::catalog::RemoteCatalogOptions::default();
+        remote_opts.base_url.clone_from(&options.catalog_base_url);
+        remote_opts.local_generated_at = local_generated_at;
+        remote_opts.clock = Some(Arc::clone(&clock));
+        let wrapped = if provider.id() == "openrouter" {
+            ovo_ai::catalog::with_personalized_catalog(provider, http, remote_opts)
+        } else {
+            ovo_ai::catalog::with_remote_catalog(provider, http, remote_opts)
+        };
+        models.set_provider(wrapped);
+    }
+}
+
+/// Force-refresh every configured dynamic model catalog for `agent_dir`
+/// (`ovo update --models`).
+///
+/// # Errors
+/// Returns [`HostError`] if proxy configuration or built-in catalog assembly fails.
+pub async fn refresh_model_catalogs(
+    agent_dir: &ovo_config::AgentDir,
+    working_dir: &Path,
+    catalog_base_url: Option<String>,
+    signal: tokio_util::sync::CancellationToken,
+) -> Result<ovo_ai::models::ModelsRefreshResult, HostError> {
+    let mut options = HostOptions::new(
+        working_dir.to_path_buf(),
+        agent_dir.clone(),
+        Arc::new(ovo_session::SystemSources),
+    );
+    options.catalog_base_url = catalog_base_url;
+    let startup = load_startup_settings(agent_dir, working_dir, None)?;
+    let mut diagnostics = Vec::new();
+    let mut early = Vec::new();
+    let (models, _credentials) =
+        build_models(&options, &mut diagnostics, &startup.settings, &mut early).await?;
+    let mut refresh = ovo_ai::models::ModelsRefreshOptions::default();
+    refresh.allow_network = Some(true);
+    refresh.force = Some(true);
+    refresh.signal = Some(signal);
+    Ok(models.refresh(refresh).await)
 }
 
 /// Resolve the model selection into `(explicit_model, thinking)`. An

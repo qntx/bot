@@ -120,6 +120,8 @@ pub struct HostOptions {
     pub command_runner: Arc<ovo_ai::auth::resolve::ProcessCommandRunner>,
     /// Providers registered after the built-in registry is created.
     pub providers: Vec<ProviderRegistration>,
+    /// Override the remote `pi.dev` model catalog service base URL.
+    pub catalog_base_url: Option<String>,
 }
 
 impl HostOptions {
@@ -141,6 +143,7 @@ impl HostOptions {
             sources,
             command_runner: Arc::default(),
             providers: Vec::new(),
+            catalog_base_url: None,
         }
     }
 }

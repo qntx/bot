@@ -4,109 +4,148 @@
 //! embedded and parsed on first use.
 //!
 //! `scripts/sync-catalog.ts` copies the files and `scripts/check-catalog.ts`
-//! keeps them byte-identical to the package; [`PIN`] names its version.
+//! keeps them byte-identical to the package; [`PIN`] names its version and
+//! [`GENERATED_AT`] records the upstream catalog manifest timestamp.
+
+pub mod openrouter;
+#[cfg(feature = "http")]
+pub mod remote;
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+pub use openrouter::openrouter_cost;
+#[cfg(feature = "http")]
+pub use openrouter::{personalize_openrouter_catalog, with_personalized_catalog};
+#[cfg(feature = "http")]
+pub use remote::{
+    DEFAULT_CATALOG_BASE_URL, REMOTE_CATALOG_REFRESH_INTERVAL_MS, RemoteCatalogOptions,
+    with_remote_catalog,
+};
 use serde_json::{Map, Value};
 
 use crate::json::array_index;
 use crate::models_error::{ModelsError, ModelsErrorCode};
 use crate::provider::{ModelType, model_type};
+use crate::text::{ParsedJsIsoDate, parse_js_iso_date};
 use crate::types::model::AnyModel;
 
 /// The `@earendil-works/pi-ai` version the catalog comes from.
-pub const PIN: &str = include_str!("../catalog/PIN").trim_ascii();
+pub const PIN: &str = include_str!("../../catalog/PIN").trim_ascii();
+
+/// The upstream `.manifest.json` `generatedAt` timestamp shared by all
+/// embedded built-in provider catalogs.
+pub const GENERATED_AT: &str = include_str!("../../catalog/GENERATED_AT").trim_ascii();
+
+/// Parse [`GENERATED_AT`] into epoch milliseconds.
+#[must_use]
+pub fn generated_at_ms() -> Option<i64> {
+    match parse_js_iso_date(GENERATED_AT) {
+        Some(ParsedJsIsoDate::UtcMs(ms)) => Some(ms),
+        _ => None,
+    }
+}
 
 /// The embedded catalog files, by provider id.
 const CATALOGS: [(&str, &str); 42] = [
     (
         "amazon-bedrock",
-        include_str!("../catalog/amazon-bedrock.json"),
+        include_str!("../../catalog/amazon-bedrock.json"),
     ),
-    ("ant-ling", include_str!("../catalog/ant-ling.json")),
-    ("anthropic", include_str!("../catalog/anthropic.json")),
-    ("azure", include_str!("../catalog/azure.json")),
-    ("baseten", include_str!("../catalog/baseten.json")),
-    ("cerebras", include_str!("../catalog/cerebras.json")),
+    ("ant-ling", include_str!("../../catalog/ant-ling.json")),
+    ("anthropic", include_str!("../../catalog/anthropic.json")),
+    ("azure", include_str!("../../catalog/azure.json")),
+    ("baseten", include_str!("../../catalog/baseten.json")),
+    ("cerebras", include_str!("../../catalog/cerebras.json")),
     (
         "cloudflare-ai-gateway",
-        include_str!("../catalog/cloudflare-ai-gateway.json"),
+        include_str!("../../catalog/cloudflare-ai-gateway.json"),
     ),
     (
         "cloudflare-workers-ai",
-        include_str!("../catalog/cloudflare-workers-ai.json"),
+        include_str!("../../catalog/cloudflare-workers-ai.json"),
     ),
-    ("deepseek", include_str!("../catalog/deepseek.json")),
-    ("fireworks", include_str!("../catalog/fireworks.json")),
+    ("deepseek", include_str!("../../catalog/deepseek.json")),
+    ("fireworks", include_str!("../../catalog/fireworks.json")),
     (
         "github-copilot",
-        include_str!("../catalog/github-copilot.json"),
+        include_str!("../../catalog/github-copilot.json"),
     ),
-    ("google", include_str!("../catalog/google.json")),
+    ("google", include_str!("../../catalog/google.json")),
     (
         "google-vertex",
-        include_str!("../catalog/google-vertex.json"),
+        include_str!("../../catalog/google-vertex.json"),
     ),
-    ("groq", include_str!("../catalog/groq.json")),
-    ("huggingface", include_str!("../catalog/huggingface.json")),
-    ("kimi-coding", include_str!("../catalog/kimi-coding.json")),
-    ("meta", include_str!("../catalog/meta.json")),
-    ("minimax", include_str!("../catalog/minimax.json")),
-    ("minimax-cn", include_str!("../catalog/minimax-cn.json")),
-    ("mistral", include_str!("../catalog/mistral.json")),
-    ("moonshotai", include_str!("../catalog/moonshotai.json")),
+    ("groq", include_str!("../../catalog/groq.json")),
+    (
+        "huggingface",
+        include_str!("../../catalog/huggingface.json"),
+    ),
+    (
+        "kimi-coding",
+        include_str!("../../catalog/kimi-coding.json"),
+    ),
+    ("meta", include_str!("../../catalog/meta.json")),
+    ("minimax", include_str!("../../catalog/minimax.json")),
+    ("minimax-cn", include_str!("../../catalog/minimax-cn.json")),
+    ("mistral", include_str!("../../catalog/mistral.json")),
+    ("moonshotai", include_str!("../../catalog/moonshotai.json")),
     (
         "moonshotai-cn",
-        include_str!("../catalog/moonshotai-cn.json"),
+        include_str!("../../catalog/moonshotai-cn.json"),
     ),
-    ("nvidia", include_str!("../catalog/nvidia.json")),
-    ("openai", include_str!("../catalog/openai.json")),
-    ("openai-codex", include_str!("../catalog/openai-codex.json")),
-    ("opencode", include_str!("../catalog/opencode.json")),
-    ("opencode-go", include_str!("../catalog/opencode-go.json")),
-    ("openrouter", include_str!("../catalog/openrouter.json")),
+    ("nvidia", include_str!("../../catalog/nvidia.json")),
+    ("openai", include_str!("../../catalog/openai.json")),
+    (
+        "openai-codex",
+        include_str!("../../catalog/openai-codex.json"),
+    ),
+    ("opencode", include_str!("../../catalog/opencode.json")),
+    (
+        "opencode-go",
+        include_str!("../../catalog/opencode-go.json"),
+    ),
+    ("openrouter", include_str!("../../catalog/openrouter.json")),
     (
         "qwen-token-plan",
-        include_str!("../catalog/qwen-token-plan.json"),
+        include_str!("../../catalog/qwen-token-plan.json"),
     ),
     (
         "qwen-token-plan-cn",
-        include_str!("../catalog/qwen-token-plan-cn.json"),
+        include_str!("../../catalog/qwen-token-plan-cn.json"),
     ),
     (
         "qwen-token-plan-individual",
-        include_str!("../catalog/qwen-token-plan-individual.json"),
+        include_str!("../../catalog/qwen-token-plan-individual.json"),
     ),
     (
         "qwen-token-plan-individual-cn",
-        include_str!("../catalog/qwen-token-plan-individual-cn.json"),
+        include_str!("../../catalog/qwen-token-plan-individual-cn.json"),
     ),
-    ("radius", include_str!("../catalog/radius.json")),
-    ("together", include_str!("../catalog/together.json")),
+    ("radius", include_str!("../../catalog/radius.json")),
+    ("together", include_str!("../../catalog/together.json")),
     (
         "vercel-ai-gateway",
-        include_str!("../catalog/vercel-ai-gateway.json"),
+        include_str!("../../catalog/vercel-ai-gateway.json"),
     ),
-    ("xai", include_str!("../catalog/xai.json")),
-    ("xiaomi", include_str!("../catalog/xiaomi.json")),
+    ("xai", include_str!("../../catalog/xai.json")),
+    ("xiaomi", include_str!("../../catalog/xiaomi.json")),
     (
         "xiaomi-token-plan-ams",
-        include_str!("../catalog/xiaomi-token-plan-ams.json"),
+        include_str!("../../catalog/xiaomi-token-plan-ams.json"),
     ),
     (
         "xiaomi-token-plan-cn",
-        include_str!("../catalog/xiaomi-token-plan-cn.json"),
+        include_str!("../../catalog/xiaomi-token-plan-cn.json"),
     ),
     (
         "xiaomi-token-plan-sgp",
-        include_str!("../catalog/xiaomi-token-plan-sgp.json"),
+        include_str!("../../catalog/xiaomi-token-plan-sgp.json"),
     ),
-    ("zai", include_str!("../catalog/zai.json")),
+    ("zai", include_str!("../../catalog/zai.json")),
     (
         "zai-coding-cn",
-        include_str!("../catalog/zai-coding-cn.json"),
+        include_str!("../../catalog/zai-coding-cn.json"),
     ),
 ];
 

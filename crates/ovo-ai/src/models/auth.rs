@@ -408,7 +408,8 @@ impl Models {
             return Ok(None);
         };
         let credential = self.read_credential(provider.as_ref()).await?;
-        self.check_provider_auth(provider.as_ref(), credential.as_ref())
+        let signal = CancellationToken::new();
+        self.check_provider_auth(provider.as_ref(), credential.as_ref(), &signal)
             .await
     }
     /// `getAvailable(providerId?)` — models of configured providers. Each
@@ -457,8 +458,9 @@ impl Models {
         futures::stream::iter(probes)
             .try_for_each_concurrent(None, |(provider, slot)| async move {
                 let credential = self.read_credential(provider.as_ref()).await?;
+                let signal = CancellationToken::new();
                 let check = self
-                    .check_provider_auth(provider.as_ref(), credential.as_ref())
+                    .check_provider_auth(provider.as_ref(), credential.as_ref(), &signal)
                     .await?;
                 *slot = check.map(|_| (provider, credential));
                 Ok::<_, ModelsError>(())
@@ -466,10 +468,11 @@ impl Models {
             .await?;
         Ok(available.into_iter().flatten().collect())
     }
-    async fn check_provider_auth(
+    pub(super) async fn check_provider_auth(
         &self,
         provider: &dyn Provider,
         credential: Option<&Credential>,
+        signal: &CancellationToken,
     ) -> Result<Option<AuthCheck>, ModelsError> {
         if let Some(Credential::OAuth(_)) = credential {
             return Ok(provider.auth().oauth.as_ref().map(|_| AuthCheck {
@@ -485,12 +488,11 @@ impl Models {
             Some(Credential::ApiKey(c)) => Some(c),
             _ => None,
         };
-        let signal = CancellationToken::new();
         let input = ApiKeyResolveInput {
             credential: api_credential,
             env: self.registry.env.as_ref(),
             file_exists: self.registry.file_exists.as_ref(),
-            signal: &signal,
+            signal,
         };
         if let Some(check) = api_key.check.as_ref() {
             let source = (check)(input).await.map_err(|e| {

@@ -3217,6 +3217,7 @@ dependencies = [
  "thiserror 2.0.27",
  "tokio",
  "tokio-util",
+ "wiremock",
 ]
 
 [[package]]
@@ -3312,6 +3313,7 @@ dependencies = [
  "thiserror 2.0.27",
  "tokio",
  "tokio-util",
+ "wiremock",
 ]
 
 [[package]]
