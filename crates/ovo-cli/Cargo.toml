@@ -22,6 +22,7 @@ ovo-agent   = { path = "../ovo-agent", version = "=0.10.0", default-features = f
 ovo-session = { path = "../ovo-session", version = "=0.10.0", default-features = false }
 ovo-tools   = { path = "../ovo-tools", version = "=0.10.0", default-features = false }
 ovo-harness = { path = "../ovo-harness", version = "=0.10.0" }
+ovo-ext     = { path = "../ovo-ext", version = "=0.10.0" }
 ovo-host    = { path = "../ovo-host", version = "=0.10.0" }
 ovo-rpc     = { path = "../ovo-rpc", version = "=0.10.0" }
 ovo-config  = { path = "../ovo-config", version = "=0.10.0", default-features = false }
@@ -87,11 +88,13 @@ path              = "tests/export.rs"
 required-features = ["test-faux"]
 
 [dev-dependencies]
-ovo-ext  = { path = "../ovo-ext", version = "=0.10.0" }
 tokio    = { workspace = true, features = ["process", "io-util", "time", "macros"] }
 base64   = { workspace = true }
 proptest = { workspace = true }
 wiremock = { workspace = true }
+
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { workspace = true, features = ["pty"] }
 
 [lints]
 workspace = true

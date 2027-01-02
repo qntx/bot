@@ -66,7 +66,7 @@ fn command(name: &str) -> Command {
     Command {
         name: name.into(),
         description: None,
-        handler: Arc::new(|_| Box::pin(async { Ok(()) })),
+        handler: Arc::new(|_, _| Box::pin(async { Ok(()) })),
     }
 }
 
@@ -902,4 +902,229 @@ fn tail_context<'a>(
     }
     let tail = msgs.last().cloned().into_iter().collect();
     Box::pin(async move { Ok(Some(tail)) })
+}
+
+type ObservedFlags = Arc<std::sync::Mutex<Vec<(String, Option<ovo_ext::FlagValue>)>>>;
+
+/// parity: EXT-FLAGS
+#[tokio::test]
+async fn extension_flag_resolution() {
+    use ovo_ext::{FlagValue, PendingFlag, PendingFlagValue, RunnerBinding};
+
+    let observed: ObservedFlags = Arc::default();
+    let obs = Arc::clone(&observed);
+    let primary = factory("primary", ExtensionKind::Linked, move |r| {
+        register_primary_flags(r, &obs)
+    });
+    // Duplicate "shared" as string in a later extension must lose to primary's Boolean.
+    let secondary = factory("secondary", ExtensionKind::Builtin, |r| {
+        r.register_flag(Flag {
+            name: "shared".into(),
+            description: None,
+            kind: FlagKind::String(Some("ignored".into())),
+        })?;
+        r.register_flag(Flag {
+            name: "extra".into(),
+            description: None,
+            kind: FlagKind::String(Some("keep".into())),
+        })
+    });
+    // Displaced because "strict" collides with primary.
+    let replaceable = factory("replaceable", ExtensionKind::Replaceable, |r| {
+        r.register_flag(Flag {
+            name: "strict".into(),
+            description: None,
+            kind: FlagKind::String(Some("bad".into())),
+        })?;
+        r.register_flag(Flag {
+            name: "only-replaceable".into(),
+            description: None,
+            kind: FlagKind::Boolean(Some(true)),
+        })
+    });
+    let disabled = factory("disabled", ExtensionKind::Builtin, |r| {
+        r.register_flag(Flag {
+            name: "off".into(),
+            description: None,
+            kind: FlagKind::Boolean(Some(true)),
+        })
+    });
+    let failed = factory("failed", ExtensionKind::Linked, |r| {
+        r.register_flag(Flag {
+            name: "broken".into(),
+            description: None,
+            kind: FlagKind::Boolean(Some(true)),
+        })?;
+        Err(ExtensionError::Failed)
+    });
+
+    let mut runner = Runner::load_with_disabled(
+        vec![replaceable, secondary, primary, disabled, failed],
+        &["disabled"],
+    )
+    .await;
+
+    // Defaults seeded only from winning declarations; None defaults omitted.
+    assert_eq!(runner.flag("strict"), Some(&FlagValue::Bool(false)));
+    assert_eq!(runner.flag("label"), Some(&FlagValue::String("def".into())));
+    assert_eq!(runner.flag("optional"), None);
+    assert_eq!(runner.flag("shared"), None);
+    assert_eq!(
+        runner.flag("extra"),
+        Some(&FlagValue::String("keep".into()))
+    );
+    assert_eq!(runner.flag("only-replaceable"), None);
+    assert_eq!(runner.flag("off"), None);
+    assert_eq!(runner.flag("broken"), None);
+
+    let pending = |name: &str, value: PendingFlagValue| PendingFlag {
+        name: name.into(),
+        value,
+    };
+
+    assert_atomic_flag_errors(&mut runner);
+
+    // Valid batch: boolean accepts Present or Value(_), string last-wins, primary kind wins.
+    runner
+        .resolve_flags(&[
+            pending("strict", PendingFlagValue::Present),
+            pending("shared", PendingFlagValue::Value("anything".into())),
+            pending("label", PendingFlagValue::Value("first".into())),
+            pending("label", PendingFlagValue::Value("second".into())),
+        ])
+        .expect("resolve");
+    assert_eq!(runner.flag("strict"), Some(&FlagValue::Bool(true)));
+    assert_eq!(runner.flag("shared"), Some(&FlagValue::Bool(true)));
+    assert_eq!(
+        runner.flag("label"),
+        Some(&FlagValue::String("second".into()))
+    );
+    assert_eq!(runner.flag("optional"), None);
+    assert_eq!(
+        runner.flag("extra"),
+        Some(&FlagValue::String("keep".into()))
+    );
+
+    runner
+        .emit_session_start(&SessionStartEvent {
+            header: Session::new("/", NewSessionOptions::default(), Arc::new(SystemSources))
+                .expect("session")
+                .header()
+                .clone(),
+            reason: SessionStartReason::Startup,
+            previous_session_file: None,
+        })
+        .await;
+    assert_eq!(
+        *observed.lock().expect("obs"),
+        vec![
+            ("strict".into(), Some(FlagValue::Bool(true))),
+            ("label".into(), Some(FlagValue::String("second".into()))),
+            ("optional".into(), None),
+            ("shared".into(), Some(FlagValue::Bool(true))),
+        ]
+    );
+
+    // Reload preserves CLI overrides when matching flags remain registered.
+    let binding = RunnerBinding::from(runner);
+    let staged = binding.stage().await;
+    assert_eq!(staged.flag("strict"), Some(&FlagValue::Bool(true)));
+    assert_eq!(staged.flag("shared"), Some(&FlagValue::Bool(true)));
+    assert_eq!(
+        staged.flag("label"),
+        Some(&FlagValue::String("second".into()))
+    );
+    assert_eq!(
+        staged.flag("extra"),
+        Some(&FlagValue::String("keep".into()))
+    );
+}
+
+fn assert_atomic_flag_errors(runner: &mut Runner) {
+    use ovo_ext::{FlagError, PendingFlag, PendingFlagValue};
+
+    let pending = |name: &str, value: PendingFlagValue| PendingFlag {
+        name: name.into(),
+        value,
+    };
+    let snapshot = runner.flag_values().clone();
+    let errs = runner
+        .resolve_flags(&[
+            pending("strict", PendingFlagValue::Present),
+            pending("label", PendingFlagValue::Value("first".into())),
+            pending("label", PendingFlagValue::Present),
+            pending("only-replaceable", PendingFlagValue::Present),
+            pending("off", PendingFlagValue::Present),
+            pending("broken", PendingFlagValue::Present),
+            pending("only-replaceable", PendingFlagValue::Present),
+        ])
+        .expect_err("expected errors");
+    assert_eq!(
+        runner.flag_values(),
+        &snapshot,
+        "flag resolution must be atomic on error"
+    );
+    assert_eq!(
+        errs,
+        vec![
+            FlagError::MissingValue {
+                name: "label".into(),
+            },
+            FlagError::Unknown {
+                names: vec!["only-replaceable".into(), "off".into(), "broken".into()],
+            },
+        ],
+        "expected missing value and deduplicated unknown flags"
+    );
+    assert_eq!(
+        errs[0].to_string(),
+        "Extension flag \"--label\" requires a value",
+        "unexpected missing-value diagnostic"
+    );
+    assert_eq!(
+        errs[1].to_string(),
+        "Unknown options: --only-replaceable, --off, --broken",
+        "unexpected plural unknown-flags diagnostic"
+    );
+    assert_eq!(
+        FlagError::Unknown {
+            names: vec!["solo".into()],
+        }
+        .to_string(),
+        "Unknown option: --solo",
+        "unexpected singular unknown-flag diagnostic"
+    );
+}
+
+fn register_primary_flags(r: &mut Registrar, obs: &ObservedFlags) -> Result<(), ExtensionError> {
+    r.register_flag(Flag {
+        name: "strict".into(),
+        description: Some("Enable strict checks".into()),
+        kind: FlagKind::Boolean(Some(false)),
+    })?;
+    r.register_flag(Flag {
+        name: "label".into(),
+        description: None,
+        kind: FlagKind::String(Some("def".into())),
+    })?;
+    r.register_flag(Flag {
+        name: "optional".into(),
+        description: None,
+        kind: FlagKind::String(None),
+    })?;
+    r.register_flag(Flag {
+        name: "shared".into(),
+        description: None,
+        kind: FlagKind::Boolean(None),
+    })?;
+    let obs = Arc::clone(obs);
+    r.on(Handler::SessionStart(Box::new(move |_, bus| {
+        let mut entries = obs.lock().expect("obs");
+        for name in ["strict", "label", "optional", "shared"] {
+            entries.push((name.into(), bus.flag(name).cloned()));
+        }
+        drop(entries);
+        Box::pin(async { Ok(()) })
+    })));
+    Ok(())
 }

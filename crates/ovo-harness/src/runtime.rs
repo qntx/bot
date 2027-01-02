@@ -114,8 +114,9 @@ impl CreatedSession {
     fn install(mut self, cwd: PathBuf) -> Arc<Installed> {
         // Startup and teardown may outlive the runtime or its replacement waiter.
         self.session.credentials = self.credentials;
+        let session = self.session.into_arc();
         Arc::new(Installed {
-            session: Arc::new(self.session),
+            session,
             cwd,
             diagnostics: self.diagnostics,
         })
@@ -615,6 +616,111 @@ impl AgentSessionRuntime {
             rebind.rebind(guard.runtime).await;
         }
         Ok(())
+    }
+
+    /// Execute a registered extension slash command with a runtime-backed
+    /// [`ovo_ext::CommandContext`] capable of switching, creating, or forking
+    /// the owned session.
+    ///
+    /// # Errors
+    /// Returns extension, gate, or pending replacement errors.
+    pub async fn execute_command(
+        &mut self,
+        name: &str,
+        args: String,
+    ) -> Result<bool, RuntimeError> {
+        self.finish_replacement().await?;
+        let session = Arc::clone(self.session());
+        let runner = session.extensions();
+        if !runner.has_command(name) {
+            return Ok(false);
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let ctx = session.command_context_with_transitions(tx);
+        let mut command = std::pin::pin!(runner.invoke_command(name, args, ctx));
+        let mut rx_open = true;
+        loop {
+            tokio::select! {
+                biased;
+                result = &mut command => return result.map_err(RuntimeError::Extension),
+                request = rx.recv(), if rx_open => match request {
+                    Some(request) => self.handle_context_transition(request).await,
+                    None => rx_open = false,
+                },
+            }
+        }
+    }
+
+    async fn handle_context_transition(
+        &mut self,
+        request: crate::agent_session::context::TransitionRequest,
+    ) {
+        use crate::agent_session::context::TransitionOp;
+        if request.generation != self.session().context_generation()
+            || !self.session().context_gate().is_live()
+        {
+            drop(
+                request
+                    .reply
+                    .send(Err(ovo_ext::ExtensionError::StaleContext)),
+            );
+            return;
+        }
+        let result = match request.op {
+            TransitionOp::NewSession { parent_session } => self
+                .new_session(parent_session.as_deref())
+                .await
+                .map(|outcome| ovo_ext::TransitionResult {
+                    cancelled: outcome.is_cancelled(),
+                    editor_text: None,
+                }),
+            TransitionOp::SwitchSession { path } => {
+                self.switch_session(&path, None)
+                    .await
+                    .map(|outcome| ovo_ext::TransitionResult {
+                        cancelled: outcome.is_cancelled(),
+                        editor_text: None,
+                    })
+            }
+            TransitionOp::Fork { entry_id, position } => {
+                let fork_position = match position {
+                    ovo_ext::CommandForkPosition::Before => ForkPosition::Before,
+                    ovo_ext::CommandForkPosition::At => ForkPosition::At,
+                };
+                self.fork(&entry_id, fork_position).await.map(|outcome| {
+                    let cancelled = outcome.is_cancelled();
+                    ovo_ext::TransitionResult {
+                        cancelled,
+                        editor_text: outcome.into_applied().flatten(),
+                    }
+                })
+            }
+        };
+        let mapped = result.map_err(|error| match error {
+            RuntimeError::Extension(extension) => extension,
+            _ => ovo_ext::ExtensionError::Failed,
+        });
+        drop(request.reply.send(mapped));
+    }
+
+    /// Drive a prompt through the owned runtime, routing registered extension
+    /// slash commands through [`Self::execute_command`] so handlers may replace
+    /// the active session.
+    ///
+    /// # Errors
+    /// Returns [`crate::PromptError`] on command, extension, or prompt failure.
+    pub async fn prompt(
+        &mut self,
+        text: String,
+        options: crate::PromptOptions,
+    ) -> Result<crate::PromptOutcome, crate::PromptError> {
+        if let Some((name, args)) = self.session().match_extension_command(&text) {
+            self.execute_command(&name, args)
+                .await
+                .map_err(|error| crate::PromptError::Extension(error.to_string()))?;
+            return Ok(crate::PromptOutcome::Handled);
+        }
+        self.session().prompt(text, options).await
     }
 
     /// Start a new session (`newSession`): persisted sessions create a new

@@ -296,3 +296,151 @@ pub(crate) fn register(
     models.set_provider(wrapped);
     Ok(())
 }
+
+#[derive(serde::Deserialize)]
+struct TestExtensionsSpec {
+    log: Option<std::path::PathBuf>,
+    #[serde(default)]
+    extensions: Vec<TestExtensionSpec>,
+}
+
+#[derive(serde::Deserialize)]
+struct TestExtensionSpec {
+    id: String,
+    #[serde(default)]
+    kind: TestExtensionKind,
+    #[serde(default)]
+    flags: Vec<TestFlagSpec>,
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum TestExtensionKind {
+    #[default]
+    Linked,
+    Builtin,
+    Replaceable,
+}
+
+#[derive(Clone, serde::Deserialize)]
+struct TestFlagSpec {
+    name: String,
+    #[serde(rename = "type")]
+    kind: String,
+    default: Option<serde_json::Value>,
+    description: Option<String>,
+}
+
+struct TestFlagExtension {
+    id: String,
+    kind: ovo_ext::ExtensionKind,
+    flags: Vec<TestFlagSpec>,
+    log: Option<std::path::PathBuf>,
+}
+
+impl ovo_ext::Extension for TestFlagExtension {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn kind(&self) -> ovo_ext::ExtensionKind {
+        self.kind
+    }
+
+    fn register<'a>(
+        &'a self,
+        r: &'a mut ovo_ext::Registrar,
+    ) -> ovo_ai::provider::BoxFuture<'a, Result<(), ovo_ext::ExtensionError>> {
+        Box::pin(async move { self.register_flags(r) })
+    }
+}
+
+impl TestFlagExtension {
+    fn register_flags(&self, r: &mut ovo_ext::Registrar) -> Result<(), ovo_ext::ExtensionError> {
+        let mut names = Vec::with_capacity(self.flags.len());
+        for spec in &self.flags {
+            let kind = match spec.kind.as_str() {
+                "boolean" => ovo_ext::FlagKind::Boolean(
+                    spec.default.as_ref().and_then(serde_json::Value::as_bool),
+                ),
+                "string" => ovo_ext::FlagKind::String(
+                    spec.default
+                        .as_ref()
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned),
+                ),
+                _ => return Err(ovo_ext::ExtensionError::Failed),
+            };
+            names.push(spec.name.clone());
+            r.register_flag(ovo_ext::Flag {
+                name: spec.name.clone(),
+                description: spec.description.clone(),
+                kind,
+            })?;
+        }
+        if let Some(log) = self.log.clone() {
+            let owner = self.id.clone();
+            r.on(ovo_ext::Handler::SessionStart(Box::new(move |_, bus| {
+                log_session_start(&log, &owner, &names, bus);
+                Box::pin(std::future::ready(Ok(())))
+            })));
+        }
+        Ok(())
+    }
+}
+
+fn log_session_start(log: &std::path::Path, owner: &str, names: &[String], bus: ovo_ext::Bus<'_>) {
+    let mut flags = serde_json::Map::new();
+    for name in names {
+        let value = match bus.flag(name) {
+            Some(ovo_ext::FlagValue::Bool(flag)) => serde_json::Value::Bool(*flag),
+            Some(ovo_ext::FlagValue::String(text)) => serde_json::Value::String(text.clone()),
+            None => serde_json::Value::Null,
+        };
+        flags.insert(name.clone(), value);
+    }
+    let record = serde_json::json!({
+        "event": "session_start",
+        "owner": owner,
+        "flags": flags,
+    });
+    if let Ok(line) = ovo_ai::json::to_string(&record)
+        && let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)
+    {
+        drop(writeln!(file, "{line}"));
+    }
+}
+
+/// Load scripted test extensions declared by `OVO_TEST_FAUX_EXTENSIONS`.
+///
+/// # Errors
+/// Returns a plain error message when the spec file cannot be read or decoded.
+pub(crate) fn extensions_from_env() -> Result<Vec<Arc<dyn ovo_ext::Extension>>, String> {
+    let Ok(path) = std::env::var("OVO_TEST_FAUX_EXTENSIONS") else {
+        return Ok(Vec::new());
+    };
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
+    let spec: TestExtensionsSpec =
+        serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
+    Ok(spec
+        .extensions
+        .into_iter()
+        .map(|ext| {
+            let kind = match ext.kind {
+                TestExtensionKind::Linked => ovo_ext::ExtensionKind::Linked,
+                TestExtensionKind::Builtin => ovo_ext::ExtensionKind::Builtin,
+                TestExtensionKind::Replaceable => ovo_ext::ExtensionKind::Replaceable,
+            };
+            let ext: Arc<dyn ovo_ext::Extension> = Arc::new(TestFlagExtension {
+                id: ext.id,
+                kind,
+                flags: ext.flags,
+                log: spec.log.clone(),
+            });
+            ext
+        })
+        .collect())
+}

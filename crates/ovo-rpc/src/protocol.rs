@@ -343,10 +343,15 @@ impl Query {
             },
             Self::Commands => {
                 let resources = session.resources();
-                let commands = assemble_rpc_commands(&[], &resources.templates, &resources.skills)
-                    .iter()
-                    .map(SlashCommandInfo::to_json)
-                    .collect();
+                let extension_commands = session.extension_commands();
+                let commands = assemble_rpc_commands(
+                    &extension_commands,
+                    &resources.templates,
+                    &resources.skills,
+                )
+                .iter()
+                .map(SlashCommandInfo::to_json)
+                .collect();
                 RpcData::Commands { commands }
             }
             Self::LastAssistantText => RpcData::LastAssistantText {
@@ -778,6 +783,7 @@ enum ReplacementCommand {
     Switch(PathBuf),
     Fork(String),
     Clone,
+    ExtensionCommand { name: String, args: String },
 }
 
 pub(crate) struct Replacement {
@@ -787,7 +793,7 @@ pub(crate) struct Replacement {
 }
 
 impl ReplacementCommand {
-    async fn execute(self, runtime: &mut AgentSessionRuntime) -> Result<RpcData, CommandError> {
+    async fn execute(self, runtime: &mut AgentSessionRuntime) -> Result<EncodedData, CommandError> {
         let outcome = match self {
             Self::New(parent) => {
                 runtime
@@ -801,16 +807,25 @@ impl ReplacementCommand {
             },
             Self::Fork(entry) => {
                 let fork = runtime.fork(&entry, ForkPosition::Before).await?;
-                return Ok(RpcData::Replaced {
+                let data = RpcData::Replaced {
                     cancelled: fork.is_cancelled(),
                     text: fork.into_applied().flatten(),
-                });
+                };
+                return Ok(EncodedData(json::to_string(&data)?));
+            }
+            Self::ExtensionCommand { name, args } => {
+                let handled = runtime.execute_command(&name, args).await?;
+                if handled {
+                    return disposition(PromptDisposition::Handled).map_err(CommandError::from);
+                }
+                return Err(CommandError::Prompt("Extension command not found".into()));
             }
         };
-        Ok(RpcData::Replaced {
+        let data = RpcData::Replaced {
             cancelled: outcome.is_cancelled(),
             text: None,
-        })
+        };
+        Ok(EncodedData(json::to_string(&data)?))
     }
 }
 
@@ -824,7 +839,7 @@ impl Replacement {
             command: &self.name,
             id: self.id.as_deref(),
             result: match result {
-                Ok(data) => Ok(Some(EncodedData(json::to_string(&data)?))),
+                Ok(data) => Ok(Some(data)),
                 Err(error) => Err(error.to_string()),
             },
         }
@@ -912,6 +927,22 @@ impl Request {
             .encode()
             .map(Decoded::Reject),
         }
+    }
+
+    pub(crate) fn into_extension_command(
+        self,
+        session: &AgentSession,
+    ) -> Result<Replacement, Self> {
+        if let RpcCommand::Prompt(ref input, _) = self.command
+            && let Some((name, args)) = session.match_extension_command(&input.message)
+        {
+            return Ok(Replacement {
+                name: self.name,
+                id: self.id,
+                command: ReplacementCommand::ExtensionCommand { name, args },
+            });
+        }
+        Err(self)
     }
 
     pub(crate) const fn is_query(&self) -> bool {

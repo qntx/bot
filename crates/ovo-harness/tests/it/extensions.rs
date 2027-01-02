@@ -3020,3 +3020,666 @@ async fn extension_audit_regressions() {
     assert!(saved_u.contains("user-edited"), "{saved_u}");
     assert!(!saved_u.contains("orig-user"), "{saved_u}");
 }
+
+struct StubSandboxExecutor {
+    accept_policy: bool,
+    chunks: Vec<(bool, &'static [u8])>,
+    saw_sandbox_policy: Arc<std::sync::atomic::AtomicBool>,
+    calls: Arc<std::sync::atomic::AtomicUsize>,
+    exit_code: i32,
+}
+
+impl ovo_tools::Executor for StubSandboxExecutor {
+    fn accepts_sandbox_policy(&self) -> bool {
+        self.accept_policy
+    }
+
+    fn exec(&self, request: ovo_tools::ExecRequest) -> ovo_tools::ExecRun {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if request.policy.sandbox.is_some() {
+            self.saw_sandbox_policy
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        let chunks = self.chunks.clone();
+        let code = self.exit_code;
+        let signal = request.signal;
+        Box::pin(futures::stream::unfold(
+            (chunks.into_iter(), false),
+            move |(mut iter, done)| {
+                let signal = signal.clone();
+                async move {
+                    if done {
+                        return None;
+                    }
+                    if signal.is_cancelled() {
+                        return Some((
+                            ovo_tools::ExecEvent::Exit(Err(ovo_tools::ExecError::Aborted)),
+                            (iter, true),
+                        ));
+                    }
+                    if let Some((is_stderr, slice)) = iter.next() {
+                        let event = if is_stderr {
+                            ovo_tools::ExecEvent::Stderr(slice.into())
+                        } else {
+                            ovo_tools::ExecEvent::Output(slice.into())
+                        };
+                        return Some((event, (iter, false)));
+                    }
+                    Some((
+                        ovo_tools::ExecEvent::Exit(Ok(ovo_tools::ExecExit::new(Some(code)))),
+                        (iter, true),
+                    ))
+                }
+            },
+        ))
+    }
+
+    fn open_stdio(
+        &self,
+        _request: ovo_tools::ExecRequest,
+    ) -> BoxFuture<'static, Result<ovo_tools::StdioRun, ovo_tools::ExecError>> {
+        Box::pin(async { Err(ovo_tools::ExecError::SandboxUnavailable) })
+    }
+}
+
+struct CtxFactory {
+    cwd: PathBuf,
+    models: Arc<ovo_ai::models::Models>,
+    runner: RunnerBinding,
+}
+
+impl SessionFactory for CtxFactory {
+    fn create(
+        &self,
+        request: SessionRequest,
+    ) -> BoxFuture<'_, Result<ovo_harness::CreatedSession, ovo_harness::FactoryError>> {
+        Box::pin(async move {
+            let mut settings = serde_json::Map::new();
+            settings.insert(
+                "shellCommandPrefix".into(),
+                serde_json::json!("echo cmd-canary-475"),
+            );
+            let mut options = AgentSessionOptions::new(
+                request.cwd,
+                Arc::clone(&self.models),
+                ovo_config::SettingsManager::in_memory(settings),
+                Arc::new(LocalExecutor::new()),
+                Arc::new(super::TokioSpawn),
+                Arc::new(SystemSources),
+                self.cwd.clone(),
+            );
+            options.home = options.cwd.join("home");
+            options.extensions = self.runner.clone();
+            options.mode = ovo_ext::Mode::Json;
+            options.project_trusted = true;
+            let session = ovo_harness::AgentSession::new(options, request.manager).await?;
+            Ok(ovo_harness::CreatedSession::new(session, Vec::new()))
+        })
+    }
+}
+
+struct UnavailableExecutor(Arc<std::sync::atomic::AtomicUsize>);
+
+impl ovo_tools::Executor for UnavailableExecutor {
+    fn exec(&self, _request: ovo_tools::ExecRequest) -> ovo_tools::ExecRun {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(futures::stream::once(async {
+            ovo_tools::ExecEvent::Exit(Err(ovo_tools::ExecError::SandboxUnavailable))
+        }))
+    }
+
+    fn open_stdio(
+        &self,
+        _request: ovo_tools::ExecRequest,
+    ) -> BoxFuture<'static, Result<ovo_tools::StdioRun, ovo_tools::ExecError>> {
+        Box::pin(async { Err(ovo_tools::ExecError::SandboxUnavailable) })
+    }
+}
+
+/// parity: EXT-CONTEXT
+#[tokio::test]
+async fn extension_context() {
+    use ovo_ext::{
+        Command, CommandContext, CommandForkPosition, ContextSnapshot, ExecRequest,
+        ExtensionContext, Flag, FlagKind, FlagValue, InputAction, Mode, NavigateOptions,
+    };
+    use ovo_harness::{PromptOptions, PromptOutcome};
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = super::provider();
+    faux.set_responses(vec![super::text_message("should-not-run")]);
+
+    let captured_args = Arc::new(Mutex::new(Vec::<String>::new()));
+    let captured_input = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let captured_snap = Arc::new(Mutex::new(None::<ContextSnapshot>));
+    let captured_old_ctx = Arc::new(Mutex::new(None::<ExtensionContext>));
+    let captured_old_cmd = Arc::new(Mutex::new(None::<CommandContext>));
+    let second_switch_err = Arc::new(Mutex::new(None::<ExtensionError>));
+    let switch_target = temp.path().join("second.jsonl");
+    let header = serde_json::json!({
+        "type": "session",
+        "version": 3,
+        "id": "second-session",
+        "timestamp": "2027-01-01T00:00:00.000Z",
+        "cwd": temp.path().to_string_lossy()
+    });
+    let seed_user = serde_json::json!({
+        "type": "message",
+        "id": "u1",
+        "parentId": null,
+        "timestamp": "2027-01-01T00:00:01.000Z",
+        "message": { "role": "user", "content": "fork-me", "timestamp": 1 }
+    });
+    std::fs::write(&switch_target, format!("{header}\n{seed_user}\n")).expect("second session");
+
+    let credentials = Arc::new(ovo_ai::auth::store::RuntimeCredentials::new(Box::new(
+        ovo_ai::auth::store::InMemoryCredentialStore::default(),
+    )));
+    credentials
+        .set_runtime_api_key("faux", "sk-canary-secret-475")
+        .await;
+    let mut create_opts = ovo_ai::models::CreateModelsOptions::default();
+    create_opts.credentials = Some(Arc::<ovo_ai::auth::store::RuntimeCredentials>::clone(
+        &credentials,
+    ));
+    let models = ovo_ai::models::create_models(create_opts);
+    models.set_provider(Arc::clone(&faux.provider));
+    let load = ovo_config::ModelsConfig::parse(
+        r#"{"providers":{"faux":{"baseUrl":"https://configured.test","headers":{"X-Canary-Header":"hdr-canary-475"}}}}"#,
+        std::path::Path::new("models.json"),
+    );
+    let cmd_runner: Arc<dyn ovo_ai::auth::config_value::CommandRunner> =
+        Arc::new(super::catalog::NoCommands);
+    let diagnostics = ovo_harness::providers::compose_providers(
+        &models,
+        &load,
+        &cmd_runner,
+        &Arc::new(ovo_ai::auth::config_value::CommandCache::default()),
+        &std::collections::BTreeMap::new(),
+    );
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+
+    let args_ref = Arc::clone(&captured_args);
+    let input_ref = Arc::clone(&captured_input);
+    let snap_ref = Arc::clone(&captured_snap);
+    let old_ctx_ref = Arc::clone(&captured_old_ctx);
+    let old_cmd_ref = Arc::clone(&captured_old_cmd);
+    let second_err_ref = Arc::clone(&second_switch_err);
+    let runner = RunnerBinding::from(
+        Runner::load(vec![ext("ctx-ext", move |r| {
+            r.register_flag(Flag {
+                name: "ctx-flag".into(),
+                description: Some("context flag".into()),
+                kind: FlagKind::Boolean(Some(true)),
+            })?;
+            let input_ref = Arc::clone(&input_ref);
+            r.on(Handler::Input(Box::new(move |_| {
+                input_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Box::pin(async { Ok(InputAction::Continue) })
+            })));
+            let args_ref = Arc::clone(&args_ref);
+            let snap_ref = Arc::clone(&snap_ref);
+            let old_ctx_ref = Arc::clone(&old_ctx_ref);
+            let old_cmd_ref = Arc::clone(&old_cmd_ref);
+            r.register_command(Command {
+                name: "hello".into(),
+                description: Some("inspect context".into()),
+                handler: Arc::new(move |args, ctx| {
+                    let args_ref = Arc::clone(&args_ref);
+                    let snap_ref = Arc::clone(&snap_ref);
+                    let old_ctx_ref = Arc::clone(&old_ctx_ref);
+                    let old_cmd_ref = Arc::clone(&old_cmd_ref);
+                    Box::pin(async move {
+                        args_ref.lock().expect("args").push(args);
+                        let snap = ctx.snapshot().await?;
+                        assert_eq!(ctx.flag("ctx-flag").await?, Some(FlagValue::Bool(true)));
+                        *snap_ref.lock().expect("snap") = Some(snap);
+                        *old_ctx_ref.lock().expect("old ctx") = Some((*ctx).clone());
+                        *old_cmd_ref.lock().expect("old cmd") = Some(ctx);
+                        Ok(())
+                    })
+                }),
+            })?;
+            let second_err_ref = Arc::clone(&second_err_ref);
+            r.register_command(Command {
+                name: "switch-twice".into(),
+                description: Some("switch then retry stale".into()),
+                handler: Arc::new(move |path, ctx| {
+                    let second_err_ref = Arc::clone(&second_err_ref);
+                    Box::pin(async move {
+                        let first = ctx.switch_session(PathBuf::from(&path)).await?;
+                        assert!(!first.cancelled);
+                        let second = ctx.switch_session(PathBuf::from(&path)).await;
+                        *second_err_ref.lock().expect("err") = second.err();
+                        Ok(())
+                    })
+                }),
+            })?;
+            r.register_command(Command {
+                name: "lifecycle".into(),
+                description: Some("exercise command helpers".into()),
+                handler: Arc::new(move |op, ctx| {
+                    Box::pin(async move {
+                        match op.as_str() {
+                            "drop-ctx" => {
+                                drop(ctx);
+                                tokio::task::yield_now().await;
+                            }
+                            "idle" => ctx.wait_for_idle().await?,
+                            "new" => {
+                                let res = ctx.new_session(None).await?;
+                                assert!(!res.cancelled);
+                            }
+                            "reload" => ctx.reload().await?,
+                            "navigate" => {
+                                let res = ctx
+                                    .navigate_tree("u1".into(), NavigateOptions::default())
+                                    .await?;
+                                assert!(!res.cancelled);
+                            }
+                            "fork-real" => {
+                                let stale_ctx = (*ctx).clone();
+                                let res =
+                                    ctx.fork("u1".into(), CommandForkPosition::Before).await?;
+                                assert!(!res.cancelled);
+                                assert_eq!(res.editor_text.as_deref(), Some("fork-me"));
+                                assert_eq!(
+                                    stale_ctx.snapshot().await,
+                                    Err(ExtensionError::StaleContext)
+                                );
+                            }
+                            "fork" => {
+                                let res = ctx.fork("missing".into(), CommandForkPosition::At).await;
+                                assert!(res.is_err());
+                            }
+                            _ => {}
+                        }
+                        Ok(())
+                    })
+                }),
+            })?;
+            Ok(())
+        })])
+        .await,
+    );
+
+    let store = SessionStore::new(temp.path().join("agent"), super::sources());
+    let manager = store
+        .create(&temp.path().to_string_lossy(), CreateOptions::default())
+        .expect("session");
+    let mut rt = AgentSessionRuntime::start(
+        store,
+        Arc::new(CtxFactory {
+            cwd: temp.path().to_path_buf(),
+            models: Arc::clone(&models),
+            runner: runner.clone(),
+        }),
+        SessionRequest::new(temp.path().to_path_buf(), manager),
+    )
+    .await
+    .expect("runtime");
+
+    let outcome = rt
+        .prompt("/hello world".into(), PromptOptions::default())
+        .await
+        .expect("command handled");
+    assert!(matches!(outcome, PromptOutcome::Handled));
+    assert_eq!(*captured_args.lock().expect("args"), vec!["world"]);
+    assert_eq!(captured_input.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(faux.state.lock().expect("faux").call_count, 0);
+
+    let snap = captured_snap
+        .lock()
+        .expect("snap")
+        .clone()
+        .expect("snapshot");
+    assert_eq!(snap.mode, Mode::Json);
+    assert!(snap.is_project_trusted);
+    assert!(snap.is_idle);
+    let snap_debug = format!("{snap:?}");
+    assert!(!snap_debug.contains("sk-canary-secret-475"));
+    assert!(!snap_debug.contains("hdr-canary-475"));
+    assert!(!snap_debug.contains("cmd-canary-475"));
+    assert!(!snap_debug.contains("Authorization"));
+
+    let old_ctx = captured_old_ctx
+        .lock()
+        .expect("old ctx")
+        .take()
+        .expect("captured ctx");
+    let old_cmd = captured_old_cmd
+        .lock()
+        .expect("old cmd")
+        .take()
+        .expect("captured cmd");
+
+    let switched = rt
+        .prompt(
+            format!("/switch-twice {}", switch_target.display()),
+            PromptOptions::default(),
+        )
+        .await
+        .expect("switch-twice");
+    assert!(matches!(switched, PromptOutcome::Handled));
+    assert_eq!(rt.session().session_id(), "second-session");
+    assert!(matches!(
+        second_switch_err.lock().expect("err").as_ref(),
+        Some(ExtensionError::StaleContext)
+    ));
+
+    let new_session_id = rt.session().session_id();
+    assert_eq!(old_ctx.snapshot().await, Err(ExtensionError::StaleContext));
+    assert_eq!(
+        old_ctx.append_entry("stale".into(), None).await,
+        Err(ExtensionError::StaleContext)
+    );
+    assert_eq!(
+        old_ctx.set_session_name("stale-name".into()).await,
+        Err(ExtensionError::StaleContext)
+    );
+    assert_eq!(
+        old_ctx.set_label("missing".into(), None).await,
+        Err(ExtensionError::StaleContext)
+    );
+    assert_eq!(
+        old_ctx.set_model("faux".into(), "faux-1".into()).await,
+        Err(ExtensionError::StaleContext)
+    );
+    assert_eq!(
+        old_ctx
+            .set_thinking_level(ovo_ai::types::model::ModelThinkingLevel::Low)
+            .await,
+        Err(ExtensionError::StaleContext)
+    );
+    assert_eq!(old_ctx.abort().await, Err(ExtensionError::StaleContext));
+    assert_eq!(
+        old_ctx.compact(None).await,
+        Err(ExtensionError::StaleContext)
+    );
+    assert_eq!(
+        old_ctx.exec(ExecRequest::new("true")).await,
+        Err(ExtensionError::StaleContext)
+    );
+    assert_eq!(
+        old_ctx.flag("ctx-flag").await,
+        Err(ExtensionError::StaleContext)
+    );
+    assert_eq!(
+        old_cmd.wait_for_idle().await,
+        Err(ExtensionError::StaleContext)
+    );
+    assert_eq!(
+        old_cmd.new_session(None).await,
+        Err(ExtensionError::StaleContext)
+    );
+    assert_eq!(
+        old_cmd.switch_session(switch_target.clone()).await,
+        Err(ExtensionError::StaleContext)
+    );
+    assert_eq!(
+        old_cmd.fork("first".into(), CommandForkPosition::At).await,
+        Err(ExtensionError::StaleContext)
+    );
+    assert_eq!(
+        old_cmd
+            .navigate_tree("first".into(), NavigateOptions::default())
+            .await,
+        Err(ExtensionError::StaleContext)
+    );
+    assert_eq!(old_cmd.reload().await, Err(ExtensionError::StaleContext));
+    assert_eq!(rt.session().session_id(), new_session_id);
+    assert_eq!(rt.session().session_name().await.expect("name"), None);
+
+    assert!(matches!(
+        time::timeout(
+            Duration::from_secs(5),
+            rt.prompt("/lifecycle drop-ctx".into(), PromptOptions::default()),
+        )
+        .await
+        .expect("drop-ctx must not busy-spin")
+        .expect("drop-ctx"),
+        PromptOutcome::Handled
+    ));
+    assert!(matches!(
+        rt.prompt("/lifecycle idle".into(), PromptOptions::default())
+            .await
+            .expect("idle"),
+        PromptOutcome::Handled
+    ));
+    assert!(matches!(
+        rt.prompt("/lifecycle reload".into(), PromptOptions::default())
+            .await
+            .expect("reload"),
+        PromptOutcome::Handled
+    ));
+    assert!(matches!(
+        rt.prompt("/lifecycle navigate".into(), PromptOptions::default())
+            .await
+            .expect("navigate"),
+        PromptOutcome::Handled
+    ));
+    assert!(matches!(
+        rt.prompt("/lifecycle fork".into(), PromptOptions::default())
+            .await
+            .expect("fork"),
+        PromptOutcome::Handled
+    ));
+    assert!(matches!(
+        rt.prompt("/lifecycle fork-real".into(), PromptOptions::default())
+            .await
+            .expect("fork-real"),
+        PromptOutcome::Handled
+    ));
+    let forked_id = rt.session().session_id();
+    assert_ne!(forked_id, new_session_id);
+    assert!(matches!(
+        rt.prompt("/lifecycle new".into(), PromptOptions::default())
+            .await
+            .expect("new"),
+        PromptOutcome::Handled
+    ));
+    assert_ne!(rt.session().session_id(), forked_id);
+
+    rt.dispose().await;
+}
+
+/// parity: EXT-CONTEXT
+#[tokio::test]
+async fn extension_actions() {
+    use ovo_ext::ExecRequest;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = super::provider();
+    let sent_contexts = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sent_ref = Arc::clone(&sent_contexts);
+    faux.set_responses(vec![ovo_testkit::faux::FauxResponseStep::Factory(
+        Box::new(move |ctx, _, _, _| {
+            sent_ref
+                .lock()
+                .expect("sent")
+                .push(format!("{:?}", ctx.messages()));
+            Box::pin(async {
+                Ok(ovo_testkit::faux::faux_assistant_message(vec![
+                    ovo_testkit::faux::faux_text("ack"),
+                ]))
+            })
+        }),
+    )]);
+    let models = super::models_with(&faux);
+    let saw_policy = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let exec = Arc::new(StubSandboxExecutor {
+        accept_policy: false,
+        chunks: vec![(false, b"1234567890")],
+        saw_sandbox_policy: Arc::clone(&saw_policy),
+        calls: Arc::clone(&calls),
+        exit_code: 0,
+    });
+
+    let mut options = AgentSessionOptions::new(
+        temp.path().to_path_buf(),
+        Arc::clone(&models),
+        ovo_config::SettingsManager::in_memory(serde_json::Map::new()),
+        exec,
+        Arc::new(super::TokioSpawn),
+        Arc::new(SystemSources),
+        temp.path().to_path_buf(),
+    );
+    options.home = temp.path().join("home");
+    let store = SessionStore::new(temp.path().join("agent"), super::sources());
+    let manager = store
+        .create(&temp.path().to_string_lossy(), CreateOptions::default())
+        .expect("session");
+    let session = ovo_harness::AgentSession::new(options, manager)
+        .await
+        .expect("session")
+        .into_arc();
+    let ctx = session.extension_context();
+
+    // append_entry creates no model message (in-memory, on disk, or in provider request).
+    assert!(ctx.append_entry(String::new(), None).await.is_err());
+    ctx.append_entry("my-note".into(), Some(serde_json::json!({"k": 1})))
+        .await
+        .expect("append entry");
+    assert_eq!(session.message_count(), 0);
+    let file = session.session_file().expect("session file");
+    let mut run = super::support::prompt_run(&session, "hi".into(), Vec::new()).await;
+    let _ = super::collect(&mut run).await;
+    let sent = sent_contexts.lock().expect("sent").clone();
+    assert_eq!(sent.len(), 1);
+    assert!(
+        !sent[0].contains("my-note"),
+        "custom entry leaked into model context"
+    );
+
+    ctx.set_session_name("renamed".into())
+        .await
+        .expect("set name");
+    let snap = ctx.snapshot().await.expect("snap");
+    assert_eq!(snap.session_name.as_deref(), Some("renamed"));
+    let leaf = snap.leaf_id.expect("leaf");
+    ctx.set_label(leaf, Some("bookmark".into()))
+        .await
+        .expect("label");
+    assert!(
+        ctx.set_label("no-such-entry".into(), Some("x".into()))
+            .await
+            .is_err()
+    );
+
+    // set_model returns Ok(false) on unconfigured or unauthenticated model, and Ok(true) on configured model.
+    models.set_provider(super::catalog::selection_provider(
+        "unauthed",
+        vec![Ok(None)],
+    ));
+    let current_before = session.model();
+    assert!(
+        !ctx.set_model("faux".into(), "unconfigured".into())
+            .await
+            .expect("false")
+    );
+    assert!(
+        !ctx.set_model("unauthed".into(), "m1".into())
+            .await
+            .expect("unauthed false")
+    );
+    assert_eq!(session.model(), current_before);
+    assert!(
+        ctx.set_model("faux".into(), "faux-1".into())
+            .await
+            .expect("true")
+    );
+    ctx.set_thinking_level(ovo_ai::types::model::ModelThinkingLevel::Low)
+        .await
+        .expect("thinking");
+    ctx.abort().await.expect("abort");
+
+    let saved = std::fs::read_to_string(&file).expect("saved");
+    assert!(saved.contains(r#""type":"custom""#));
+    assert!(saved.contains(r#""customType":"my-note""#));
+    assert!(saved.contains(r#""label":"bookmark""#));
+    session.close().await;
+
+    // Sandboxed exec: exact max_buffer, max_buffer + 1, UTF-8 boundary, and SandboxUnavailable.
+    let exec_models = super::models_with(&faux);
+    for (chunks, max_buffer, want_out, want_truncated) in [
+        (
+            vec![(false, b"12345678".as_slice())],
+            8usize,
+            "12345678",
+            false,
+        ),
+        (
+            vec![(false, b"123456789".as_slice())],
+            8usize,
+            "12345678",
+            true,
+        ),
+        (vec![(false, "€€€".as_bytes())], 4usize, "€", true),
+    ] {
+        let saw = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let exec_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let stub = Arc::new(StubSandboxExecutor {
+            accept_policy: true,
+            chunks,
+            saw_sandbox_policy: Arc::clone(&saw),
+            calls: Arc::clone(&exec_calls),
+            exit_code: 0,
+        });
+        let mut opts = AgentSessionOptions::new(
+            temp.path().to_path_buf(),
+            Arc::clone(&exec_models),
+            ovo_config::SettingsManager::in_memory(serde_json::Map::new()),
+            stub,
+            Arc::new(super::TokioSpawn),
+            Arc::new(SystemSources),
+            temp.path().to_path_buf(),
+        );
+        opts.home = temp.path().join("home");
+        let store = SessionStore::new(temp.path().join("agent"), super::sources());
+        let mgr = store
+            .create(&temp.path().to_string_lossy(), CreateOptions::default())
+            .expect("mgr");
+        let sess = ovo_harness::AgentSession::new(opts, mgr)
+            .await
+            .expect("sess")
+            .into_arc();
+        let mut req = ExecRequest::new("echo");
+        req.max_buffer = Some(max_buffer);
+        let res = sess.extension_context().exec(req).await.expect("exec");
+        assert_eq!(res.stdout, want_out);
+        assert_eq!(res.truncated, want_truncated);
+        assert!(!res.stdout.contains('\u{fffd}'));
+        assert!(res.stdout.len() + res.stderr.len() <= max_buffer);
+        sess.close().await;
+    }
+
+    // Fail-closed sandbox denial produces SandboxDenied with zero processes spawned.
+    let denied_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut opts = AgentSessionOptions::new(
+        temp.path().to_path_buf(),
+        exec_models,
+        ovo_config::SettingsManager::in_memory(serde_json::Map::new()),
+        Arc::new(UnavailableExecutor(Arc::clone(&denied_calls))),
+        Arc::new(super::TokioSpawn),
+        Arc::new(SystemSources),
+        temp.path().to_path_buf(),
+    );
+    opts.home = temp.path().join("home");
+    let store = SessionStore::new(temp.path().join("agent"), super::sources());
+    let mgr = store
+        .create(&temp.path().to_string_lossy(), CreateOptions::default())
+        .expect("mgr");
+    let sess = ovo_harness::AgentSession::new(opts, mgr)
+        .await
+        .expect("sess")
+        .into_arc();
+    let err = sess
+        .extension_context()
+        .exec(ExecRequest::new("echo"))
+        .await
+        .expect_err("sandbox denied");
+    assert_eq!(err, ExtensionError::SandboxDenied);
+    assert_eq!(denied_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    sess.close().await;
+}

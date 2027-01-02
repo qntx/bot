@@ -134,9 +134,56 @@ pub(crate) struct Args {
     pub version: bool,
     /// `--help` / `-h`.
     pub help: bool,
+    /// Unrecognized long options queued for resolution against extension flags.
+    pub unknown_flags: Vec<ovo_ext::PendingFlag>,
     /// Collected diagnostics, in order.
     pub diagnostics: Vec<Diagnostic>,
 }
+
+const BUILTIN_LONG_FLAGS: [&str; 42] = [
+    "help",
+    "version",
+    "continue",
+    "no-session",
+    "no-tools",
+    "provider",
+    "model",
+    "api-key",
+    "session",
+    "session-dir",
+    "agent-dir",
+    "thinking",
+    "tools",
+    "models",
+    "exclude-tools",
+    "system-prompt",
+    "append-system-prompt",
+    "skill",
+    "prompt-template",
+    "mode",
+    "print",
+    "session-id",
+    "fork",
+    "name",
+    "extension",
+    "theme",
+    "export",
+    "use-theme",
+    "tui-mode",
+    "list-models",
+    "no-skills",
+    "no-prompt-templates",
+    "no-context-files",
+    "resume",
+    "no-builtin-tools",
+    "no-extensions",
+    "no-mcp",
+    "no-themes",
+    "verbose",
+    "offline",
+    "approve",
+    "no-approve",
+];
 
 const VALID_THINKING_LEVELS: [&str; 7] =
     ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -466,14 +513,14 @@ fn parse_fallback(
     if let Some(file) = arg.strip_prefix('@') {
         result.file_args.push(file.to_owned());
         *seen_positional = true;
+    } else if arg.starts_with(INLINE_KEY) {
+        result.diagnostics.push(Diagnostic {
+            kind: DiagnosticKind::Error,
+            message: unknown_option(arg),
+        });
+    } else if let Some(long) = arg.strip_prefix("--") {
+        parse_long_fallback(result, arg, long, next, consumed);
     } else if arg.starts_with('-') {
-        // Only bare long options consume a following value token.
-        if arg.starts_with("--")
-            && !arg.contains('=')
-            && next.is_some_and(|value| !value.starts_with('-') && !value.starts_with('@'))
-        {
-            *consumed += 1;
-        }
         result.diagnostics.push(Diagnostic {
             kind: DiagnosticKind::Error,
             message: unknown_option(arg),
@@ -485,6 +532,46 @@ fn parse_fallback(
         result.messages.push(arg.to_owned());
         *seen_positional = true;
     }
+}
+
+fn parse_long_fallback(
+    result: &mut Args,
+    arg: &str,
+    long: &str,
+    next: Option<&String>,
+    consumed: &mut usize,
+) {
+    if let Some((name, value)) = long.split_once('=') {
+        if name.is_empty() || BUILTIN_LONG_FLAGS.contains(&name) {
+            result.diagnostics.push(Diagnostic {
+                kind: DiagnosticKind::Error,
+                message: unknown_option(arg),
+            });
+        } else {
+            result.unknown_flags.push(ovo_ext::PendingFlag {
+                name: name.to_owned(),
+                value: ovo_ext::PendingFlagValue::Value(value.to_owned()),
+            });
+        }
+        return;
+    }
+    if long.is_empty() {
+        result.diagnostics.push(Diagnostic {
+            kind: DiagnosticKind::Error,
+            message: unknown_option(arg),
+        });
+        return;
+    }
+    let value = next
+        .filter(|value| !value.starts_with('-') && !value.starts_with('@'))
+        .map_or(ovo_ext::PendingFlagValue::Present, |token| {
+            *consumed += 1;
+            ovo_ext::PendingFlagValue::Value(token.clone())
+        });
+    result.unknown_flags.push(ovo_ext::PendingFlag {
+        name: long.to_owned(),
+        value,
+    });
 }
 
 #[cfg(test)]
@@ -678,11 +765,13 @@ mod tests {
     #[test]
     fn unknown_long_consumes_a_value_token() {
         let parsed = parse(&["--plan", "fast", "-p", "q"]);
-        assert!(
-            parsed
-                .diagnostics
-                .iter()
-                .any(|d| d.message == "Unknown option: --plan")
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        assert_eq!(
+            parsed.unknown_flags,
+            [ovo_ext::PendingFlag {
+                name: "plan".to_owned(),
+                value: ovo_ext::PendingFlagValue::Value("fast".to_owned()),
+            }]
         );
         assert_eq!(parsed.messages, ["q"]);
     }
@@ -712,14 +801,35 @@ mod tests {
                 .collect();
             let expected = &case["expected"];
             let parsed = parse_args(&argv);
-            let strict = expected["unknownFlags"]
+            let strict = matches!(
+                name,
+                "unknown-long-option-with-value" | "unknown-long-option-boolean"
+            ) || (expected["unknownFlags"]
                 .as_array()
                 .expect("unknownFlags")
                 .is_empty()
                 && !expected["resume"].as_bool().unwrap_or(false)
                 && expected["name"].is_null()
-                && !expected["noExtensions"].as_bool().unwrap_or(false);
+                && !expected["noExtensions"].as_bool().unwrap_or(false));
             assert_supported_fields(name, &parsed, expected);
+            if matches!(
+                name,
+                "unknown-long-option-with-value" | "unknown-long-option-boolean"
+            ) {
+                let actual: Vec<serde_json::Value> = parsed
+                    .unknown_flags
+                    .iter()
+                    .map(|flag| match &flag.value {
+                        ovo_ext::PendingFlagValue::Present => serde_json::json!([flag.name, true]),
+                        ovo_ext::PendingFlagValue::Value(v) => serde_json::json!([flag.name, v]),
+                    })
+                    .collect();
+                assert_eq!(
+                    serde_json::Value::Array(actual),
+                    expected["unknownFlags"],
+                    "{name}"
+                );
+            }
             // `missing-value-error`: upstream's parser falls through to its
             // unknown-flag branch when `--models`/`-xt` end the argv; ovo
             // deliberately errors `<flag> requires a value` instead.
@@ -953,7 +1063,7 @@ mod tests {
     /// exactly as typed.
     #[cfg(feature = "test-faux")]
     fn assert_rejection(name: &str, argv: &[String], parsed: &Args) {
-        let tokens: Vec<&str> = ["--plan", "--model", "--model=gpt-x", "-r", "-ne", "--name"]
+        let tokens: Vec<&str> = ["--model", "--model=gpt-x", "-r", "-ne", "--name"]
             .iter()
             .copied()
             .filter(|token| argv.iter().any(|arg| arg == token))
@@ -1097,19 +1207,29 @@ mod tests {
                 let _ = parse_owned(&argv);
             }
 
-            /// Every unknown flag token yields an error diagnostic naming it.
+            /// Every unknown flag token yields an error diagnostic naming it
+            /// (short unknowns immediately; long unknowns during extension resolution).
             #[test]
             fn unknown_tokens_yield_error_diagnostics(
                 segments in prop::collection::vec(segment(), 0..8)
             ) {
                 let (argv, unknowns) = flatten(&segments);
                 let args = parse_owned(&argv);
+                let mut runner = ovo_ext::Runner::empty();
+                let resolved_errors = runner
+                    .resolve_flags(&args.unknown_flags)
+                    .err()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|error| error.to_string())
+                    .collect::<Vec<_>>();
                 for token in &unknowns {
                     let errors: Vec<&str> = args
                         .diagnostics
                         .iter()
                         .filter(|diagnostic| diagnostic.kind == DiagnosticKind::Error)
                         .map(|diagnostic| diagnostic.message.as_str())
+                        .chain(resolved_errors.iter().map(String::as_str))
                         .collect();
                     prop_assert!(
                         errors.iter().any(|message| message.contains(token.as_str())),
