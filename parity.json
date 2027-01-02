@@ -1577,6 +1577,22 @@
       }
     },
     {
+      "id": "CLI-LOGIN",
+      "upstream": [
+        "packages/coding-agent/src/cli/auth-login.ts",
+        "packages/coding-agent/src/cli/auth-logout.ts",
+        "packages/coding-agent/src/cli/auth-terminal.ts"
+      ],
+      "vectors": [],
+      "rust": ["crates/ovo-cli/tests/auth.rs"],
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
+    },
+    {
       "id": "RPC-FRAMING",
       "upstream": ["packages/coding-agent/src/modes/rpc/jsonl.ts"],
       "vectors": ["vectors/harness/rpc.json"],
@@ -3049,22 +3065,10 @@
     ],
     "packages/coding-agent/test/auth-check.test.ts": ["CLI-AUTH"],
     "packages/coding-agent/test/credential-print.test.ts": ["CLI-AUTH"],
-    "packages/coding-agent/test/auth-login.test.ts": {
-      "milestone": "M5",
-      "capability": "CLI-LOGIN"
-    },
-    "packages/coding-agent/test/auth-logout.test.ts": {
-      "milestone": "M5",
-      "capability": "CLI-LOGIN"
-    },
-    "packages/coding-agent/test/auth-terminal.test.ts": {
-      "milestone": "M5",
-      "capability": "CLI-LOGIN"
-    },
-    "packages/coding-agent/test/auth-url-copy.test.ts": {
-      "milestone": "M5",
-      "capability": "CLI-LOGIN"
-    },
+    "packages/coding-agent/test/auth-login.test.ts": ["CLI-LOGIN"],
+    "packages/coding-agent/test/auth-logout.test.ts": ["CLI-LOGIN"],
+    "packages/coding-agent/test/auth-terminal.test.ts": ["CLI-LOGIN"],
+    "packages/coding-agent/test/auth-url-copy.test.ts": ["CLI-LOGIN"],
     "packages/coding-agent/test/cache-stats.test.ts": {
       "milestone": "M5",
       "capability": "RUNTIME-CACHE-WARM"

@@ -200,8 +200,14 @@ crates/ovo-cli/src/args.rs	packages/coding-agent/src/cli/args.ts
 crates/ovo-cli/src/args.rs	packages/coding-agent/test/agent-dir-arg.test.ts
 crates/ovo-cli/src/auth.rs	packages/coding-agent/src/cli/auth-check.ts
 crates/ovo-cli/src/auth.rs	packages/coding-agent/src/cli/auth-command.ts
+crates/ovo-cli/src/auth.rs	packages/coding-agent/src/cli/auth-login.ts
+crates/ovo-cli/src/auth.rs	packages/coding-agent/src/cli/auth-logout.ts
 crates/ovo-cli/src/auth.rs	packages/coding-agent/src/cli/credential-print.ts
+crates/ovo-cli/src/auth.rs	packages/coding-agent/src/core/provider-matching.ts
 crates/ovo-cli/src/auth.rs	packages/coding-agent/src/package-manager-cli.ts
+crates/ovo-cli/src/auth_terminal.rs	packages/coding-agent/src/cli/auth-terminal.ts
+crates/ovo-cli/src/auth_terminal.rs	packages/coding-agent/src/utils/open-browser.ts
+crates/ovo-cli/src/auth_terminal.rs	packages/coding-agent/src/utils/web-url.ts
 crates/ovo-cli/src/help.rs	packages/coding-agent/src/cli/args.ts
 crates/ovo-cli/src/input.rs	packages/coding-agent/src/cli/file-processor.ts
 crates/ovo-cli/src/input.rs	packages/coding-agent/src/cli/initial-message.ts

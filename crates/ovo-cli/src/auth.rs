@@ -1,17 +1,27 @@
 // Ported from earendil-works/pi packages/coding-agent/src/cli/auth-check.ts (MIT).
 // Ported from earendil-works/pi packages/coding-agent/src/cli/auth-command.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/cli/auth-login.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/cli/auth-logout.ts (MIT).
 // Ported from earendil-works/pi packages/coding-agent/src/cli/credential-print.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/core/provider-matching.ts (MIT).
 // Ported from earendil-works/pi packages/coding-agent/src/package-manager-cli.ts (MIT).
 //! CLI `update --models` and `auth` subcommand handlers.
 
 use std::collections::BTreeMap;
+use std::io::IsTerminal as _;
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ovo_ai::auth::resolve::AuthResolutionOverrides;
-use ovo_ai::auth::types::{AuthResult, Credential};
-use ovo_ai::models_error::ModelsErrorCode;
+use ovo_ai::auth::types::{
+    AuthEvent, AuthInteraction, AuthPrompt, AuthPromptKind, AuthResult, AuthSelectOption,
+    Credential, LoginOptions,
+};
+use ovo_ai::models::AuthType;
+use ovo_ai::models_error::{ModelsError, ModelsErrorCode};
+use ovo_ai::provider::Provider;
 use ovo_config::APP_NAME;
 use ovo_host::AuthPurpose;
 use secrecy::ExposeSecret as _;
@@ -20,8 +30,13 @@ use tokio_util::sync::CancellationToken;
 
 use crate::app::{stderr_line, stdout_write};
 use crate::args::{DiagnosticKind, parse_args};
+use crate::auth_terminal::{
+    display_url, open_browser, read_question, read_secret, replace_control_characters, web_url,
+};
 
 const UPDATE_MODELS_USAGE: &str = "Usage: ovo update --models";
+const AUTH_LOGIN_USAGE: &str = "ovo auth login <provider> [--api-key] [--no-browser]";
+const AUTH_LOGOUT_USAGE: &str = "ovo auth logout <provider>";
 const UPDATE_MODELS_TIMEOUT: Duration = Duration::from_secs(15);
 const AUTH_COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
 const DEFAULT_BEARER_TOKEN_MIN_EXPIRY_MS: u64 = 30 * 60_000;
@@ -91,8 +106,7 @@ pub(crate) async fn run_update(
         stderr_line("Error: Model catalog refresh timed out.");
         return ExitCode::from(1);
     }
-    let mut errors: Vec<(String, ovo_ai::models_error::ModelsError)> =
-        result.errors.into_iter().collect();
+    let mut errors: Vec<(String, ModelsError)> = result.errors.into_iter().collect();
     errors.sort_by(|left, right| left.0.cmp(&right.0));
     let mut failures = Vec::new();
     for (provider, error) in errors {
@@ -702,9 +716,27 @@ pub(crate) async fn run_auth(
         stdout_write(&auth_help_text());
         return ExitCode::SUCCESS;
     }
-    if matches!(args.first().map(String::as_str), Some("login" | "logout")) {
-        stderr_line("Error: auth login and logout are not implemented yet.");
-        return ExitCode::from(1);
+    match args
+        .split_first()
+        .map(|(first, rest)| (first.as_str(), rest))
+    {
+        Some(("login", rest)) => {
+            let filtered: Vec<String> = rest
+                .iter()
+                .filter(|arg| arg.as_str() != "--offline")
+                .cloned()
+                .collect();
+            return run_auth_login(&filtered, agent, cwd).await;
+        }
+        Some(("logout", rest)) => {
+            let filtered: Vec<String> = rest
+                .iter()
+                .filter(|arg| arg.as_str() != "--offline")
+                .cloned()
+                .collect();
+            return run_auth_logout(&filtered, agent, cwd).await;
+        }
+        _ => {}
     }
     let command = match parse_auth_command(args) {
         Ok(command) => command,
@@ -744,6 +776,571 @@ pub(crate) async fn run_auth(
         Err(_) => {
             token.cancel();
             stderr_line("Error: Credential resolution timed out.");
+            ExitCode::from(1)
+        }
+    }
+}
+
+struct LoginRequest {
+    provider_ref: String,
+    api_key: bool,
+    browser: bool,
+}
+
+fn parse_login_request(args: &[String]) -> Result<LoginRequest, String> {
+    let usage = || format!("Usage: {AUTH_LOGIN_USAGE}");
+    let mut provider_ref = String::new();
+    let mut api_key = false;
+    let mut browser = true;
+    for arg in args {
+        match arg.as_str() {
+            "--api-key" => api_key = true,
+            "--no-browser" => browser = false,
+            other if other.starts_with('-') || !provider_ref.is_empty() => return Err(usage()),
+            other => other.clone_into(&mut provider_ref),
+        }
+    }
+    if provider_ref.is_empty() {
+        return Err(usage());
+    }
+    if api_key && !browser {
+        return Err(String::from(
+            "--no-browser only applies to account sign-in; omit it with --api-key.",
+        ));
+    }
+    Ok(LoginRequest {
+        provider_ref,
+        api_key,
+        browser,
+    })
+}
+
+fn find_matching_provider(
+    providers: &[Arc<dyn Provider>],
+    provider_ref: &str,
+) -> Option<Arc<dyn Provider>> {
+    let normalized = provider_ref.trim().to_lowercase();
+    if normalized.is_empty() {
+        return None;
+    }
+    providers
+        .iter()
+        .find(|provider| {
+            provider.id().to_lowercase() == normalized
+                || provider.name().to_lowercase() == normalized
+        })
+        .cloned()
+}
+
+fn select_auth_type(provider: &dyn Provider, api_key: bool) -> Result<AuthType, String> {
+    let auth = provider.auth();
+    let has_api_key_login = auth.api_key.as_ref().is_some_and(|m| m.login.is_some());
+    if !api_key && auth.oauth.is_some() {
+        return Ok(AuthType::OAuth);
+    }
+    if has_api_key_login {
+        return Ok(AuthType::ApiKey);
+    }
+    if api_key && auth.oauth.is_some() {
+        return Err(format!(
+            "{} has no API key login. Omit --api-key to sign in.",
+            provider.name()
+        ));
+    }
+    let method = auth
+        .api_key
+        .as_ref()
+        .map_or("ambient credentials", |m| m.name.as_str());
+    Err(format!(
+        "{} is configured outside {APP_NAME} ({method}).",
+        provider.name()
+    ))
+}
+
+#[derive(Clone, Copy)]
+enum MethodChoice {
+    Ask,
+    Browser,
+    Other,
+}
+
+struct CliLoginInteraction {
+    provider_id: String,
+    browser: bool,
+    method_choice: MethodChoice,
+    signal: CancellationToken,
+    skipped_methods: Mutex<Vec<String>>,
+}
+
+impl CliLoginInteraction {
+    fn select_method(
+        &self,
+        message: String,
+        options: Vec<AuthSelectOption>,
+        signal: CancellationToken,
+    ) -> ovo_ai::provider::BoxFuture<'_, Result<String, ModelsError>> {
+        Box::pin(async move {
+            let Some((first, others)) = options.split_first() else {
+                return Err(ModelsError::new(
+                    ModelsErrorCode::Auth,
+                    "No sign-in methods available",
+                ));
+            };
+            match self.method_choice {
+                MethodChoice::Ask => {
+                    select_in_terminal(&message, &options, signal, self.signal.clone()).await
+                }
+                MethodChoice::Browser => {
+                    *self
+                        .skipped_methods
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                        others.iter().map(|option| option.label.clone()).collect();
+                    Ok(first.id.clone())
+                }
+                MethodChoice::Other => match others {
+                    [] => Ok(first.id.clone()),
+                    [only] => {
+                        stdout_write(&format!("{message} {}\n", only.label));
+                        Ok(only.id.clone())
+                    }
+                    more => select_in_terminal(&message, more, signal, self.signal.clone()).await,
+                },
+            }
+        })
+    }
+
+    fn notify_auth_url(&self, url: &str, instructions: Option<&str>) {
+        stdout_write(&format!(
+            "Open this URL to sign in:\n  {}\n",
+            display_url(url)
+        ));
+        if let Some(instructions) = instructions {
+            stdout_write(&format!("{instructions}\n"));
+        }
+        if self.browser
+            && let Some(target) = web_url(url)
+        {
+            open_browser(&target);
+        }
+        let skipped = self
+            .skipped_methods
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let rerun = format!(
+            "\"{APP_NAME} auth login {} --no-browser\"",
+            self.provider_id
+        );
+        match skipped.as_slice() {
+            [] => {}
+            [only] => stdout_write(&format!("To use \"{only}\" instead, run {rerun}\n")),
+            many => {
+                let labels = many
+                    .iter()
+                    .map(|label| format!("\"{label}\""))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                stdout_write(&format!(
+                    "Other sign-in methods: {labels}. Run {rerun} to choose one.\n"
+                ));
+            }
+        }
+    }
+}
+
+impl AuthInteraction for CliLoginInteraction {
+    fn signal(&self) -> CancellationToken {
+        self.signal.clone()
+    }
+
+    fn prompt(
+        &self,
+        prompt: AuthPrompt,
+    ) -> ovo_ai::provider::BoxFuture<'_, Result<String, ModelsError>> {
+        let combined = prompt.signal.map_or_else(
+            || self.signal.clone(),
+            |prompt_signal| self.signal.child_token().tap_cancel(prompt_signal),
+        );
+        Box::pin(async move {
+            match prompt.kind {
+                AuthPromptKind::Select { message, options } => {
+                    self.select_method(message, options, combined).await
+                }
+                AuthPromptKind::Secret {
+                    message,
+                    placeholder,
+                } => {
+                    let suffix = placeholder.map_or_default(|text| format!(" ({text})"));
+                    let prompt_text = format!("{message}{suffix}: ");
+                    read_secret(&prompt_text, combined, self.signal.clone())
+                        .await
+                        .map_err(|err| ModelsError::new(ModelsErrorCode::Auth, err))
+                }
+                AuthPromptKind::Text {
+                    message,
+                    placeholder,
+                }
+                | AuthPromptKind::ManualCode {
+                    message,
+                    placeholder,
+                } => {
+                    let suffix = placeholder.map_or_default(|text| format!(" ({text})"));
+                    let prompt_text = format!("{message}{suffix}: ");
+                    read_question(&prompt_text, combined, self.signal.clone())
+                        .await
+                        .map_err(|err| ModelsError::new(ModelsErrorCode::Auth, err))
+                }
+                _ => Err(ModelsError::new(
+                    ModelsErrorCode::Auth,
+                    "Unsupported auth prompt kind",
+                )),
+            }
+        })
+    }
+
+    fn notify(&self, event: AuthEvent) {
+        match event {
+            AuthEvent::AuthUrl { url, instructions } => {
+                self.notify_auth_url(&url, instructions.as_deref());
+            }
+            AuthEvent::DeviceCode {
+                user_code,
+                verification_uri,
+                open_browser_on_confirm,
+                ..
+            } => {
+                stdout_write(&format!(
+                    "Open {} and enter code: {user_code}\n",
+                    display_url(&verification_uri)
+                ));
+                if self.browser
+                    && open_browser_on_confirm
+                    && let Some(target) = web_url(&verification_uri)
+                {
+                    open_browser(&target);
+                }
+                stdout_write("Waiting for authentication...\n");
+            }
+            AuthEvent::Info { message, links } => {
+                stdout_write(&format!("{message}\n"));
+                for link in links {
+                    let prefix = link.label.map_or_default(|label| format!("{label}: "));
+                    stdout_write(&format!("  {prefix}{}\n", display_url(&link.url)));
+                }
+            }
+            AuthEvent::Progress { message } => {
+                stdout_write(&format!("{message}\n"));
+            }
+            _ => {}
+        }
+    }
+}
+
+trait TokenCombine {
+    fn tap_cancel(self, other: CancellationToken) -> Self;
+}
+
+impl TokenCombine for CancellationToken {
+    fn tap_cancel(self, other: CancellationToken) -> Self {
+        let linked = self.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                () = other.cancelled() => linked.cancel(),
+                () = linked.cancelled() => {}
+            }
+        });
+        self
+    }
+}
+
+async fn select_in_terminal(
+    message: &str,
+    options: &[AuthSelectOption],
+    signal: CancellationToken,
+    interrupt: CancellationToken,
+) -> Result<String, ModelsError> {
+    stdout_write(&format!("{message}\n"));
+    for (index, option) in options.iter().enumerate() {
+        let desc = option
+            .description
+            .as_deref()
+            .map_or_default(|text| format!(" - {text}"));
+        stdout_write(&format!("  {}. {}{desc}\n", index + 1, option.label));
+    }
+    loop {
+        let answer = read_question(
+            &format!("Select 1-{}: ", options.len()),
+            signal.clone(),
+            interrupt.clone(),
+        )
+        .await
+        .map_err(|err| ModelsError::new(ModelsErrorCode::Auth, err))?;
+        let trimmed = answer.trim();
+        if let Ok(number) = trimmed.parse::<usize>()
+            && number >= 1
+            && let Some(option) = options.get(number - 1)
+        {
+            return Ok(option.id.clone());
+        }
+        stdout_write(&format!("Enter a number from 1 to {}.\n", options.len()));
+    }
+}
+
+fn spawn_ctrl_c_listener(signal: CancellationToken) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            signal.cancel();
+        }
+    })
+}
+
+async fn run_auth_login(args: &[String], agent: &ovo_config::AgentDir, cwd: &Path) -> ExitCode {
+    let request = match parse_login_request(args) {
+        Ok(request) => request,
+        Err(message) => {
+            stderr_line(&message);
+            return ExitCode::from(1);
+        }
+    };
+    let auth_models =
+        match ovo_host::build_auth_models(AuthPurpose::LoginLogout, agent, cwd, None).await {
+            Ok(models) => models,
+            Err(error) => {
+                stderr_line(&format!("Error: {error}"));
+                return ExitCode::from(1);
+            }
+        };
+    let providers = auth_models.models.get_providers();
+    let Some(provider) = find_matching_provider(&providers, &request.provider_ref) else {
+        let mut login_ids: Vec<&str> = providers
+            .iter()
+            .filter(|candidate| {
+                let auth = candidate.auth();
+                auth.oauth.is_some() || auth.api_key.as_ref().is_some_and(|m| m.login.is_some())
+            })
+            .map(|candidate| candidate.id())
+            .collect();
+        login_ids.sort_unstable();
+        stderr_line(&format!(
+            "Unknown provider \"{}\".",
+            replace_control_characters(&request.provider_ref)
+        ));
+        stderr_line(&format!("Providers: {}", login_ids.join(", ")));
+        return ExitCode::from(1);
+    };
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        stderr_line(&format!(
+            "\"{AUTH_LOGIN_USAGE}\" requires an interactive terminal"
+        ));
+        return ExitCode::from(1);
+    }
+    let auth_type = match select_auth_type(provider.as_ref(), request.api_key) {
+        Ok(auth_type) => auth_type,
+        Err(message) => {
+            stderr_line(&message);
+            return ExitCode::from(1);
+        }
+    };
+    let signed_in_label = provider
+        .auth()
+        .oauth
+        .as_ref()
+        .and_then(|oauth| oauth.signed_in_label.clone())
+        .unwrap_or_else(|| format!("Logged in to {}", provider.name()));
+    let signal = CancellationToken::new();
+    let ctrl_c = spawn_ctrl_c_listener(signal.clone());
+    let method_choice = if auth_type == AuthType::ApiKey {
+        MethodChoice::Ask
+    } else if request.browser {
+        MethodChoice::Browser
+    } else {
+        MethodChoice::Other
+    };
+    let interaction: Arc<dyn AuthInteraction> = Arc::new(CliLoginInteraction {
+        provider_id: provider.id().to_owned(),
+        browser: request.browser,
+        method_choice,
+        signal: signal.clone(),
+        skipped_methods: Mutex::new(Vec::new()),
+    });
+    let device_agent = agent.clone();
+    let device_cwd = cwd.to_path_buf();
+    let mut login_options = LoginOptions::default();
+    login_options.get_device_id = Some(Arc::new(move || {
+        let mut settings = ovo_config::SettingsManager::load(&device_agent, &device_cwd, false);
+        settings
+            .device_id_or_create(|| uuid::Uuid::new_v4().to_string())
+            .map_err(|error| error.to_string())
+    }));
+    let login_result = auth_models
+        .models
+        .login(provider.id(), auth_type, interaction, login_options)
+        .await;
+    if let Err(error) = login_result {
+        ctrl_c.abort();
+        let message = error.to_string();
+        if signal.is_cancelled() || message == "Login cancelled" {
+            stderr_line("Login cancelled.");
+        } else {
+            stderr_line(&format!(
+                "Failed to log in to {}: {message}",
+                provider.name()
+            ));
+        }
+        return ExitCode::from(1);
+    }
+    let saved_label = if auth_type == AuthType::OAuth {
+        signed_in_label
+    } else {
+        format!("Saved API key for {}", provider.name())
+    };
+    stdout_write(&format!(
+        "{saved_label}. Credentials saved to {}\n",
+        agent.auth_path().display()
+    ));
+    refresh_provider_catalog(provider.as_ref(), &auth_models.models, &signal).await;
+    ctrl_c.abort();
+    // Extension point for post-login provider integration (e.g. Radius MCP config).
+    ExitCode::SUCCESS
+}
+
+async fn refresh_provider_catalog(
+    provider: &dyn Provider,
+    models: &ovo_ai::models::Models,
+    signal: &CancellationToken,
+) {
+    let refresh_signal = signal.child_token();
+    let mut options = ovo_ai::models::ModelsRefreshOptions::default();
+    options.providers = Some(vec![provider.id().to_owned()]);
+    options.allow_network = Some(true);
+    options.signal = Some(refresh_signal.clone());
+    let outcome = tokio::select! {
+        biased;
+        () = signal.cancelled() => {
+            refresh_signal.cancel();
+            stdout_write(&format!(
+                "Skipped the {} model catalog refresh; {APP_NAME} refreshes it on next start.\n",
+                provider.name()
+            ));
+            return;
+        }
+        outcome = tokio::time::timeout(UPDATE_MODELS_TIMEOUT, models.refresh(options)) => outcome,
+    };
+    match outcome {
+        Ok(result) if signal.is_cancelled() => {
+            let _ = result;
+            stdout_write(&format!(
+                "Skipped the {} model catalog refresh; {APP_NAME} refreshes it on next start.\n",
+                provider.name()
+            ));
+        }
+        Ok(result) if result.aborted => {
+            stdout_write(&format!(
+                "The {} model catalog refresh timed out; {APP_NAME} refreshes it on next start.\n",
+                provider.name()
+            ));
+        }
+        Ok(result) if !result.errors.is_empty() => {
+            stdout_write(&format!(
+                "The {} model catalog could not be refreshed; {APP_NAME} retries on next start.\n",
+                provider.name()
+            ));
+        }
+        Err(_) => {
+            refresh_signal.cancel();
+            stdout_write(&format!(
+                "The {} model catalog refresh timed out; {APP_NAME} refreshes it on next start.\n",
+                provider.name()
+            ));
+        }
+        Ok(_) => {}
+    }
+}
+
+async fn run_auth_logout(args: &[String], agent: &ovo_config::AgentDir, cwd: &Path) -> ExitCode {
+    let Some((provider_ref, rest)) = args.split_first() else {
+        stderr_line(&format!("Usage: {AUTH_LOGOUT_USAGE}"));
+        return ExitCode::from(1);
+    };
+    if provider_ref.starts_with('-') || !rest.is_empty() {
+        stderr_line(&format!("Usage: {AUTH_LOGOUT_USAGE}"));
+        return ExitCode::from(1);
+    }
+    let snapshot = match ovo_config::AuthStore::new(&agent.auth_path()).read_only_snapshot() {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            stderr_line(&format!("Could not read stored credentials: {error}"));
+            return ExitCode::from(1);
+        }
+    };
+    let stored = snapshot.list();
+    let auth_models =
+        match ovo_host::build_auth_models(AuthPurpose::LoginLogout, agent, cwd, None).await {
+            Ok(models) => models,
+            Err(error) => {
+                stderr_line(&format!("Error: {error}"));
+                return ExitCode::from(1);
+            }
+        };
+    let provider = find_matching_provider(&auth_models.models.get_providers(), provider_ref);
+    let target_id = provider
+        .as_ref()
+        .map_or(provider_ref.as_str(), |candidate| candidate.id());
+    let credential = stored.iter().find(|item| item.provider_id == target_id);
+    if provider.is_none() && credential.is_none() {
+        let mut stored_ids: Vec<&str> = stored
+            .iter()
+            .map(|item| item.provider_id.as_str())
+            .collect();
+        stored_ids.sort_unstable();
+        stderr_line(&format!(
+            "Unknown provider \"{}\".",
+            replace_control_characters(provider_ref)
+        ));
+        let listed = if stored_ids.is_empty() {
+            String::from("none")
+        } else {
+            stored_ids.join(", ")
+        };
+        stderr_line(&format!("Stored credentials: {listed}"));
+        return ExitCode::from(1);
+    }
+    let provider_name = provider
+        .as_ref()
+        .map_or(provider_ref.as_str(), |candidate| candidate.name());
+    let Some(credential) = credential else {
+        stdout_write(&format!(
+            "No stored credentials for {provider_name}. Environment variables and models.json config are unchanged.\n"
+        ));
+        return ExitCode::SUCCESS;
+    };
+    let signal = CancellationToken::new();
+    let result = tokio::time::timeout(
+        AUTH_COMMAND_TIMEOUT,
+        auth_models
+            .models
+            .logout(&credential.provider_id, Some(&signal)),
+    )
+    .await;
+    match result {
+        Ok(Ok(())) => {
+            if credential.type_ == "oauth" {
+                stdout_write(&format!("Logged out of {provider_name}.\n"));
+            } else {
+                stdout_write(&format!(
+                    "Removed stored API key for {provider_name}. Environment variables and models.json config are unchanged.\n"
+                ));
+            }
+            ExitCode::SUCCESS
+        }
+        Ok(Err(error)) => {
+            stderr_line(&format!("Logout failed: {error}"));
+            ExitCode::from(1)
+        }
+        Err(_) => {
+            signal.cancel();
+            stderr_line("Logout timed out.");
             ExitCode::from(1)
         }
     }

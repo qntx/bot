@@ -37,6 +37,14 @@ thiserror   = { workspace = true }
 ## Time, io and process driving live in ovo-harness/ovo-tools and are declared there.
 tokio      = { workspace = true, features = ["rt-multi-thread", "signal", "io-std"] }
 tokio-util = { workspace = true }
+url        = { workspace = true }
+uuid       = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["termios", "event"] }
+
+[target.'cfg(windows)'.dependencies]
+winapi-util = "=0.1.11"
 
 [[bin]]
 name = "ovo"
@@ -99,7 +107,7 @@ proptest = { workspace = true }
 wiremock = { workspace = true }
 
 [target.'cfg(unix)'.dev-dependencies]
-rustix = { workspace = true, features = ["pty"] }
+rustix = { workspace = true, features = ["pty", "termios", "event", "process"] }
 
 [lints]
 workspace = true

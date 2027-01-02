@@ -640,3 +640,538 @@ async fn auth_check_and_print() {
     assert_print_and_flag_validation();
     assert_ambiguity_and_flag_validation();
 }
+
+#[cfg(unix)]
+struct PtySession {
+    controller: std::fs::File,
+    slave_read: std::fs::File,
+    child: std::process::Child,
+    stderr_handle: std::thread::JoinHandle<String>,
+}
+
+#[cfg(unix)]
+impl PtySession {
+    fn open_pair() -> (std::fs::File, std::fs::File) {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt as _;
+
+        use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+
+        let controller_fd = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("openpt");
+        grantpt(&controller_fd).expect("grantpt");
+        unlockpt(&controller_fd).expect("unlockpt");
+        let slave_name = ptsname(&controller_fd, Vec::new()).expect("ptsname");
+        let slave_path = Path::new(OsStr::from_bytes(slave_name.as_bytes()));
+        let slave = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(slave_path)
+            .expect("open pty slave");
+        (std::fs::File::from(controller_fd), slave)
+    }
+
+    fn spawn(root: &Root, argv: &[&str], extra_env: &[(&str, &str)]) -> Self {
+        use std::io::Read as _;
+
+        let (controller, slave_in) = Self::open_pair();
+        let slave_out = slave_in.try_clone().expect("clone pty slave");
+        let slave_read = slave_in.try_clone().expect("clone pty reader");
+
+        let mut command = root.command(argv);
+        for (key, value) in extra_env {
+            command.env(key, value);
+        }
+        command
+            .stdin(Stdio::from(slave_in))
+            .stdout(Stdio::from(slave_out))
+            .stderr(Stdio::piped());
+        let mut child = command.spawn().expect("spawn with pty");
+        let mut stderr = child.stderr.take().expect("stderr");
+        let stderr_handle = std::thread::spawn(move || {
+            let mut text = String::new();
+            drop(stderr.read_to_string(&mut text));
+            text
+        });
+        Self {
+            controller,
+            slave_read,
+            child,
+            stderr_handle,
+        }
+    }
+
+    fn spawn_half_tty(root: &Root, argv: &[&str], stdin_tty: bool, stdout_tty: bool) -> Output {
+        let (_controller, slave) = Self::open_pair();
+        let mut command = root.command(argv);
+        if stdin_tty {
+            command.stdin(Stdio::from(slave.try_clone().expect("clone stdin pty")));
+        } else {
+            command.stdin(Stdio::null());
+        }
+        if stdout_tty {
+            command.stdout(Stdio::from(slave));
+        } else {
+            command.stdout(Stdio::piped());
+        }
+        command.stderr(Stdio::piped());
+        command.output().expect("run half-tty command")
+    }
+
+    fn termios(&self) -> rustix::termios::Termios {
+        rustix::termios::tcgetattr(&self.slave_read).expect("tcgetattr")
+    }
+
+    fn send_sigint(&self) {
+        let pid = rustix::process::Pid::from_child(&self.child);
+        rustix::process::kill_process(pid, rustix::process::Signal::INT).expect("send SIGINT");
+    }
+
+    fn write_all(&mut self, bytes: &[u8]) {
+        use std::io::Write as _;
+        self.controller.write_all(bytes).expect("write pty");
+        self.controller.flush().expect("flush pty");
+    }
+
+    fn read_until(&mut self, needle: &str) -> String {
+        use std::io::Read as _;
+
+        use rustix::event::{PollFd, PollFlags, Timespec, poll};
+
+        let mut out = Vec::new();
+        let mut buf = [0u8; 4096];
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            let mut fds = [PollFd::new(&self.controller, PollFlags::IN)];
+            let timeout = Timespec {
+                tv_sec: 0,
+                tv_nsec: 50_000_000,
+            };
+            if poll(&mut fds, Some(&timeout)).unwrap_or(0) == 0 {
+                continue;
+            }
+            let read = match self.controller.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(error) if error.raw_os_error() == Some(5) => break,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => {
+                    assert_eq!(error.kind(), std::io::ErrorKind::Other, "read pty: {error}");
+                    break;
+                }
+            };
+            out.extend_from_slice(&buf[..read]);
+            let text = String::from_utf8_lossy(&out);
+            if text.contains(needle) {
+                return text.into_owned();
+            }
+        }
+        assert!(
+            String::from_utf8_lossy(&out).contains(needle),
+            "timed out waiting for {needle:?}; got {:?}",
+            String::from_utf8_lossy(&out)
+        );
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    fn finish(self, initial_output: String) -> (String, String, i32, rustix::termios::Termios) {
+        let mut child = self.child;
+        let controller = self.controller;
+        let slave_read = self.slave_read;
+        let stderr_handle = self.stderr_handle;
+        let reader = std::thread::spawn(move || drain_pty_controller(controller, initial_output));
+        let status = child.wait().expect("wait child");
+        let after_termios = rustix::termios::tcgetattr(&slave_read).expect("tcgetattr after");
+        // Drop the last slave fd so the controller reader sees EOF/EIO and exits.
+        drop(slave_read);
+        let stdout = reader.join().expect("join stdout");
+        let stderr = stderr_handle.join().expect("join stderr");
+        (stdout, stderr, status.code().unwrap_or(-1), after_termios)
+    }
+}
+
+#[cfg(unix)]
+fn drain_pty_controller(mut controller: std::fs::File, initial_output: String) -> String {
+    use std::io::Read as _;
+
+    let mut out = initial_output.into_bytes();
+    let mut buf = [0u8; 4096];
+    loop {
+        match controller.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => out.extend_from_slice(&buf[..n]),
+            Err(error) if error.raw_os_error() == Some(5) => break,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => {
+                assert!(
+                    error.raw_os_error() == Some(5),
+                    "read pty controller: {error}"
+                );
+                break;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(unix)]
+fn assert_termios_restored(
+    before: &rustix::termios::Termios,
+    after: &rustix::termios::Termios,
+    label: &str,
+) {
+    use rustix::termios::LocalModes;
+    // macOS/BSD kernels may leave the transient PENDIN flag set when restoring
+    // canonical mode after raw input.
+    assert_eq!(
+        after.local_modes.difference(LocalModes::PENDIN),
+        before.local_modes.difference(LocalModes::PENDIN),
+        "{label}: local_modes must be restored"
+    );
+    assert_eq!(
+        after.input_modes, before.input_modes,
+        "{label}: input_modes must be restored"
+    );
+}
+
+fn assert_login_non_tty_and_usage() {
+    let root = Root::new();
+    let out = root.run(&["auth", "login", "anthropic", "--api-key"]);
+    assert_eq!(exit_code(&out), 1, "non-TTY login exits 1");
+    assert_eq!(
+        out.stdout,
+        Vec::<u8>::new(),
+        "non-TTY login writes no stdout"
+    );
+    assert!(
+        stderr_str(&out).contains("requires an interactive terminal"),
+        "stderr: {}",
+        stderr_str(&out)
+    );
+    assert!(!root.agent_dir().exists(), "non-TTY login creates no files");
+
+    #[cfg(unix)]
+    for (stdin_tty, stdout_tty, label) in [
+        (true, false, "stdin-tty-only"),
+        (false, true, "stdout-tty-only"),
+    ] {
+        let half_root = Root::new();
+        let half = PtySession::spawn_half_tty(
+            &half_root,
+            &["auth", "login", "anthropic", "--api-key"],
+            stdin_tty,
+            stdout_tty,
+        );
+        assert_eq!(exit_code(&half), 1, "{label} exits 1");
+        assert!(
+            stderr_str(&half).contains("requires an interactive terminal"),
+            "{label} stderr: {}",
+            stderr_str(&half)
+        );
+        assert!(!half_root.agent_dir().exists(), "{label} creates no files");
+    }
+
+    for args in [
+        &["auth", "login"][..],
+        &["auth", "login", "anthropic", "--api-key", "--no-browser"][..],
+        &["auth", "login", "bad\x1b[31mprov"][..],
+        &["auth", "login", "openai-codex", "--api-key"][..],
+    ] {
+        let out = root.run(args);
+        assert_eq!(exit_code(&out), 1, "expected exit 1 for {args:?}");
+        assert_eq!(out.stdout, Vec::<u8>::new(), "no stdout for {args:?}");
+        assert!(
+            !stderr_str(&out).contains('\x1b'),
+            "control characters sanitized for {args:?}"
+        );
+        assert!(!root.agent_dir().exists(), "no files created for {args:?}");
+    }
+}
+
+#[cfg(unix)]
+fn assert_pty_api_key_happy_and_limits() {
+    let root = Root::new();
+    let secret = "synth-hidden-api-key-12345";
+    let mut pty = PtySession::spawn(&root, &["auth", "login", "anthropic", "--api-key"], &[]);
+    let before = pty.termios();
+    let prompt = pty.read_until("Enter Anthropic API key");
+    pty.write_all(format!("{secret}\r").as_bytes());
+    let (stdout, stderr, code, after) = pty.finish(prompt);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    assert!(
+        !stdout.contains(secret),
+        "secret must not echo to pty stdout"
+    );
+    assert!(!stderr.contains(secret), "secret must not echo to stderr");
+    assert_termios_restored(&before, &after, "happy-path");
+    let auth_path = root.agent_dir().join("auth.json");
+    let saved: Value =
+        serde_json::from_str(&std::fs::read_to_string(&auth_path).expect("read auth"))
+            .expect("parse auth");
+    assert_eq!(saved["anthropic"]["type"], "api_key", "saved type");
+    assert_eq!(saved["anthropic"]["key"], secret, "saved key");
+    assert!(
+        !root.agent_dir().join("settings.json").exists(),
+        "anthropic login does not write deviceId"
+    );
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&auth_path)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "auth.json created with mode 0600");
+    }
+
+    let exact_root = Root::new();
+    let exact_secret = "e".repeat(16 * 1024);
+    let mut pty = PtySession::spawn(
+        &exact_root,
+        &["auth", "login", "anthropic", "--api-key"],
+        &[],
+    );
+    let before_exact = pty.termios();
+    let prompt_exact = pty.read_until("Enter Anthropic API key");
+    pty.write_all(format!("{exact_secret}\r").as_bytes());
+    let (stdout, stderr, code, after_exact) = pty.finish(prompt_exact);
+    assert_eq!(code, 0, "exact 16 KiB secret accepted; stderr: {stderr}");
+    assert!(!stdout.contains(&exact_secret), "no echo on stdout");
+    assert!(!stderr.contains(&exact_secret), "no echo on stderr");
+    assert_termios_restored(&before_exact, &after_exact, "exact-16k");
+
+    let over_root = Root::new();
+    let over_secret = "k".repeat(16 * 1024 + 1);
+    let mut pty = PtySession::spawn(
+        &over_root,
+        &["auth", "login", "anthropic", "--api-key"],
+        &[],
+    );
+    let before_over = pty.termios();
+    let prompt_over = pty.read_until("Enter Anthropic API key");
+    pty.write_all(format!("{over_secret}\r").as_bytes());
+    let (stdout, stderr, code, after_over) = pty.finish(prompt_over);
+    assert_eq!(code, 1, "oversize secret rejected");
+    assert!(!stdout.contains(&over_secret), "no echo on stdout");
+    assert!(!stderr.contains(&over_secret), "no echo on stderr");
+    assert_termios_restored(&before_over, &after_over, "over-16k");
+    assert!(
+        !over_root.agent_dir().join("auth.json").exists(),
+        "oversize secret writes no auth.json"
+    );
+}
+
+#[cfg(unix)]
+fn assert_pty_api_key_cancellations() {
+    let cancel_root = Root::new();
+    let mut pty = PtySession::spawn(
+        &cancel_root,
+        &["auth", "login", "anthropic", "--api-key"],
+        &[],
+    );
+    let before_cancel = pty.termios();
+    let prompt_cancel = pty.read_until("Enter Anthropic API key");
+    pty.write_all(&[0x03]);
+    let (_, stderr, code, after_cancel) = pty.finish(prompt_cancel);
+    assert_eq!(code, 1, "cancelled login exits 1");
+    assert!(
+        stderr.contains("Login cancelled."),
+        "cancelled stderr: {stderr}"
+    );
+    assert_termios_restored(&before_cancel, &after_cancel, "ctrl-c");
+    assert!(
+        !cancel_root.agent_dir().join("auth.json").exists(),
+        "cancelled login writes no auth.json"
+    );
+
+    let sigint_root = Root::new();
+    let mut pty = PtySession::spawn(
+        &sigint_root,
+        &["auth", "login", "anthropic", "--api-key"],
+        &[],
+    );
+    let before_sigint = pty.termios();
+    let prompt_sigint = pty.read_until("Enter Anthropic API key");
+    pty.send_sigint();
+    let (_, stderr, code, after_sigint) = pty.finish(prompt_sigint);
+    assert_eq!(code, 1, "SIGINT login exits 1");
+    assert!(
+        stderr.contains("Login cancelled."),
+        "SIGINT stderr: {stderr}"
+    );
+    assert_termios_restored(&before_sigint, &after_sigint, "sigint");
+    assert!(
+        !sigint_root.agent_dir().join("auth.json").exists(),
+        "SIGINT login writes no auth.json"
+    );
+}
+
+#[cfg(unix)]
+fn assert_pty_api_key_flows() {
+    assert_pty_api_key_happy_and_limits();
+    assert_pty_api_key_cancellations();
+}
+
+#[cfg(unix)]
+async fn assert_pty_oauth_and_refresh_cancel() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/oauth/device"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "device_code": "synth-device-code",
+            "user_code": "ABCD-1234",
+            "verification_uri": format!("{}/verify", server.uri()),
+            "interval": 1,
+            "expires_in": 60
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/oauth"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "authorizationEndpoint": format!("{}/authorize", server.uri())
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/oauth/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": "synth-login-access",
+            "refresh_token": "synth-login-refresh",
+            "expires_in": 3600
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/config"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(std::time::Duration::from_secs(5))
+                .set_body_json(json!({
+                    "models": []
+                })),
+        )
+        .mount(&server)
+        .await;
+
+    // 1. With --no-browser, no browser launch occurs; SIGINT during post-commit refresh keeps login.
+    let root = Root::new();
+    let browser_log = root.agent_dir().join("browser.log");
+    root.write_models(&radius_models_config(&format!("{}/v1", server.uri())));
+    let mut pty = PtySession::spawn(
+        &root,
+        &["auth", "login", "test-radius", "--no-browser"],
+        &[(
+            "OVO_TEST_BROWSER_LOG",
+            browser_log.to_str().expect("utf8 path"),
+        )],
+    );
+    let initial = pty.read_until("Credentials saved to");
+    pty.send_sigint();
+    let (stdout, stderr, code, _) = pty.finish(initial);
+    assert_eq!(code, 0, "refresh cancel keeps exit 0; stderr: {stderr}");
+    assert!(
+        stdout.contains("Skipped the Test Radius model catalog refresh"),
+        "expected skipped notice; stdout: {stdout}"
+    );
+    assert!(
+        !browser_log.exists(),
+        "--no-browser must not invoke browser launcher"
+    );
+    let saved: Value = serde_json::from_str(
+        &std::fs::read_to_string(root.agent_dir().join("auth.json")).expect("read auth"),
+    )
+    .expect("parse auth");
+    assert_eq!(
+        saved["test-radius"]["access"], "synth-login-access",
+        "credential preserved after refresh cancel"
+    );
+
+    // 2. Without --no-browser, normalized authorization URL is passed to the browser launcher.
+    let browser_root = Root::new();
+    let browser_log_open = browser_root.agent_dir().join("browser.log");
+    browser_root.write_models(&radius_models_config(&format!("{}/v1", server.uri())));
+    let mut pty = PtySession::spawn(
+        &browser_root,
+        &["auth", "login", "test-radius"],
+        &[(
+            "OVO_TEST_BROWSER_LOG",
+            browser_log_open.to_str().expect("utf8 path"),
+        )],
+    );
+    let initial = pty.read_until("To use \"");
+    pty.send_sigint();
+    let (_, stderr, code, _) = pty.finish(initial);
+    assert_eq!(code, 1, "cancelled browser login exits 1; stderr: {stderr}");
+    let logged = std::fs::read_to_string(&browser_log_open).expect("browser log written");
+    assert!(
+        logged
+            .trim()
+            .starts_with(&format!("{}/authorize?", server.uri())),
+        "normalized authorization URL passed to browser launcher: {logged}"
+    );
+}
+
+fn assert_auth_logout() {
+    let empty_root = Root::new();
+    let out = empty_root.run(&["auth", "logout", "anthropic"]);
+    assert_eq!(exit_code(&out), 0, "logout absent exits 0");
+    assert!(
+        stdout_str(&out).contains("No stored credentials for Anthropic"),
+        "stdout: {}",
+        stdout_str(&out)
+    );
+    assert!(!empty_root.agent_dir().exists(), "logout creates no files");
+
+    let root = Root::new();
+    root.write_auth(&json!({
+        "anthropic": { "type": "api_key", "key": "synth-keep-or-del" },
+        "openai-codex": {
+            "type": "oauth",
+            "access": "synth-codex-access",
+            "refresh": "synth-codex-refresh",
+            "expires": future_ms(3_600_000)
+        },
+        "custom-ext": { "type": "api_key", "key": "synth-ext-key" }
+    }));
+
+    let out = root.run(&["auth", "logout", "anthropic"]);
+    assert_eq!(exit_code(&out), 0, "stderr: {}", stderr_str(&out));
+    assert!(
+        stdout_str(&out).contains("Removed stored API key for Anthropic"),
+        "stdout: {}",
+        stdout_str(&out)
+    );
+
+    let out = root.run(&["auth", "logout", "openai-codex"]);
+    assert_eq!(exit_code(&out), 0, "stderr: {}", stderr_str(&out));
+    assert!(
+        stdout_str(&out).contains("Logged out of OpenAI Codex"),
+        "stdout: {}",
+        stdout_str(&out)
+    );
+
+    let out = root.run(&["auth", "logout", "custom-ext"]);
+    assert_eq!(exit_code(&out), 0, "extension provider logout by id");
+
+    let remaining: Value = serde_json::from_str(
+        &std::fs::read_to_string(root.agent_dir().join("auth.json")).expect("read auth"),
+    )
+    .expect("parse auth");
+    assert_eq!(remaining, json!({}), "all three removed cleanly");
+
+    let bad = root.run(&["auth", "logout", "unknown\x1b[31mprov"]);
+    assert_eq!(exit_code(&bad), 1, "unknown logout exits 1");
+    assert!(!stderr_str(&bad).contains('\x1b'), "control chars stripped");
+}
+
+/// parity: CLI-LOGIN
+#[tokio::test(flavor = "multi_thread")]
+async fn auth_login_logout() {
+    assert_login_non_tty_and_usage();
+    #[cfg(unix)]
+    {
+        assert_pty_api_key_flows();
+        assert_pty_oauth_and_refresh_cancel().await;
+    }
+    assert_auth_logout();
+}

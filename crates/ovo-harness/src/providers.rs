@@ -328,7 +328,7 @@ pub fn compose_api_key_auth(
     };
     ApiKeyAuth {
         check: Some(check),
-        login: None,
+        login: inherited.as_ref().and_then(|auth| auth.login.clone()),
         name: inherited
             .as_ref()
             .map_or_else(|| String::from("API key"), |auth| auth.name.clone()),

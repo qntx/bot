@@ -321,7 +321,9 @@ pub async fn build_auth_models(
     let apis = auth_only_apis();
     let _diagnostics =
         ovo_harness::providers::compose_providers(&models, &load, &runner, &cache, &apis);
-    if matches!(purpose, AuthPurpose::Print | AuthPurpose::LoginLogout) {
+    if matches!(purpose, AuthPurpose::Print | AuthPurpose::LoginLogout)
+        && agent_dir.models_store_path().exists()
+    {
         let mut ignored = Vec::new();
         restore_offline_catalogs(&models, &mut ignored).await;
     }
