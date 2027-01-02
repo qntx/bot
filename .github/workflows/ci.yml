@@ -36,7 +36,6 @@ jobs:
       contents: read
     with:
       # rust-version omitted: rust-toolchain.toml pins the toolchain.
-      timeout-minutes: 45
       deny: true
       doc: true
       # Tauri dev-time system libraries (Linux runner).
