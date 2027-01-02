@@ -1454,6 +1454,18 @@
       }
     },
     {
+      "id": "EXT-SEND-MESSAGE",
+      "upstream": ["packages/coding-agent/src/core/agent-session.ts"],
+      "vectors": [],
+      "rust": ["crates/ovo-harness/tests/it/extensions.rs"],
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
+    },
+    {
       "id": "EXT-BOUNDARY",
       "upstream": ["packages/coding-agent/src/core/agent-session.ts"],
       "vectors": [],

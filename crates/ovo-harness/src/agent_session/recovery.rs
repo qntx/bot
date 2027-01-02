@@ -308,6 +308,7 @@ enum BashProjection {
 enum Next {
     Run(ovo_agent::RunHandle),
     Append(Vec<AgentMessage>),
+    FlushCustom,
     Refresh,
     BeforeSettle { has_error: bool },
     Settled,
@@ -335,6 +336,12 @@ fn advance(
             return Next::Run(next);
         }
         *decision = Err(PromptError::Agent);
+    }
+    if shared.writer.persist_error().is_none()
+        && !matches!(decision, Err(PromptError::Persist(_)))
+        && !state.pending_custom_messages.is_empty()
+    {
+        return Next::FlushCustom;
     }
     if shared.writer.persist_error().is_none()
         && !matches!(decision, Err(PromptError::Persist(_)))
@@ -416,6 +423,13 @@ pub(super) async fn post_run_loop(
                 }
                 Next::Append(batch) => {
                     decision = bash::append_bash_messages(&shared, batch)
+                        .await
+                        .map_err(PromptError::Persist)
+                        .and(decision);
+                    projection = BashProjection::NeedsRead;
+                }
+                Next::FlushCustom => {
+                    decision = super::AgentSession::flush_pending_custom_messages(&shared)
                         .await
                         .map_err(PromptError::Persist)
                         .and(decision);

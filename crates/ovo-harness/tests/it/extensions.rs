@@ -4773,3 +4773,363 @@ async fn extension_boundaries() {
     assert!(!original.contains("entry_two"));
     session2.close().await;
 }
+
+/// parity: EXT-SEND-MESSAGE
+#[tokio::test]
+async fn extension_delivery() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use futures::StreamExt as _;
+    use ovo_ext::{
+        BeforeAgentStartResult, Command, CustomMessageDraft, Delivery, InputAction, SendOptions,
+        SendUserOptions, ToolCallDecision,
+    };
+    use ovo_harness::{PromptOutcome, SessionEvent};
+    use ovo_testkit::faux::{
+        FauxOptions, FauxResponseStep, faux_assistant_message, faux_provider, faux_text,
+        faux_tool_call,
+    };
+
+    let cmd_calls = Arc::new(AtomicUsize::new(0));
+    let input_seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sent_during_tool = Arc::new(AtomicBool::new(false));
+    let session_slot: Arc<Mutex<Option<Arc<ovo_harness::AgentSession>>>> =
+        Arc::new(Mutex::new(None));
+    let handled_next = Arc::new(AtomicBool::new(false));
+
+    let linked = {
+        let cmd_calls = Arc::clone(&cmd_calls);
+        let input_seen = Arc::clone(&input_seen);
+        let sent_during_tool = Arc::clone(&sent_during_tool);
+        let session_slot = Arc::clone(&session_slot);
+        let handled_next = Arc::clone(&handled_next);
+        ext("delivery", move |r| {
+            let cmd_calls = Arc::clone(&cmd_calls);
+            let mut parameters = serde_json::Map::new();
+            parameters.insert("type".to_owned(), serde_json::json!("object"));
+            parameters.insert("properties".to_owned(), serde_json::json!({}));
+            r.register_tool_definition(ovo_ext::ToolDefinition::new(Arc::new(NoopExtTool(
+                ovo_ai::types::tool::Tool {
+                    name: "noop_tool".to_owned(),
+                    description: "no-op tool".to_owned(),
+                    parameters,
+                    constrained_sampling: None,
+                },
+            ))))?;
+            r.register_command(Command {
+                name: "extcmd".to_owned(),
+                description: Some("test command".to_owned()),
+                handler: Arc::new(move |_args, _ctx| {
+                    cmd_calls.fetch_add(1, Ordering::SeqCst);
+                    Box::pin(async { Ok(()) })
+                }),
+            })?;
+            let input_seen = Arc::clone(&input_seen);
+            let handled_next = Arc::clone(&handled_next);
+            r.on(Handler::Input(Box::new(move |event| {
+                input_seen.lock().expect("seen").push(event.text.clone());
+                let handle = handled_next.swap(false, Ordering::SeqCst);
+                Box::pin(async move {
+                    if handle {
+                        Ok(InputAction::Handled)
+                    } else {
+                        Ok(InputAction::Continue)
+                    }
+                })
+            })));
+            let sent_during_tool = Arc::clone(&sent_during_tool);
+            let session_slot = Arc::clone(&session_slot);
+            r.on(Handler::ToolCall(Box::new(move |_event| {
+                let first = !sent_during_tool.swap(true, Ordering::SeqCst);
+                let session = session_slot.lock().expect("slot").clone();
+                Box::pin(async move {
+                    if first && let Some(session) = session {
+                        session
+                            .send_message(
+                                CustomMessageDraft {
+                                    custom_type: "mid_tool_note".to_owned(),
+                                    content: "after-tool-result".to_owned(),
+                                    display: true,
+                                    details: None,
+                                },
+                                SendOptions {
+                                    trigger_turn: false,
+                                    deliver_as: None,
+                                },
+                            )
+                            .await
+                            .expect("mid-tool send_message");
+                        // Reentrant followUp via send_user_message must not deadlock.
+                        let queued = session
+                            .send_user_message(
+                                "reentrant follow".to_owned(),
+                                Vec::new(),
+                                SendUserOptions {
+                                    deliver_as: Some(Delivery::FollowUp),
+                                    expand_templates: false,
+                                },
+                            )
+                            .await
+                            .expect("reentrant send_user_message");
+                        assert!(matches!(queued, PromptOutcome::Queued { .. }));
+                    }
+                    Ok(ToolCallDecision::Allow)
+                })
+            })));
+            r.on(Handler::BeforeAgentStart(Box::new(|event| {
+                let prompt = event.prompt.clone();
+                Box::pin(async move {
+                    if prompt == "real_run" {
+                        Ok(BeforeAgentStartResult {
+                            messages: vec![CustomMessageDraft {
+                                custom_type: "before_start_msg".to_owned(),
+                                content: "after-next-turn".to_owned(),
+                                display: true,
+                                details: None,
+                            }],
+                            ..BeforeAgentStartResult::default()
+                        })
+                    } else {
+                        Ok(BeforeAgentStartResult::default())
+                    }
+                })
+            })));
+            Ok(())
+        })
+    };
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = faux_provider(FauxOptions::default()).expect("faux");
+    let runner = Runner::load(vec![linked]).await;
+    let runtime = start_runtime(&temp, &faux, runner.into()).await;
+    let session = Arc::clone(runtime.session());
+    *session_slot.lock().expect("slot") = Some(Arc::clone(&session));
+
+    // 1. Streaming send_message(trigger_turn=false) appends AFTER last toolResult without splitting pairs.
+    let mut tc_msg = faux_assistant_message(vec![faux_tool_call(
+        "noop_tool",
+        serde_json::Map::new(),
+        None,
+    )]);
+    tc_msg.stop_reason = ovo_ai::types::content::StopReason::ToolUse;
+    faux.set_responses(vec![
+        FauxResponseStep::Message(Box::new(tc_msg)),
+        FauxResponseStep::Message(Box::new(faux_assistant_message(vec![faux_text(
+            "after-tool",
+        )]))),
+        FauxResponseStep::Message(Box::new(faux_assistant_message(vec![faux_text(
+            "after-follow",
+        )]))),
+    ]);
+    let PromptOutcome::Started(mut run) = session
+        .prompt(
+            "call tool".to_owned(),
+            ovo_harness::PromptOptions::default(),
+        )
+        .await
+        .expect("prompt")
+    else {
+        panic!("expected started");
+    };
+    while run.next().await.is_some() {}
+    run.outcome().await.expect("outcome");
+
+    let entries = session
+        .read_session(|m| {
+            m.session()
+                .branch_path(None)
+                .iter()
+                .map(|e| e.as_map().clone())
+                .collect::<Vec<_>>()
+        })
+        .await
+        .expect("entries");
+    let call_idx = entries
+        .iter()
+        .position(|e| {
+            e.get("type").and_then(serde_json::Value::as_str) == Some("message")
+                && e.get("message")
+                    .and_then(|m| m.get("role"))
+                    .and_then(serde_json::Value::as_str)
+                    == Some("assistant")
+        })
+        .expect("assistant toolCall");
+    let result_idx = entries
+        .iter()
+        .position(|e| {
+            e.get("type").and_then(serde_json::Value::as_str) == Some("message")
+                && e.get("message")
+                    .and_then(|m| m.get("role"))
+                    .and_then(serde_json::Value::as_str)
+                    == Some("toolResult")
+        })
+        .expect("toolResult");
+    let note_idx = entries
+        .iter()
+        .position(|e| {
+            e.get("type").and_then(serde_json::Value::as_str) == Some("custom_message")
+                && e.get("customType").and_then(serde_json::Value::as_str) == Some("mid_tool_note")
+        })
+        .expect("mid_tool_note");
+    assert_eq!(
+        result_idx,
+        call_idx + 1,
+        "toolCall/toolResult pair must stay adjacent"
+    );
+    assert!(
+        note_idx > result_idx,
+        "mid_tool_note must follow toolResult"
+    );
+
+    // 2. Delivery::NextTurn stays queued on Handled input, then inserts ONCE before before_agent_start.
+    session
+        .send_message(
+            CustomMessageDraft {
+                custom_type: "next_turn_msg".to_owned(),
+                content: "queued-for-next".to_owned(),
+                display: true,
+                details: None,
+            },
+            SendOptions {
+                trigger_turn: false,
+                deliver_as: Some(Delivery::NextTurn),
+            },
+        )
+        .await
+        .expect("next_turn");
+    handled_next.store(true, Ordering::SeqCst);
+    let outcome = session
+        .prompt("skip me".to_owned(), ovo_harness::PromptOptions::default())
+        .await
+        .expect("handled prompt");
+    assert!(matches!(outcome, PromptOutcome::Handled));
+
+    faux.set_responses(vec![FauxResponseStep::Message(Box::new(
+        faux_assistant_message(vec![faux_text("ok1")]),
+    ))]);
+    let PromptOutcome::Started(mut run2) = session
+        .prompt("real_run".to_owned(), ovo_harness::PromptOptions::default())
+        .await
+        .expect("real_run")
+    else {
+        panic!("expected started");
+    };
+    let mut events2 = Vec::new();
+    while let Some(ev) = run2.next().await {
+        events2.push(ev);
+    }
+    run2.outcome().await.expect("outcome2");
+    let custom_order: Vec<String> = events2
+        .iter()
+        .filter_map(|e| match e {
+            SessionEvent::MessageStart { message } => {
+                let raw = serde_json::to_value(message).ok()?;
+                (raw.get("role").and_then(serde_json::Value::as_str) == Some("custom"))
+                    .then(|| {
+                        raw.get("customType")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_owned)
+                    })
+                    .flatten()
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(custom_order, vec!["next_turn_msg", "before_start_msg"]);
+
+    // Subsequent prompt must NOT repeat next_turn_msg.
+    faux.set_responses(vec![FauxResponseStep::Message(Box::new(
+        faux_assistant_message(vec![faux_text("ok2")]),
+    ))]);
+    let PromptOutcome::Started(mut run3) = session
+        .prompt("third".to_owned(), ovo_harness::PromptOptions::default())
+        .await
+        .expect("third")
+    else {
+        panic!("expected started");
+    };
+    while run3.next().await.is_some() {}
+    run3.outcome().await.expect("outcome3");
+    let next_turn_count = session
+        .read_session(|m| {
+            m.session()
+                .branch_path(None)
+                .iter()
+                .filter(|e| {
+                    e.as_map()
+                        .get("customType")
+                        .and_then(serde_json::Value::as_str)
+                        == Some("next_turn_msg")
+                })
+                .count()
+        })
+        .await
+        .expect("count");
+    assert_eq!(next_turn_count, 1);
+
+    // 3. send_user_message defaults expand_templates = false (input hooks run, /extcmd not invoked).
+    faux.set_responses(vec![FauxResponseStep::Message(Box::new(
+        faux_assistant_message(vec![faux_text("literal")]),
+    ))]);
+    let PromptOutcome::Started(mut run4) = session
+        .send_user_message(
+            "/extcmd arg".to_owned(),
+            Vec::new(),
+            SendUserOptions::default(),
+        )
+        .await
+        .expect("send_user_message default")
+    else {
+        panic!("expected started literal");
+    };
+    while run4.next().await.is_some() {}
+    run4.outcome().await.expect("outcome4");
+    assert_eq!(cmd_calls.load(Ordering::SeqCst), 0);
+    assert!(
+        input_seen
+            .lock()
+            .expect("seen")
+            .iter()
+            .any(|t| t == "/extcmd arg")
+    );
+
+    // Explicit expand_templates = true invokes /extcmd.
+    let expanded = session
+        .send_user_message(
+            "/extcmd arg".to_owned(),
+            Vec::new(),
+            SendUserOptions {
+                deliver_as: None,
+                expand_templates: true,
+            },
+        )
+        .await
+        .expect("send_user_message expanded");
+    assert!(matches!(expanded, PromptOutcome::Handled));
+    assert_eq!(cmd_calls.load(Ordering::SeqCst), 1);
+
+    *session_slot.lock().expect("slot") = None;
+    runtime.dispose().await;
+}
+
+struct NoopExtTool(ovo_ai::types::tool::Tool);
+
+impl ovo_ext::ExtensionTool for NoopExtTool {
+    fn tool(&self) -> &ovo_ai::types::tool::Tool {
+        &self.0
+    }
+
+    fn label(&self) -> &str {
+        &self.0.name
+    }
+
+    fn execute(
+        &self,
+        _call: ovo_agent::ToolCallRequest,
+        _ctx: ovo_ext::ExtensionToolContext,
+    ) -> ovo_agent::ToolRun {
+        Box::pin(futures::stream::once(async {
+            ovo_agent::ToolRunEvent::Finished(Ok(ovo_agent::AgentToolResult::text("ok")))
+        }))
+    }
+}

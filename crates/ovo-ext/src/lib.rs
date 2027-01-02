@@ -8,9 +8,9 @@ mod runner;
 mod tools;
 
 pub use context::{
-    CommandContext, CommandForkPosition, CommandHost, ContextGate, ContextSnapshot, ExecRequest,
-    ExecResult, ExtensionContext, HostContext, Mode, NavigateOptions, NavigateResult,
-    TransitionResult,
+    CommandContext, CommandForkPosition, CommandHost, ContextGate, ContextSnapshot, Delivery,
+    ExecRequest, ExecResult, ExtensionContext, HostContext, Mode, NavigateOptions, NavigateResult,
+    SendOptions, SendUserOptions, TransitionResult,
 };
 pub use registrar::{
     Command, CommandHandler, Contribution, Flag, FlagError, FlagKind, FlagValue, PendingFlag,

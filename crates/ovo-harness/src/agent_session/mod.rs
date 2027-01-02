@@ -341,6 +341,10 @@ pub(crate) struct MutableState {
     follow_up_messages: VecDeque<UserMessage>,
     /// Deferred bash records (`_pendingBashMessages`).
     pending_bash_messages: Vec<AgentMessage>,
+    /// Deferred extension custom messages sent while streaming (`trigger_turn = false`).
+    pending_custom_messages: Vec<AgentMessage>,
+    /// Extension custom messages deferred until the next real prompt run starts.
+    pending_next_turn_messages: Vec<AgentMessage>,
     bash_recording_failures: u64,
     writer_poison_noted: bool,
     /// Cancellation of each running user shell execution
@@ -833,10 +837,6 @@ impl AgentListener for Listener {
 
 /// Inputs of one `prompt` call beyond the text (upstream `PromptOptions`,
 /// agent-session.ts L2229-L2234).
-///
-/// Templates always expand: the upstream `expandPromptTemplates` opt-out only
-/// serves `sendUserMessage`, which is M5 surface.
-#[derive(Default)]
 #[non_exhaustive]
 pub struct PromptOptions {
     /// Image attachments.
@@ -846,6 +846,9 @@ pub struct PromptOptions {
     /// Where the prompt goes when a run is active; without it a mid-run
     /// prompt fails with the upstream already-processing error.
     pub streaming_behavior: Option<StreamingBehavior>,
+    /// Whether to dispatch extension commands and expand skill/template commands.
+    /// Defaults to `true` for user prompts and `false` for `send_user_message`.
+    pub expand_templates: bool,
     /// Receive a skill diagnostic during preparation, even if the prompt
     /// is subsequently rejected. Consumes the error instead of returning it.
     pub on_expansion_error: Option<
@@ -854,6 +857,19 @@ pub struct PromptOptions {
     /// Awaited once after preparation and before the first agent request.
     /// A failed acknowledgement cancels startup.
     pub on_started: Option<BoxFuture<'static, Result<(), PromptError>>>,
+}
+
+impl Default for PromptOptions {
+    fn default() -> Self {
+        Self {
+            images: Vec::new(),
+            source: ovo_ext::InputSource::default(),
+            streaming_behavior: None,
+            expand_templates: true,
+            on_expansion_error: None,
+            on_started: None,
+        }
+    }
 }
 
 impl std::fmt::Debug for PromptOptions {
@@ -1066,6 +1082,24 @@ impl std::fmt::Debug for AgentSession {
             .field("session_file", &self.session_file)
             .finish_non_exhaustive()
     }
+}
+
+fn custom_draft_to_agent_message(
+    draft: ovo_ext::CustomMessageDraft,
+    timestamp: i64,
+) -> Result<AgentMessage, ovo_ext::ExtensionError> {
+    if draft.custom_type.is_empty() {
+        return Err(ovo_ext::ExtensionError::Failed);
+    }
+    ovo_session::SessionMessage::Custom(ovo_session::CustomRoleMessage {
+        custom_type: draft.custom_type,
+        content: TextOrBlocksWithImages::Text(draft.content),
+        display: draft.display,
+        details: draft.details,
+        timestamp,
+    })
+    .to_agent_message()
+    .map_err(|_| ovo_ext::ExtensionError::Failed)
 }
 
 fn thinking_from_wire(level: &str) -> ModelThinkingLevel {
@@ -2414,15 +2448,8 @@ impl AgentSession {
             .map_err(|error| PromptError::Extension(error.to_string()))?;
         let mut messages = Vec::with_capacity(start_edits.messages.len());
         for draft in start_edits.messages {
-            let message = ovo_session::SessionMessage::Custom(ovo_session::CustomRoleMessage {
-                custom_type: draft.custom_type,
-                content: TextOrBlocksWithImages::Text(draft.content),
-                display: draft.display,
-                details: draft.details,
-                timestamp: self.sources.now_ms(),
-            })
-            .to_agent_message()
-            .map_err(|_| PromptError::Extension("invalid extension message".into()))?;
+            let message = custom_draft_to_agent_message(draft, self.sources.now_ms())
+                .map_err(|_| PromptError::Extension("invalid extension message".into()))?;
             messages.push(message);
         }
         let has_override = start_edits.system_prompt.is_some()
@@ -2466,6 +2493,9 @@ impl AgentSession {
             ovo_ext::InputAction::Continue => (text, images),
         };
         options.images = next_images;
+        if !options.expand_templates {
+            return Ok(Some((text, None)));
+        }
         let (expanded, mut expansion_error) = self.expand_command_text(&text).await;
         if let Some(report) = options.on_expansion_error.take()
             && let Some(error) = expansion_error.take()
@@ -2519,9 +2549,11 @@ impl AgentSession {
         text: String,
         mut options: PromptOptions,
     ) -> Result<PromptOutcome, PromptError> {
-        let command = self.try_extension_command(&text).await?;
-        if let Some(handled) = command {
-            return Ok(handled);
+        if options.expand_templates {
+            let command = self.try_extension_command(&text).await?;
+            if let Some(handled) = command {
+                return Ok(handled);
+            }
         }
 
         let activity = self.activity().await;
@@ -2624,7 +2656,9 @@ impl AgentSession {
             on_started.await?;
         }
         // Compaction, bash flush, and the start acknowledgement can all span a model switch.
+        let next_turn = std::mem::take(&mut self.shared.lock().pending_next_turn_messages);
         let mut starting = self.starting_messages(text, options.images);
+        starting.extend(next_turn);
         starting.extend(extra_messages);
         let admission = {
             let state = self.shared.lock();
@@ -2652,6 +2686,172 @@ impl AgentSession {
             outcome: outcome_receiver.shared(),
             expansion_error,
         }))
+    }
+
+    /// Flush deferred extension custom messages (sent while streaming with
+    /// `trigger_turn = false`) after tool results finish so tool call/result
+    /// pairs are never split.
+    pub(super) async fn flush_pending_custom_messages(
+        shared: &Arc<Shared>,
+    ) -> Result<(), crate::writer::WriteError> {
+        let batch = std::mem::take(&mut shared.lock().pending_custom_messages);
+        if batch.is_empty() {
+            return Ok(());
+        }
+        for message in batch {
+            shared
+                .append(AppendSource::Session, message_entry(&message))
+                .await?;
+            shared.emit(&SessionEvent::MessageStart {
+                message: message.clone(),
+            });
+            shared.emit(&SessionEvent::MessageEnd { message });
+        }
+        if let Some(projected) = shared.writer.projection_messages().await
+            && let Some(agent) = shared.agent()
+        {
+            agent.replace_messages(projected);
+        }
+        Ok(())
+    }
+
+    /// Deliver a custom extension message following pi's `sendCustomMessage` rules.
+    ///
+    /// # Errors
+    /// Returns [`PromptError`] when validation, persistence, or starting a turn fails.
+    pub async fn send_message(
+        &self,
+        draft: ovo_ext::CustomMessageDraft,
+        options: ovo_ext::SendOptions,
+    ) -> Result<(), PromptError> {
+        let message = custom_draft_to_agent_message(draft, self.sources.now_ms())
+            .map_err(|_| PromptError::Extension("invalid extension message".into()))?;
+        if options.deliver_as == Some(ovo_ext::Delivery::NextTurn) {
+            self.shared.lock().pending_next_turn_messages.push(message);
+            return Ok(());
+        }
+        let is_active = self.shared.lock().active;
+        if is_active && options.trigger_turn {
+            if options.deliver_as == Some(ovo_ext::Delivery::FollowUp) {
+                self.agent.follow_up(message);
+            } else {
+                self.agent.steer(message);
+            }
+            return Ok(());
+        }
+        if options.trigger_turn {
+            return self.start_custom_message_run(message).await;
+        }
+        if is_active {
+            self.shared.lock().pending_custom_messages.push(message);
+            return Ok(());
+        }
+        {
+            let state = self.shared.lock();
+            state.check_input(&state.queue_token)?;
+        }
+        self.shared
+            .append(AppendSource::Session, message_entry(&message))
+            .await
+            .map_err(PromptError::Persist)?;
+        if let Some(projected) = self.shared.writer.projection_messages().await {
+            self.agent.replace_messages(projected);
+        }
+        self.shared.emit(&SessionEvent::MessageStart {
+            message: message.clone(),
+        });
+        self.shared.emit(&SessionEvent::MessageEnd { message });
+        Ok(())
+    }
+
+    async fn start_custom_message_run(&self, message: AgentMessage) -> Result<(), PromptError> {
+        let Some(model) = self.model() else {
+            return Err(PromptError::NoModel {
+                package_dir: self.package_dir.clone(),
+            });
+        };
+        if self
+            .models
+            .check_auth(model.provider.as_str())
+            .await
+            .map_err(|error| PromptError::AuthProbe(error.to_string()))?
+            .is_none()
+        {
+            return Err(PromptError::NoAuth {
+                provider: model.provider.to_string(),
+                package_dir: self.package_dir.clone(),
+            });
+        }
+        let (sender, _receiver) = Route::channel();
+        let (outcome_sender, _outcome_receiver) = oneshot::channel();
+        let (settled_sender, settled) = Settled::new();
+        let mut starting = {
+            let mut state = self.shared.lock();
+            state.check_prompt(&state.queue_token, &self.shared.writer)?;
+            if state.active {
+                drop(state);
+                self.agent.steer(message);
+                return Ok(());
+            }
+            state.active = true;
+            state.run_token = CancellationToken::new();
+            state.retry_attempt = 0;
+            state.retry_cancel = None;
+            state.run_last_assistant = None;
+            state.turn_index = 0;
+            state.settled = Some(settled);
+            state.active_sender = Some(sender);
+            std::mem::take(&mut state.pending_next_turn_messages)
+        };
+        starting.push(message);
+        let handle = match self.agent.prompt(starting) {
+            Ok(handle) => handle,
+            Err(_) => {
+                let mut state = self.shared.lock();
+                state.active = false;
+                state.settled = None;
+                state.active_sender = None;
+                drop(state);
+                drop(settled_sender);
+                return Err(PromptError::Agent);
+            }
+        };
+        let shared = Arc::clone(&self.shared);
+        let agent = Arc::clone(&self.agent);
+        self.spawner.spawn(Box::pin(async move {
+            recovery::post_run_loop(agent, shared, handle, outcome_sender).await;
+            drop(settled_sender);
+        }));
+        Ok(())
+    }
+
+    /// Deliver a user message through [`Self::prompt`] with `expand_templates`
+    /// defaulting to `false`.
+    ///
+    /// # Errors
+    /// Propagates [`PromptError`] from [`Self::prompt`].
+    pub async fn send_user_message(
+        &self,
+        text: String,
+        images: Vec<ovo_ai::types::content::ImageContent>,
+        options: ovo_ext::SendUserOptions,
+    ) -> Result<PromptOutcome, PromptError> {
+        let streaming_behavior = match options.deliver_as {
+            Some(ovo_ext::Delivery::FollowUp) => Some(StreamingBehavior::FollowUp),
+            Some(ovo_ext::Delivery::Steer) => Some(StreamingBehavior::Steer),
+            Some(ovo_ext::Delivery::NextTurn) | None => None,
+        };
+        self.prompt(
+            text,
+            PromptOptions {
+                images,
+                source: ovo_ext::InputSource::Extension,
+                streaming_behavior,
+                expand_templates: options.expand_templates,
+                ..PromptOptions::default()
+            },
+        )
+        .await
     }
 
     /// `_queuePrompt` (agent-session.ts L2349-L2367): queue an expanded

@@ -10,11 +10,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use ovo_ai::provider::BoxFuture;
+use ovo_ai::types::content::ImageContent;
 use ovo_ai::types::model::ModelThinkingLevel;
 use serde_json::Value;
 use tokio::sync::watch;
 
-use crate::{ExtensionError, FlagValue, ToolDefinition};
+use crate::{CustomMessageDraft, ExtensionError, FlagValue, ToolDefinition};
 
 /// Host mode exposed to extension contexts.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -214,6 +215,35 @@ impl ContextGate {
     }
 }
 
+/// Delivery lane for extension-originated messages.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Delivery {
+    /// Interrupt after the current turn's tool calls.
+    Steer,
+    /// Run after the current work settles.
+    FollowUp,
+    /// Defer until the next real prompt run starts.
+    NextTurn,
+}
+
+/// Options for [`ExtensionContext::send_message`].
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SendOptions {
+    /// Whether to start or queue a turn for this message.
+    pub trigger_turn: bool,
+    /// Optional delivery mode when streaming or deferring to the next turn.
+    pub deliver_as: Option<Delivery>,
+}
+
+/// Options for [`ExtensionContext::send_user_message`].
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SendUserOptions {
+    /// Delivery mode when a run is already active.
+    pub deliver_as: Option<Delivery>,
+    /// Whether to dispatch extension commands and expand templates. Defaults to `false`.
+    pub expand_templates: bool,
+}
+
 /// Host backing for [`ExtensionContext`].
 pub trait HostContext: Send + Sync {
     /// Return a public snapshot of the live session.
@@ -276,6 +306,21 @@ pub trait HostContext: Send + Sync {
 
     /// Return all registered tool names in registry order.
     fn all_tools(&self) -> BoxFuture<'_, Result<Vec<String>, ExtensionError>>;
+
+    /// Deliver a custom extension message.
+    fn send_message(
+        &self,
+        message: CustomMessageDraft,
+        options: SendOptions,
+    ) -> BoxFuture<'_, Result<(), ExtensionError>>;
+
+    /// Deliver a user message through the session prompt pipeline.
+    fn send_user_message(
+        &self,
+        text: String,
+        images: Vec<ImageContent>,
+        options: SendUserOptions,
+    ) -> BoxFuture<'_, Result<(), ExtensionError>>;
 }
 
 /// Host backing for slash-command-only actions on [`CommandContext`].
@@ -504,6 +549,35 @@ impl ExtensionContext {
     pub async fn all_tools(&self) -> Result<Vec<String>, ExtensionError> {
         self.gate.check()?;
         self.host.all_tools().await
+    }
+
+    /// Deliver a custom extension message.
+    ///
+    /// # Errors
+    /// Returns [`ExtensionError::StaleContext`] once retired or [`ExtensionError::Failed`] on failure.
+    pub async fn send_message(
+        &self,
+        message: CustomMessageDraft,
+        options: SendOptions,
+    ) -> Result<(), ExtensionError> {
+        self.gate.check()?;
+        self.host.send_message(message, options).await
+    }
+
+    /// Deliver a user message through the session prompt pipeline.
+    ///
+    /// # Errors
+    /// Returns [`ExtensionError::StaleContext`] once retired or [`ExtensionError::Failed`] on failure.
+    pub async fn send_user_message(
+        &self,
+        text: impl Into<String>,
+        images: Vec<ImageContent>,
+        options: SendUserOptions,
+    ) -> Result<(), ExtensionError> {
+        self.gate.check()?;
+        self.host
+            .send_user_message(text.into(), images, options)
+            .await
     }
 }
 

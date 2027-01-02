@@ -392,6 +392,49 @@ impl HostContext for SessionHostContext {
             Ok(session.registry().names())
         })
     }
+
+    fn send_message(
+        &self,
+        message: ovo_ext::CustomMessageDraft,
+        options: ovo_ext::SendOptions,
+    ) -> BoxFuture<'_, Result<(), ExtensionError>> {
+        Box::pin(async move {
+            let session = self.live_session()?;
+            session
+                .send_message(message, options)
+                .await
+                .map_err(|error| match error {
+                    super::PromptError::Persist(w) => map_write_error(&w),
+                    _ => ExtensionError::Failed,
+                })
+        })
+    }
+
+    fn send_user_message(
+        &self,
+        text: String,
+        images: Vec<ovo_ai::types::content::ImageContent>,
+        options: ovo_ext::SendUserOptions,
+    ) -> BoxFuture<'_, Result<(), ExtensionError>> {
+        Box::pin(async move {
+            let session = self.live_session()?;
+            match session
+                .send_user_message(text, images, options)
+                .await
+                .map_err(|error| match error {
+                    super::PromptError::Persist(w) => map_write_error(&w),
+                    _ => ExtensionError::Failed,
+                })? {
+                super::PromptOutcome::Started(run) => {
+                    run.outcome().await.map_err(|error| match error {
+                        super::PromptError::Persist(w) => map_write_error(&w),
+                        _ => ExtensionError::Failed,
+                    })
+                }
+                super::PromptOutcome::Queued { .. } | super::PromptOutcome::Handled => Ok(()),
+            }
+        })
+    }
 }
 
 struct SessionCommandHost {
