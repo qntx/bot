@@ -2352,9 +2352,7 @@
           ]
         }
       },
-      "classes": [
-        "rpc-export-unsupported"
-      ]
+      "classes": []
     },
     {
       "name": "model-control",

@@ -12,6 +12,7 @@
 
 mod app;
 mod args;
+mod export;
 mod help;
 mod import_pi;
 mod input;

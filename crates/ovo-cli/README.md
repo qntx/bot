@@ -42,7 +42,10 @@ OAuth login/refresh and interactive mode are not implemented yet.
 
 `ovo sessions list [--all]` prints the sessions of the current directory
 (or of every project) one per line, tab-separated; `ovo sessions delete
-<path|id>` moves one to the trash (or deletes it). `ovo import-pi` copies
+<path|id>` moves one to the trash (or deletes it). `ovo --export <file>
+[output]` exports a session JSONL file to a self-contained offline HTML
+viewer without starting a session, printing `Exported to: <path>` once on
+stdout. `ovo import-pi` copies
 pi's settings (legacy keys migrated), `models.json`, prompts, skills and
 sessions from `~/.pi/agent` (or `PI_CODING_AGENT_DIR`) into ovo's agent
 directory, never overwriting a file; `auth.json` is not copied.

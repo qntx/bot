@@ -124,8 +124,9 @@ account.
 `set_session_name` takes a nonblank `name`. It trims surrounding whitespace,
 appends the name and emits `session_info_changed` before replying without data.
 Overlapping renames emit events in the same order as their history entries.
-`export_html` returns `export_html is not supported by ovo yet` and does not
-write to the optional `outputPath`.
+`export_html` writes a self-contained offline HTML viewer to the optional
+`outputPath` (or `<cwd>/ovo-session-<stem>.html`) and returns `{"path": "..."}`.
+Aliased, non-regular, or unwritable destinations fail without modifying targets.
 
 ### Models and recovery
 
@@ -303,4 +304,8 @@ project yields only the agent-dir context file where pi still reads the
 tree. Every resource file is capped at 4 MiB. Not yet implemented
 (absent, not stubbed): interactive mode, extensions,
 packages, themes, MCP, OAuth login/refresh, slash commands other than template/skill
-expansion, HTML export.
+expansion.
+
+Offline HTML export is available via `ovo --export <file> [output]`, which
+prints `Exported to: <path>` once and exits `0` without starting a session
+(or exits `1` on missing, aliased, non-regular, or unwritable paths).

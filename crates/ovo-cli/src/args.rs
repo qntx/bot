@@ -126,6 +126,8 @@ pub(crate) struct Args {
     pub no_context_files: bool,
     /// `--offline` skips the background RPC catalog refresh.
     pub offline: bool,
+    /// `--export <input> [output]`.
+    pub export: Option<String>,
     /// `--approve` / `--no-approve` — the project-trust override.
     pub project_trust_override: Option<bool>,
     /// `--version` / `-v`.
@@ -211,6 +213,7 @@ fn assign_value_flag(result: &mut Args, arg: &str, value: &str) {
         "--append-system-prompt" => result.append_system_prompt.push(value.to_owned()),
         "--skill" => result.skill_paths.push(value.to_owned()),
         "--prompt-template" => result.prompt_template_paths.push(value.to_owned()),
+        "--export" => result.export = Some(value.to_owned()),
         "--models" => result.models_patterns = Some(split_list(value)),
         "--exclude-tools" | "-xt" => result.exclude_tools = Some(split_list(value)),
         _ => {
@@ -331,7 +334,8 @@ fn parse_one(result: &mut Args, args: &[String], index: usize, seen_positional: 
         | "--system-prompt"
         | "--append-system-prompt"
         | "--skill"
-        | "--prompt-template" => {
+        | "--prompt-template"
+        | "--export" => {
             match flag_value(arg, next) {
                 Ok(value) => assign_value_flag(result, arg, value),
                 Err(message) => result.diagnostics.push(Diagnostic {
@@ -372,8 +376,7 @@ fn parse_one(result: &mut Args, args: &[String], index: usize, seen_positional: 
         }
         // Flags upstream's parser knows, rejected in this slice; consume
         // the value upstream would consume.
-        "--session-id" | "--fork" | "--name" | "-n" | "--extension" | "-e" | "--theme"
-        | "--export" => {
+        "--session-id" | "--fork" | "--name" | "-n" | "--extension" | "-e" | "--theme" => {
             if next.is_some() {
                 consumed += 1;
             }

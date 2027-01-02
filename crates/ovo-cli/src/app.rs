@@ -103,6 +103,9 @@ pub(crate) async fn run() -> ExitCode {
         stdout_write(&crate::help::help_text());
         return ExitCode::SUCCESS;
     }
+    if let Some(input) = &args.export {
+        return crate::export::run(input, args.messages.first().map(String::as_str), &cwd);
+    }
 
     match run_session(&args, &agent, &cwd).await {
         Ok(code) => code,

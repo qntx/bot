@@ -41,6 +41,7 @@ pub(crate) fn help_text() -> String {
          \x20 --approve, -a                  Trust project-local files for this run\n\
          \x20 --no-approve, -na              Ignore project-local files for this run\n\
          \x20 --offline                      Skip the RPC startup model-catalog refresh\n\
+         \x20 --export <file> [output]       Export a session file to standalone offline HTML\n\
          \x20 --                             End option parsing; treat remaining arguments as messages/files\n\
          \x20 --help, -h                     Show this help\n\
          \x20 --version, -v                  Show version number\n\

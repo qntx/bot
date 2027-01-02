@@ -355,6 +355,7 @@ mod tests {
     }
 
     /// parity: RPC-COMMANDS
+    /// parity: CLI-EXPORT
     #[test]
     fn all_rpc_commands_match_pi() {
         let cases = ovo_testkit::support::vector_cases("vectors/harness/rpc.json");
@@ -365,27 +366,7 @@ mod tests {
             .map(|record| record["command"].as_str().expect("command"))
             .collect::<std::collections::BTreeSet<_>>();
         assert_eq!(covered.len(), 33, "{covered:?}");
-        let export = case("export");
-        assert_eq!(export["classes"], json!(["rpc-export-unsupported"]));
-        assert_eq!(
-            export["expected"]["stdout"],
-            json!([{
-                "type":"response", "command":"export_html", "id":"export_html",
-                "success":true, "data":{"path":"$ROOT/work/branch.html"}
-            }])
-        );
-        let actual = super::rpc::run_case(&export["input"]);
-        assert_eq!(
-            actual["stdout"],
-            json!([{
-                "type":"response", "command":"export_html", "id":"export_html",
-                "success":false, "error":"export_html is not supported by ovo yet"
-            }])
-        );
-        for field in ["exitCode", "stderr", "files"] {
-            assert_eq!(actual[field], export["expected"][field]);
-        }
-        for name in ["memory-replacement", "replacement"] {
+        for name in ["export", "memory-replacement", "replacement"] {
             super::rpc::replay(&case(name));
         }
     }

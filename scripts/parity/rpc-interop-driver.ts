@@ -451,9 +451,9 @@ async function exerciseAllCommands(
   assert.ok(compacted.firstKeptEntryId.length > 0);
 
   mark("export_html");
-  const exportError = await captureError(async () => client.exportHtml(exportTarget));
-  assert.equal(exportError, "export_html is not supported by ovo yet");
-  assert.equal(existsSync(exportTarget), false);
+  const exported = await client.exportHtml(exportTarget);
+  assert.equal(exported.path, exportTarget);
+  assert.equal(existsSync(exportTarget), true);
 
   // Correlated errors leave the session healthy.
   const emptyNameErr = checksVoidErrors
@@ -508,7 +508,7 @@ async function exerciseAllCommands(
     bashOutput: bashOk.output,
     bashAborted: abortedBash.cancelled,
     compactionSummary: compacted.summary,
-    exportError,
+    exported: existsSync(exportTarget),
     emptyNameErr,
     missingSinceErr,
     forkText: forked.text,
