@@ -121,6 +121,8 @@ pub struct HostOptions {
     pub command_runner: Arc<ovo_ai::auth::resolve::ProcessCommandRunner>,
     /// Providers registered after the built-in registry is created.
     pub providers: Vec<ProviderRegistration>,
+    /// Override the remote `pi.dev` model catalog service base URL.
+    pub catalog_base_url: Option<String>,
     /// In-process extensions to load for the session runtime.
     pub extensions: Vec<Arc<dyn ovo_ext::Extension>>,
     /// Built-in extension identifiers to skip before invoking their factories.
@@ -146,6 +148,7 @@ impl HostOptions {
             sources,
             command_runner: Arc::default(),
             providers: Vec::new(),
+            catalog_base_url: None,
             extensions: Vec::new(),
             disabled_extensions: Vec::new(),
         }

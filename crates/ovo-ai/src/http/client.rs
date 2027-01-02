@@ -480,6 +480,69 @@ impl std::fmt::Debug for HttpClient {
     }
 }
 
+/// Default timeout for bounded GET requests (15 s).
+pub const DEFAULT_GET_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Default response-body ceiling for bounded GET requests (8 MiB).
+pub const DEFAULT_GET_MAX_BYTES: usize = 8 * 1024 * 1024;
+
+/// Timeout and body-size policy for [`HttpClient::get_bounded`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct BoundedGetPolicy {
+    /// Deadline covering both connection setup and reading the full body.
+    pub timeout: Duration,
+    /// Maximum allowed response body size in bytes.
+    pub max_bytes: usize,
+}
+
+impl Default for BoundedGetPolicy {
+    fn default() -> Self {
+        Self {
+            timeout: DEFAULT_GET_TIMEOUT,
+            max_bytes: DEFAULT_GET_MAX_BYTES,
+        }
+    }
+}
+
+/// Complete response buffered by [`HttpClient::get_bounded`].
+#[derive(Clone, Debug)]
+pub struct BoundedResponse {
+    /// HTTP status code (including non-2xx and 3xx; redirects are never followed).
+    pub status: u16,
+    /// Response headers (last value per name, case-insensitive lookup).
+    pub headers: HeaderRecord,
+    /// Complete response body bytes (at most `policy.max_bytes`).
+    pub body: Bytes,
+}
+
+/// Failure returned by [`HttpClient::get_bounded`].
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum BoundedGetError {
+    /// Request header name or value was rejected before dispatch.
+    #[error("invalid request header: {0}")]
+    InvalidHeader(String),
+    /// The HTTP client or proxy could not be constructed for the target URL.
+    #[error("failed to prepare HTTP GET request: {0}")]
+    Client(String),
+    /// Transport or body-read failure (credential-redacted, URL stripped).
+    #[error("HTTP GET request failed: {0}")]
+    Transport(String),
+    /// The response body exceeded `policy.max_bytes`.
+    #[error("response body exceeded {limit} bytes")]
+    BodyTooLarge {
+        /// Enforced ceiling in bytes.
+        limit: usize,
+    },
+    /// The deadline elapsed before the full response body arrived.
+    #[error("HTTP GET request timed out")]
+    Timeout,
+    /// The cancellation token fired before completion.
+    #[error("aborted")]
+    Aborted,
+}
+
 impl HttpClient {
     /// A client pool using `config` for every request.
     #[must_use]
@@ -515,6 +578,51 @@ impl HttpClient {
                 sessions.members.remove(&oldest);
             }
         }
+    }
+
+    /// Execute a single GET without redirects or retries, enforcing `policy`
+    /// across connection setup and full body read while racing `token`.
+    ///
+    /// Every HTTP status (including 3xx) is returned to the caller so
+    /// credentialed callers never follow redirects.
+    ///
+    /// # Errors
+    /// Returns [`BoundedGetError`] on invalid headers, client/proxy setup
+    /// errors, transport failures, body overflow, timeout, or cancellation.
+    pub async fn get_bounded(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        policy: BoundedGetPolicy,
+        token: &CancellationToken,
+    ) -> Result<BoundedResponse, BoundedGetError> {
+        if token.is_cancelled() {
+            return Err(BoundedGetError::Aborted);
+        }
+        let route = self
+            .client_for(url, Redirects::Manual)
+            .map_err(|error| BoundedGetError::Client(error.to_string()))?;
+        let mut redactor = CredentialRedactor::from_headers(headers.iter().copied());
+        redactor.add_proxy(route.proxy.as_ref());
+        let request_headers = plain_headers(headers)
+            .map_err(|error| BoundedGetError::InvalidHeader(error.to_string()))?;
+        let read_all = async {
+            let response = route
+                .client
+                .get(url)
+                .headers(request_headers)
+                .send()
+                .await
+                .map_err(|error| bounded_transport_error(error, &redactor))?;
+            read_bounded_response(response, policy.max_bytes, &redactor).await
+        };
+        let timed = tokio::time::timeout(policy.timeout, read_all);
+        let outcome = tokio::select! {
+            biased;
+            () = token.cancelled() => return Err(BoundedGetError::Aborted),
+            outcome = timed => outcome,
+        };
+        outcome.unwrap_or(Err(BoundedGetError::Timeout))
     }
 
     /// One GET without redirects or retries, for an HTTP/1.1 upgrade.
@@ -953,6 +1061,40 @@ impl HttpClient {
         drop(clients);
         Ok(Route { client, proxy })
     }
+}
+
+fn bounded_transport_error(
+    error: reqwest::Error,
+    redactor: &CredentialRedactor,
+) -> BoundedGetError {
+    let mut message = error.without_url().to_string();
+    redactor.redact_field(&mut message);
+    BoundedGetError::Transport(message)
+}
+
+async fn read_bounded_response(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+    redactor: &CredentialRedactor,
+) -> Result<BoundedResponse, BoundedGetError> {
+    let status = response.status().as_u16();
+    let headers = header_record(response.headers());
+    let mut body = bytes::BytesMut::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| bounded_transport_error(error, redactor))?
+    {
+        if body.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(BoundedGetError::BodyTooLarge { limit: max_bytes });
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(BoundedResponse {
+        status,
+        headers,
+        body: body.freeze(),
+    })
 }
 
 fn classify_reqwest_error(error: reqwest::Error) -> SendError {

@@ -67,7 +67,8 @@ use crate::models::{CreateModelsOptions, Models, create_models};
 use crate::models_error::ModelsError;
 use crate::options::{SimpleStreamOptions, StreamOptions};
 use crate::provider::{
-    ApiDispatch, ChatApi, ModelType, ProviderAuth, ProviderSpec, SpecProvider, create_provider,
+    ApiDispatch, ChatApi, ModelType, Provider, ProviderAuth, ProviderSpec, SpecProvider,
+    create_provider,
 };
 use crate::stream::AssistantStream;
 use crate::transcript::TranscriptContext;
@@ -75,6 +76,8 @@ use crate::types::model::Model;
 
 mod cloudflare;
 pub use cloudflare::{cloudflare_ai_gateway, cloudflare_workers_ai};
+mod radius;
+pub use radius::{DEFAULT_RADIUS_GATEWAY, RadiusOptions, normalize_radius_gateway_url, radius};
 
 /// Every built-in provider, in upstream's order.
 ///
@@ -85,10 +88,11 @@ pub fn builtin_providers(
     env: &Arc<dyn Env>,
     file_read: &Arc<dyn FileRead>,
     clock: &AuthClock,
-) -> Result<Vec<SpecProvider>, ModelsError> {
-    Ok(vec![
-        #[cfg(feature = "bedrock")]
-        amazon_bedrock(http, env, None)?,
+) -> Result<Vec<Arc<dyn Provider>>, ModelsError> {
+    let mut providers: Vec<Arc<dyn Provider>> = Vec::new();
+    #[cfg(feature = "bedrock")]
+    providers.push(Arc::new(amazon_bedrock(http, env, None)?));
+    for spec in [
         ant_ling(http)?,
         anthropic_inner(
             http,
@@ -124,6 +128,11 @@ pub fn builtin_providers(
         qwen_token_plan_cn(http)?,
         qwen_token_plan_individual(http)?,
         qwen_token_plan_individual_cn(http)?,
+    ] {
+        providers.push(Arc::new(spec));
+    }
+    providers.push(radius(http, env, RadiusOptions::default())?);
+    for spec in [
         together(http)?,
         vercel_ai_gateway(http)?,
         xai(http)?,
@@ -133,7 +142,10 @@ pub fn builtin_providers(
         xiaomi_token_plan_sgp(http)?,
         zai(http)?,
         zai_coding_cn(http)?,
-    ])
+    ] {
+        providers.push(Arc::new(spec));
+    }
+    Ok(providers)
 }
 
 /// `builtinModels`: a [`Models`] with every built-in provider registered.
@@ -151,7 +163,7 @@ pub fn builtin_models(
         models.file_read(),
         models.auth_clock(),
     )? {
-        models.set_provider(Arc::new(provider));
+        models.set_provider(provider);
     }
     Ok(models)
 }

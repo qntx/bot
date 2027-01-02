@@ -13,10 +13,19 @@ use crate::storage::{
     write_atomic,
 };
 
+/// Maximum accepted size for a `models-store.json` document (512 MiB).
+pub const MAX_CATALOG_BYTES: u64 = 512 * 1024 * 1024;
+
 /// A JSON or schema failure in a models-store document.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum CatalogJsonError {
+    /// The file exceeded [`MAX_CATALOG_BYTES`].
+    #[error("models-store.json exceeded {limit} bytes")]
+    TooLarge {
+        /// Enforced ceiling in bytes.
+        limit: u64,
+    },
     /// The file is not valid UTF-8.
     #[error("models-store.json is not valid UTF-8")]
     InvalidUtf8,
@@ -110,12 +119,38 @@ pub struct CatalogStore {
     lock_options: LockOptions,
 }
 
-fn read_bytes(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
-    match std::fs::read(path) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
+fn read_bytes_limited(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, CatalogStoreError> {
+    use std::io::Read as _;
+
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => {
+            return Err(CatalogStoreError::Io {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    };
+    let mut bytes = Vec::new();
+    let read = file
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|source| CatalogStoreError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    if u64::try_from(read).unwrap_or(u64::MAX) > limit {
+        return Err(CatalogStoreError::Json {
+            path: path.to_path_buf(),
+            source: CatalogJsonError::TooLarge { limit },
+        });
     }
+    Ok(Some(bytes))
+}
+
+fn read_bytes(path: &Path) -> Result<Option<Vec<u8>>, CatalogStoreError> {
+    read_bytes_limited(path, MAX_CATALOG_BYTES)
 }
 
 fn reject_credential_headers(provider: &str, entry: &Value) -> Result<(), CatalogJsonError> {
@@ -229,9 +264,7 @@ impl CatalogStore {
             .map_err(|source| self.io(source))?;
         let lock = FileLock::acquire_cancellable(&self.path, &self.lock_options, Some(cancelled))
             .map_err(|source| self.lock_error(source))?;
-        let bytes = read_bytes(&self.path)
-            .map_err(|source| self.io(source))?
-            .unwrap_or_default();
+        let bytes = read_bytes(&self.path)?.unwrap_or_default();
         let raw = parse_document(&self.path, &bytes)?;
         Ok((raw, lock))
     }
@@ -257,7 +290,8 @@ impl CatalogStore {
     ///
     /// # Errors
     /// Returns [`CatalogStoreError`] when the file cannot be accessed or
-    /// locked, is not valid UTF-8/JSON, or any provider entry is malformed.
+    /// locked, exceeds [`MAX_CATALOG_BYTES`], is not valid UTF-8/JSON, or any
+    /// provider entry is malformed.
     /// Returns [`CatalogStoreError::Lock`] with [`LockError::Cancelled`]
     /// on cancellation before or during lock acquisition.
     pub fn read(
@@ -269,6 +303,103 @@ impl CatalogStore {
         raw.get(id)
             .map(|entry| decode_entry(id, entry).map_err(|source| self.json(source)))
             .transpose()
+    }
+
+    /// Reads every provider entry in a single locked snapshot without creating
+    /// a missing `models-store.json` file.
+    ///
+    /// # Errors
+    /// Returns [`CatalogStoreError`] when the file cannot be accessed or
+    /// locked, exceeds [`MAX_CATALOG_BYTES`], is not valid UTF-8/JSON, or any
+    /// provider entry is malformed.
+    /// Returns [`CatalogStoreError::Lock`] with [`LockError::Cancelled`]
+    /// on cancellation before or during lock acquisition.
+    pub fn read_all(
+        &self,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<std::collections::BTreeMap<String, ModelsStoreEntry>, CatalogStoreError> {
+        if cancelled() {
+            return Err(self.lock_error(LockError::Cancelled));
+        }
+        match std::fs::metadata(&self.path) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(std::collections::BTreeMap::new());
+            }
+            Err(source) => return Err(self.io(source)),
+        }
+        let lock = FileLock::acquire_cancellable(&self.path, &self.lock_options, Some(&cancelled))
+            .map_err(|source| self.lock_error(source))?;
+        let bytes = read_bytes(&self.path)?.unwrap_or_default();
+        drop(lock);
+        let raw = parse_document(&self.path, &bytes)?;
+        let mut out = std::collections::BTreeMap::new();
+        for (provider, entry) in raw {
+            let decoded = decode_entry(&provider, &entry).map_err(|source| self.json(source))?;
+            out.insert(provider, decoded);
+        }
+        Ok(out)
+    }
+
+    /// Conditionally writes `next` for `id` only if the current persisted entry
+    /// matches `expected` canonically. Returns `Ok(false)` without rewriting
+    /// the file when a rival writer changed `id` since `expected` was observed.
+    ///
+    /// # Errors
+    /// Returns [`CatalogStoreError`] when `next` is invalid, or when the
+    /// document cannot be accessed, locked, validated, serialized, or written.
+    pub fn revalidate(
+        &self,
+        id: &str,
+        expected: Option<&ModelsStoreEntry>,
+        next: &ModelsStoreEntry,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<bool, CatalogStoreError> {
+        let next_value = self.validate_entry(id, next)?;
+        let expected_value = expected
+            .map(|entry| {
+                serde_json::to_value(entry)
+                    .map_err(|source| self.json(CatalogJsonError::Serialize { source }))
+            })
+            .transpose()?;
+        let (mut raw, lock) = self.load_locked(&cancelled)?;
+        let current_value = raw
+            .get(id)
+            .map(|entry| {
+                let decoded = decode_entry(id, entry).map_err(|source| self.json(source))?;
+                serde_json::to_value(decoded)
+                    .map_err(|source| self.json(CatalogJsonError::Serialize { source }))
+            })
+            .transpose()?;
+        if current_value != expected_value {
+            return Ok(false);
+        }
+        raw.insert(id.to_owned(), next_value);
+        let text = to_string_pretty_exact(&raw).map_err(|error| {
+            self.io(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+        })?;
+        if cancelled() {
+            return Err(self.lock_error(LockError::Cancelled));
+        }
+        lock.verify().map_err(|source| self.lock_error(source))?;
+        write_atomic(&self.path, &text, Create::Private).map_err(|source| self.io(source))?;
+        Ok(true)
+    }
+
+    fn validate_entry(
+        &self,
+        id: &str,
+        entry: &ModelsStoreEntry,
+    ) -> Result<Value, CatalogStoreError> {
+        let value = serde_json::to_value(entry)
+            .map_err(|source| self.json(CatalogJsonError::Serialize { source }))?;
+        // The provider key adds a nesting level that only the text reader checks.
+        let validation_document = std::collections::BTreeMap::from([(id, &value)]);
+        let text = to_string_pretty_exact(&validation_document).map_err(|error| {
+            self.io(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+        })?;
+        parse_document(&self.path, text.as_bytes())?;
+        Ok(value)
     }
 
     /// Writes one provider catalog, preserving every other provider entry in
@@ -287,14 +418,7 @@ impl CatalogStore {
         entry: &ModelsStoreEntry,
         cancelled: impl Fn() -> bool,
     ) -> Result<(), CatalogStoreError> {
-        let value = serde_json::to_value(entry)
-            .map_err(|source| self.json(CatalogJsonError::Serialize { source }))?;
-        // The provider key adds a nesting level that only the text reader checks.
-        let validation_document = std::collections::BTreeMap::from([(id, &value)]);
-        let text = to_string_pretty_exact(&validation_document).map_err(|error| {
-            self.io(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
-        })?;
-        parse_document(&self.path, text.as_bytes())?;
+        let value = self.validate_entry(id, entry)?;
         self.mutate(&cancelled, |document| {
             document.insert(id.to_owned(), value);
         })
@@ -1048,5 +1172,76 @@ mod tests {
         let error = result.unwrap_err();
         assert!(matches!(error, CatalogStoreError::Lock { .. }), "{error}");
         assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn read_all_missing_does_not_create_and_reads_multiple_providers() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("models-store.json");
+        let store = CatalogStore::new(&path);
+        assert!(store.read_all(|| false).unwrap().is_empty());
+        assert!(!path.exists(), "read_all must not create a missing file");
+
+        store.write("alpha", &empty_entry(), || false).unwrap();
+        store.write("beta", &empty_entry(), || false).unwrap();
+        let all = store.read_all(|| false).unwrap();
+        assert_eq!(
+            all.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["alpha", "beta"]
+        );
+    }
+
+    #[test]
+    fn read_bytes_limited_rejects_oversized_document() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("models-store.json");
+        std::fs::write(&path, vec![b' '; 33]).unwrap();
+        assert!(read_bytes_limited(&path, 33).unwrap().is_some());
+        let error = read_bytes_limited(&path, 32).unwrap_err();
+        assert!(matches!(
+            error,
+            CatalogStoreError::Json {
+                source: CatalogJsonError::TooLarge { limit: 32 },
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn revalidate_writes_on_match_and_preserves_bytes_on_rival_write() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("models-store.json");
+        let store = CatalogStore::new(&path);
+        let initial = ModelsStoreEntry {
+            checked_at: Some(1),
+            ..empty_entry()
+        };
+        let next = ModelsStoreEntry {
+            checked_at: Some(2),
+            ..empty_entry()
+        };
+        let rival = ModelsStoreEntry {
+            checked_at: Some(99),
+            ..empty_entry()
+        };
+        assert!(store.revalidate("alpha", None, &initial, || false).unwrap());
+        assert!(
+            store
+                .revalidate("alpha", Some(&initial), &next, || false)
+                .unwrap()
+        );
+        assert_eq!(
+            store.read("alpha", || false).unwrap().unwrap().checked_at,
+            Some(2)
+        );
+        // Rival updates alpha; stale revalidate must return false and preserve bytes verbatim.
+        store.write("alpha", &rival, || false).unwrap();
+        let bytes_after_rival = std::fs::read(&path).unwrap();
+        assert!(
+            !store
+                .revalidate("alpha", Some(&next), &initial, || false)
+                .unwrap()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes_after_rival);
     }
 }

@@ -20,7 +20,7 @@ use ovo_ai::http::client::{HttpClient, HttpClientConfig};
 use ovo_ai::models::{CreateModelsOptions, Models};
 use ovo_ai::models_error::ModelsErrorCode;
 use ovo_ai::options::{SimpleStreamOptions, StreamOptions};
-use ovo_ai::provider::{ModelType, Provider, SpecProvider, model_ids};
+use ovo_ai::provider::{ModelType, Provider, model_ids};
 use ovo_ai::providers::{builtin_models, builtin_providers};
 use ovo_ai::stream::AssistantMessageEvent;
 use ovo_ai::transcript::normalize_context;
@@ -105,7 +105,7 @@ fn no_files() -> Arc<dyn FileRead> {
     Arc::new(NoFileRead)
 }
 
-fn offline_providers() -> Vec<SpecProvider> {
+fn offline_providers() -> Vec<Arc<dyn Provider>> {
     builtin_providers(
         &http(),
         &empty_env(),
@@ -175,7 +175,7 @@ fn adc_vector_fixture_paths_are_platform_native() {
 async fn static_chat_inventory() {
     let providers = offline_providers();
     let cases = vectors();
-    let ids: Vec<&str> = providers.iter().map(Provider::id).collect();
+    let ids: Vec<&str> = providers.iter().map(|provider| provider.id()).collect();
     let wanted: Vec<&str> = cases
         .iter()
         .filter_map(|case| case["id"].as_str())
@@ -233,7 +233,7 @@ async fn static_chat_inventory() {
 async fn static_chat_credentials() {
     let providers = offline_providers();
     let cases = vectors();
-    let ids: Vec<&str> = providers.iter().map(Provider::id).collect();
+    let ids: Vec<&str> = providers.iter().map(|provider| provider.id()).collect();
     let wanted: Vec<&str> = cases
         .iter()
         .filter_map(|case| case["id"].as_str())
@@ -3330,7 +3330,7 @@ impl CredentialStore for DenyStore {
 /// `Provider is not configured` when nothing supplies a key, and a store
 /// failure reaches the caller instead of silently falling back to the
 /// ambient key — pi's `readCredential` wrap.
-async fn unconfigured_and_denied_store_error_through_models(providers: &[SpecProvider]) {
+async fn unconfigured_and_denied_store_error_through_models(providers: &[Arc<dyn Provider>]) {
     let context: Context = serde_json::from_value(json!({
         "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
     }))
@@ -3453,7 +3453,7 @@ fn offline_catalog_error_is_model_source() {
 /// `apiFor` upstream is `single ?? byApi?.[model.api]`: a by-api provider
 /// fails an unmapped API on the stream before any HTTP, while a
 /// single-dispatch provider routes every model to its one implementation.
-async fn unknown_api_dispatch_errors_without_http(providers: &[SpecProvider]) {
+async fn unknown_api_dispatch_errors_without_http(providers: &[Arc<dyn Provider>]) {
     let context: Context = serde_json::from_value(json!({
         "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
     }))
@@ -3514,7 +3514,7 @@ async fn unknown_api_dispatch_errors_without_http(providers: &[SpecProvider]) {
 /// an owned loopback listener accepts the connection and closes it without
 /// a response, so the stream reports the error the client produces for a
 /// channel closed mid-request.
-async fn transport_failure_errors_the_stream(providers: &[SpecProvider]) {
+async fn transport_failure_errors_the_stream(providers: &[Arc<dyn Provider>]) {
     let context: Context = serde_json::from_value(json!({
         "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
     }))
@@ -3912,7 +3912,7 @@ async fn codex_uses_current_oauth() {
 /// One captured request per API proves each factory wires the protocol pi
 /// declares: the path of an Anthropic, Responses, Completions, Gemini, or
 /// Vertex endpoint differs before any response semantics enter.
-async fn replay_api_requests(providers: &[SpecProvider]) {
+async fn replay_api_requests(providers: &[Arc<dyn Provider>]) {
     for case in vectors() {
         let provider_id = case["id"].as_str().unwrap_or("?");
         let provider = providers
@@ -4012,7 +4012,7 @@ async fn replay_api_requests(providers: &[SpecProvider]) {
 /// One captured OpenCode-session call through the surface the capture
 /// names: provider or Models, stream or stream-simple.
 async fn opencode_invoke(
-    provider: &SpecProvider,
+    provider: &Arc<dyn Provider>,
     models: &Arc<Models>,
     model: &Model,
     context: &Context,
@@ -4055,7 +4055,7 @@ async fn opencode_invoke(
 /// methods, a caller-set key of any case wins even when `null`, and at
 /// the Models level the model's own headers sit above the generated
 /// session but below explicit request headers.
-async fn replay_opencode_session_headers(providers: &[SpecProvider]) {
+async fn replay_opencode_session_headers(providers: &[Arc<dyn Provider>]) {
     let mut create = CreateModelsOptions::default();
     create.env = Some(empty_env());
     create.file_read = Some(no_files());
@@ -4152,7 +4152,7 @@ async fn replay_opencode_session_headers(providers: &[SpecProvider]) {
 
 /// Cancellation reaches the wrapped adapter unchanged: a token cancelled
 /// before either `OpenCode` request method starts produces no HTTP request.
-async fn replay_opencode_cancellation(providers: &[SpecProvider]) {
+async fn replay_opencode_cancellation(providers: &[Arc<dyn Provider>]) {
     let context: Context = serde_json::from_value(json!({
         "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
     }))
@@ -4243,6 +4243,8 @@ async fn builtin_providers_dispatch_every_api() {
                 String::from(
                     "Azure OpenAI base URL is required. Set AZURE_OPENAI_BASE_URL or AZURE_OPENAI_RESOURCE_NAME, or pass azureBaseUrl, azureResourceName, or model.baseUrl.",
                 )
+            } else if id == "radius" {
+                format!("No API key provided for provider \"{id}\"")
             } else {
                 format!("No API key for provider: {id}")
             };
@@ -4264,6 +4266,7 @@ async fn builtin_providers_dispatch_every_api() {
                 "openai-responses",
             ],
             "azure" => &["azure-openai-responses", "openai-completions"],
+            "radius" => &["pi-messages"],
             "opencode" | "opencode-go" => &[
                 "anthropic-messages",
                 "google-generative-ai",
@@ -4573,6 +4576,7 @@ fn builtin_models_registers_every_provider() {
             "qwen-token-plan-cn",
             "qwen-token-plan-individual",
             "qwen-token-plan-individual-cn",
+            "radius",
             "together",
             "vercel-ai-gateway",
             "xai",
@@ -5134,7 +5138,7 @@ async fn cloudflare_invalid_endpoint_env_makes_no_http() {
 }
 
 async fn malformed_stored_id_gives_no_auth(
-    provider: &SpecProvider,
+    provider: &Arc<dyn Provider>,
     provider_id: &str,
     invalid_name: &str,
     malformed: Value,
@@ -5621,7 +5625,7 @@ async fn cloudflare_routes() {
     cloudflare_cancellation_reaches_adapter().await;
 }
 
-async fn copilot_auth_inputs_make_no_http(provider: &SpecProvider) {
+async fn copilot_auth_inputs_make_no_http(provider: &Arc<dyn Provider>) {
     let provider_models = provider.get_models();
     let catalog_model = provider_models
         .iter()
@@ -5823,4 +5827,890 @@ async fn mistral_auth_precedence() {
         assert_eq!(request.url.path(), "/v1/chat/completions");
         assert!(request.headers["authorization"] == format!("Bearer {expected}"));
     }
+}
+
+fn radius_models_with_store(
+    gateway: &str,
+    api_key: Option<&str>,
+    store: Arc<dyn ovo_ai::models::ModelsStore>,
+) -> Arc<Models> {
+    let mut create = CreateModelsOptions::default();
+    create.models_store = Some(store);
+    if let Some(key) = api_key {
+        create.env = Some(Arc::new(MapEnv::new([(
+            String::from("RADIUS_API_KEY"),
+            String::from(key),
+        )])));
+    } else {
+        create.env = Some(empty_env());
+    }
+    let models = ovo_ai::models::create_models(create);
+    let mut opts = ovo_ai::providers::RadiusOptions::default();
+    opts.gateway = Some(gateway.to_owned());
+    let provider = ovo_ai::providers::radius(&http(), &empty_env(), opts)
+        .unwrap_or_else(|e| panic!("radius: {e}"));
+    models.set_provider(provider);
+    models
+}
+
+fn radius_chat_json(id: &str) -> Value {
+    json!({
+        "id": id,
+        "name": id,
+        "reasoning": false,
+        "input": ["text"],
+        "cost": { "input": 1, "output": 2, "cacheRead": 0, "cacheWrite": 0 },
+        "contextWindow": 128_000,
+        "maxTokens": 8_192
+    })
+}
+
+fn radius_config_body(base_url: &str, chat_ids: &[&str]) -> Value {
+    json!({
+        "baseUrl": base_url,
+        "models": chat_ids.iter().map(|id| radius_chat_json(id)).collect::<Vec<_>>(),
+        "decision": [{
+            "id": "rad-judge",
+            "name": "Judge",
+            "input": ["text"],
+            "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
+            "contextWindow": 16_000
+        }],
+        "images": [{
+            "id": "rad-img",
+            "name": "Img",
+            "input": ["text", "audio"],
+            "output": ["image", "video"],
+            "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 }
+        }]
+    })
+}
+
+async fn verify_radius_happy_path_and_stream() {
+    let config_server = MockServer::start().await;
+    let inference_server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/config"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(radius_config_body(&inference_server.uri(), &["rad-chat"])),
+        )
+        .mount(&config_server)
+        .await;
+    let pi_sse = concat!(
+        "data: {\"type\":\"start\"}\n\n",
+        "data: {\"type\":\"text_start\",\"contentIndex\":0}\n\n",
+        "data: {\"type\":\"text_delta\",\"contentIndex\":0,\"delta\":\"ok\"}\n\n",
+        "data: {\"type\":\"text_end\",\"contentIndex\":0,\"content\":\"ok\"}\n\n",
+        "data: {\"type\":\"done\",\"reason\":\"stop\",\"usage\":{\"input\":1,\"output\":1,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":2,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}}}\n\n"
+    );
+    Mock::given(method("POST"))
+        .and(path("/messages"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(pi_sse),
+        )
+        .mount(&inference_server)
+        .await;
+
+    let store: Arc<dyn ovo_ai::models::ModelsStore> =
+        Arc::new(ovo_ai::models::InMemoryModelsStore::new());
+    let models = radius_models_with_store(
+        &config_server.uri(),
+        Some("rad-secret-token"),
+        Arc::clone(&store),
+    );
+    let result = models
+        .refresh(ovo_ai::models::ModelsRefreshOptions::default())
+        .await;
+    assert!(result.errors.is_empty(), "refresh errors: {result:?}");
+    let all = models
+        .get_provider("radius")
+        .as_deref()
+        .map(Provider::get_all_models);
+    let all = all.unwrap_or_else(|| panic!("radius registered"));
+    assert_eq!(all.len(), 3, "chat + classifier + image published");
+    let chat = models
+        .get_model("radius", "rad-chat")
+        .unwrap_or_else(|| panic!("rad-chat present"));
+    assert_eq!(chat.api.as_str(), "pi-messages", "routed to pi-messages");
+    assert_eq!(chat.base_url, inference_server.uri(), "baseUrl rewritten");
+    let img = serde_json::to_value(&all[2]).unwrap_or_default();
+    assert_eq!(img["api"], "pi-image", "image api");
+    assert_eq!(img["input"], json!(["text"]), "image input sanitized");
+    assert_eq!(img["output"], json!(["image"]), "image output sanitized");
+
+    let config_reqs = config_server.received_requests().await.unwrap_or_default();
+    assert_eq!(config_reqs.len(), 1, "one /v1/config GET");
+    assert_eq!(
+        request_header(&config_reqs[0], "authorization").as_deref(),
+        Some("Bearer rad-secret-token"),
+        "bearer sent on /v1/config"
+    );
+    verify_radius_stream(&models, &chat, &inference_server).await;
+
+    let offline = radius_models_with_store(&config_server.uri(), None, store);
+    verify_radius_offline_restore(&offline, &config_server).await;
+}
+
+async fn verify_radius_stream(models: &Arc<Models>, chat: &Model, inference_server: &MockServer) {
+    let stream_res = models
+        .stream(chat, &single_user_context(), None)
+        .result()
+        .await;
+    assert_eq!(
+        stream_res.stop_reason,
+        StopReason::Stop,
+        "radius streams via pi-messages: {:?}",
+        stream_res.error_message
+    );
+    let msg_reqs = inference_server
+        .received_requests()
+        .await
+        .unwrap_or_default();
+    assert_eq!(msg_reqs.len(), 1, "one /messages POST");
+}
+
+async fn verify_radius_offline_restore(offline: &Arc<Models>, config_server: &MockServer) {
+    let mut offline_opts = ovo_ai::models::ModelsRefreshOptions::default();
+    offline_opts.allow_network = Some(false);
+    let restored = offline.refresh(offline_opts).await;
+    assert!(restored.errors.is_empty(), "offline restore clean");
+    assert!(
+        offline.get_model("radius", "rad-chat").is_some(),
+        "offline restore populates rad-chat"
+    );
+    assert_eq!(
+        config_server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .len(),
+        1,
+        "offline restore sends zero network requests"
+    );
+}
+
+async fn verify_radius_empty_hides_baseline_and_legacy_import() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/config"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({ "baseUrl": server.uri(), "models": [] })),
+        )
+        .mount(&server)
+        .await;
+    verify_radius_empty_store_hides_baseline().await;
+    verify_radius_live_empty_replaces_populated(&server.uri()).await;
+    verify_radius_legacy_oauth_import(&server.uri()).await;
+}
+
+async fn verify_radius_empty_store_hides_baseline() {
+    let store: Arc<dyn ovo_ai::models::ModelsStore> =
+        Arc::new(ovo_ai::models::InMemoryModelsStore::new());
+    let mut create = CreateModelsOptions::default();
+    create.models_store = Some(Arc::clone(&store));
+    create.env = Some(Arc::new(MapEnv::new([(
+        String::from("RADIUS_API_KEY"),
+        String::from("rad-key"),
+    )])));
+    let models = ovo_ai::models::create_models(create);
+    let provider = ovo_ai::providers::radius(
+        &http(),
+        &empty_env(),
+        ovo_ai::providers::RadiusOptions::default(),
+    )
+    .unwrap_or_else(|e| panic!("radius: {e}"));
+    assert_eq!(
+        provider.get_models().len(),
+        36,
+        "default gateway starts with 36 baseline models"
+    );
+    models.set_provider(Arc::clone(&provider));
+    let mut opts = ovo_ai::models::ModelsRefreshOptions::default();
+    opts.allow_network = Some(false);
+    let empty_entry = ovo_ai::types::model::ModelsStoreEntry {
+        models: Vec::new(),
+        checked_at: Some(1),
+        last_modified: None,
+        etag: None,
+    };
+    store
+        .write("radius", &empty_entry, None)
+        .await
+        .unwrap_or_else(|e| panic!("seed empty: {e}"));
+    let restored = models.refresh(opts).await;
+    assert!(restored.errors.is_empty(), "empty restore clean");
+    assert_eq!(
+        provider.get_all_models().len(),
+        0,
+        "valid empty stored catalog hides shipped baseline"
+    );
+}
+
+async fn verify_radius_live_empty_replaces_populated(server_uri: &str) {
+    let live_store: Arc<dyn ovo_ai::models::ModelsStore> =
+        Arc::new(ovo_ai::models::InMemoryModelsStore::new());
+    let populated_entry = ovo_ai::types::model::ModelsStoreEntry {
+        models: vec![
+            serde_json::from_value(json!({
+                "id": "pre-existing",
+                "name": "Pre-existing",
+                "api": "pi-messages",
+                "provider": "radius",
+                "baseUrl": server_uri,
+                "reasoning": false,
+                "input": ["text"],
+                "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
+                "contextWindow": 1000,
+                "maxTokens": 100
+            }))
+            .unwrap_or_else(|e| panic!("populated model: {e}")),
+        ],
+        checked_at: Some(1),
+        last_modified: None,
+        etag: None,
+    };
+    live_store
+        .write("radius", &populated_entry, None)
+        .await
+        .unwrap_or_else(|e| panic!("seed populated: {e}"));
+    let live_models =
+        radius_models_with_store(server_uri, Some("rad-key"), Arc::clone(&live_store));
+    let mut offline_before = ovo_ai::models::ModelsRefreshOptions::default();
+    offline_before.allow_network = Some(false);
+    let seeded = live_models.refresh(offline_before).await;
+    assert!(seeded.errors.is_empty(), "populated restore clean");
+    assert!(
+        live_models.get_model("radius", "pre-existing").is_some(),
+        "populated catalog present before live empty refresh"
+    );
+    let empty_live = live_models
+        .refresh(ovo_ai::models::ModelsRefreshOptions::default())
+        .await;
+    assert!(empty_live.errors.is_empty(), "live empty refresh clean");
+    assert_eq!(
+        live_models.get_models(Some("radius")).len(),
+        0,
+        "live HTTP 200 empty /v1/config replaces populated catalog with []"
+    );
+    let persisted_empty = live_store
+        .read("radius", None)
+        .await
+        .unwrap_or_else(|e| panic!("read empty store: {e}"))
+        .unwrap_or_else(|| panic!("persisted empty entry"));
+    assert!(
+        persisted_empty.models.is_empty(),
+        "live empty /v1/config persists []"
+    );
+    let offline_empty = radius_models_with_store(server_uri, None, live_store);
+    let mut offline_after = ovo_ai::models::ModelsRefreshOptions::default();
+    offline_after.allow_network = Some(false);
+    let restored_empty = offline_empty.refresh(offline_after).await;
+    assert!(
+        restored_empty.errors.is_empty(),
+        "offline empty restore clean"
+    );
+    assert_eq!(
+        offline_empty.get_models(Some("radius")).len(),
+        0,
+        "offline restore preserves []"
+    );
+}
+
+async fn verify_radius_legacy_oauth_import(server_uri: &str) {
+    let legacy_store: Arc<dyn ovo_ai::models::ModelsStore> =
+        Arc::new(ovo_ai::models::InMemoryModelsStore::new());
+    let credentials = Arc::new(InMemoryCredentialStore::new());
+    let mut extra = Map::new();
+    extra.insert(
+        String::from("gatewayConfig"),
+        json!({ "baseUrl": server_uri, "models": [radius_chat_json("legacy-chat")] }),
+    );
+    credentials
+        .modify(
+            "radius",
+            Box::new(move |_| {
+                Box::pin(async move {
+                    Ok(Some(Credential::OAuth(OAuthCredential {
+                        access: secrecy::SecretString::from(String::from("oauth-acc")),
+                        refresh: secrecy::SecretString::from(String::from("oauth-ref")),
+                        expires: 9_999_999_999_999.0,
+                        extra,
+                        key_order: Vec::new(),
+                    })))
+                })
+            }),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("seed oauth: {e}"));
+    let mut legacy_create = CreateModelsOptions::default();
+    legacy_create.models_store = Some(Arc::clone(&legacy_store));
+    legacy_create.credentials = Some(credentials);
+    let legacy_models = ovo_ai::models::create_models(legacy_create);
+    let mut rad_opts = ovo_ai::providers::RadiusOptions::default();
+    rad_opts.gateway = Some(server_uri.to_owned());
+    legacy_models.set_provider(
+        ovo_ai::providers::radius(&http(), &empty_env(), rad_opts)
+            .unwrap_or_else(|e| panic!("{e}")),
+    );
+    let mut no_net = ovo_ai::models::ModelsRefreshOptions::default();
+    no_net.allow_network = Some(false);
+    let imported = legacy_models.refresh(no_net).await;
+    assert!(imported.errors.is_empty(), "legacy import clean");
+    assert!(
+        legacy_models.get_model("radius", "legacy-chat").is_some(),
+        "legacy OAuth gatewayConfig imported offline"
+    );
+    let persisted = legacy_store
+        .read("radius", None)
+        .await
+        .unwrap_or_else(|e| panic!("read legacy store: {e}"));
+    assert!(
+        persisted.is_some_and(|entry| entry.models.len() == 1),
+        "legacy import persisted to ModelsStore"
+    );
+}
+
+async fn verify_radius_generation_monotonic() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap_or_else(|e| panic!("bind: {e}"));
+    let addr = listener
+        .local_addr()
+        .unwrap_or_else(|e| panic!("addr: {e}"));
+    let gateway = format!("http://{addr}");
+    let slow_entered = Arc::new(tokio::sync::Notify::new());
+    let slow_release = Arc::new(tokio::sync::Notify::new());
+    let entered = Arc::clone(&slow_entered);
+    let release = Arc::clone(&slow_release);
+    let body_old = radius_config_body(&gateway, &["stale-model"]).to_string();
+    let body_new = radius_config_body(&gateway, &["newer-model"]).to_string();
+    let server_task = tokio::spawn(async move {
+        let (mut first, _) = listener.accept().await.unwrap_or_else(|e| panic!("{e}"));
+        let _ = read_controlled_request(&mut first).await;
+        entered.notify_one();
+        let (mut second, _) = listener.accept().await.unwrap_or_else(|e| panic!("{e}"));
+        let _ = read_controlled_request(&mut second).await;
+        write_controlled_response(&mut second, 200, "application/json", body_new.as_bytes()).await;
+        release.notified().await;
+        write_controlled_response(&mut first, 200, "application/json", body_old.as_bytes()).await;
+    });
+    let store: Arc<dyn ovo_ai::models::ModelsStore> =
+        Arc::new(ovo_ai::models::InMemoryModelsStore::new());
+    let models = radius_models_with_store(&gateway, Some("rad-key"), Arc::clone(&store));
+    let m1 = Arc::clone(&models);
+    let first = tokio::spawn(async move {
+        m1.refresh(ovo_ai::models::ModelsRefreshOptions::default())
+            .await
+    });
+    slow_entered.notified().await;
+    let second = models
+        .refresh(ovo_ai::models::ModelsRefreshOptions::default())
+        .await;
+    assert!(second.errors.is_empty(), "second refresh succeeded");
+    slow_release.notify_one();
+    assert!(first.await.is_ok(), "first refresh task");
+    assert!(server_task.await.is_ok(), "monotonic server task");
+    assert!(
+        models.get_model("radius", "newer-model").is_some(),
+        "newer model remains published"
+    );
+    assert!(
+        models.get_model("radius", "stale-model").is_none(),
+        "older refresh must not overwrite newer publication"
+    );
+    let persisted = store
+        .read("radius", None)
+        .await
+        .unwrap_or_else(|e| panic!("read store: {e}"))
+        .unwrap_or_else(|| panic!("stored entry"));
+    assert!(
+        persisted
+            .models
+            .iter()
+            .any(|m| model_ids(m).1 == "newer-model")
+            && persisted
+                .models
+                .iter()
+                .all(|m| model_ids(m).1 != "stale-model"),
+        "store kept newer catalog"
+    );
+}
+
+async fn verify_get_bounded_redirect_limit_and_timeout() {
+    use ovo_ai::http::client::{DEFAULT_GET_MAX_BYTES, DEFAULT_GET_TIMEOUT};
+    assert_eq!(
+        DEFAULT_GET_TIMEOUT,
+        std::time::Duration::from_secs(15),
+        "default timeout 15 s"
+    );
+    assert_eq!(
+        DEFAULT_GET_MAX_BYTES,
+        8 * 1024 * 1024,
+        "default limit 8 MiB"
+    );
+
+    let target = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("followed"))
+        .mount(&target)
+        .await;
+    let redirect = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/config"))
+        .respond_with(
+            ResponseTemplate::new(302).insert_header("location", format!("{}/steal", target.uri())),
+        )
+        .mount(&redirect)
+        .await;
+    let marker = format!("rad-redir-{}", std::process::id());
+    let models = radius_models_with_store(
+        &redirect.uri(),
+        Some(&marker),
+        Arc::new(ovo_ai::models::InMemoryModelsStore::new()),
+    );
+    let redir_res = models
+        .refresh(ovo_ai::models::ModelsRefreshOptions::default())
+        .await;
+    assert!(
+        redir_res.errors.contains_key("radius"),
+        "3xx redirect fails refresh"
+    );
+    assert_eq!(
+        target.received_requests().await.unwrap_or_default().len(),
+        0,
+        "credentialed get_bounded never follows redirects"
+    );
+
+    let client = http();
+    let cancel = CancellationToken::new();
+    verify_get_bounded_size_limit(&client, &cancel).await;
+    verify_get_bounded_timeout_and_cancel(&client, &cancel).await;
+}
+
+async fn verify_get_bounded_size_limit(client: &Arc<HttpClient>, cancel: &CancellationToken) {
+    use ovo_ai::http::client::{BoundedGetError, BoundedGetPolicy, DEFAULT_GET_MAX_BYTES};
+    let size_server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/exact"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![b'a'; DEFAULT_GET_MAX_BYTES]))
+        .mount(&size_server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/over"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_bytes(vec![b'a'; DEFAULT_GET_MAX_BYTES + 1]),
+        )
+        .mount(&size_server)
+        .await;
+    let exact = client
+        .get_bounded(
+            &format!("{}/exact", size_server.uri()),
+            &[],
+            BoundedGetPolicy::default(),
+            cancel,
+        )
+        .await;
+    assert_eq!(
+        exact.map(|r| r.body.len()).ok(),
+        Some(DEFAULT_GET_MAX_BYTES),
+        "exact 8 MiB succeeds"
+    );
+    let over = client
+        .get_bounded(
+            &format!("{}/over", size_server.uri()),
+            &[],
+            BoundedGetPolicy::default(),
+            cancel,
+        )
+        .await;
+    assert!(
+        matches!(
+            over,
+            Err(BoundedGetError::BodyTooLarge {
+                limit: DEFAULT_GET_MAX_BYTES
+            })
+        ),
+        "8 MiB + 1 byte rejected with BodyTooLarge"
+    );
+}
+
+async fn verify_get_bounded_timeout_and_cancel(
+    client: &Arc<HttpClient>,
+    cancel: &CancellationToken,
+) {
+    use ovo_ai::http::client::{BoundedGetError, BoundedGetPolicy};
+    let slow = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(std::time::Duration::from_secs(5))
+                .set_body_string("late"),
+        )
+        .mount(&slow)
+        .await;
+    let mut short = BoundedGetPolicy::default();
+    short.timeout = std::time::Duration::from_millis(50);
+    let timed = client.get_bounded(&slow.uri(), &[], short, cancel).await;
+    assert!(
+        matches!(timed, Err(BoundedGetError::Timeout)),
+        "timeout enforced on get_bounded"
+    );
+    let precancel = CancellationToken::new();
+    precancel.cancel();
+    let aborted = client
+        .get_bounded(&slow.uri(), &[], BoundedGetPolicy::default(), &precancel)
+        .await;
+    assert!(
+        matches!(aborted, Err(BoundedGetError::Aborted)),
+        "pre-cancelled get_bounded aborts before I/O"
+    );
+}
+
+async fn verify_radius_failures_redact_and_reject_unsafe_inputs() {
+    let marker = format!("rad-err-{}", std::process::id());
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/config"))
+        .respond_with(ResponseTemplate::new(500).set_body_string(format!("boom {marker}")))
+        .mount(&server)
+        .await;
+    let models = radius_models_with_store(
+        &server.uri(),
+        Some(&marker),
+        Arc::new(ovo_ai::models::InMemoryModelsStore::new()),
+    );
+    let res = models
+        .refresh(ovo_ai::models::ModelsRefreshOptions::default())
+        .await;
+    let err = res.errors.get("radius").map_or_default(ToString::to_string);
+    assert!(err.contains("500"), "error retains HTTP status: {err}");
+    assert!(!err.contains(&marker), "error redacts bearer token: {err}");
+
+    let bad_server = MockServer::start().await;
+    for body in [
+        "not json".to_owned(),
+        json!({ "models": [] }).to_string(),
+        json!({ "baseUrl": "file:///etc/passwd", "models": [] }).to_string(),
+        json!({ "baseUrl": "http://evil.example.invalid/v1", "models": [radius_chat_json("rad-chat")] }).to_string(),
+        json!({ "baseUrl": "https://acct:secret@example.invalid/v1", "models": [radius_chat_json("rad-chat")] }).to_string(),
+        json!({ "baseUrl": bad_server.uri(), "models": "nope" }).to_string(),
+        json!({
+            "baseUrl": bad_server.uri(),
+            "models": [{
+                "id": "bad-cost",
+                "name": "Bad Cost",
+                "reasoning": false,
+                "input": ["text"],
+                "cost": { "input": marker, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
+                "contextWindow": 1000,
+                "maxTokens": 100
+            }]
+        })
+        .to_string(),
+        json!({
+            "baseUrl": bad_server.uri(),
+            "models": [{
+                "id": "bad-hdr",
+                "name": "Bad",
+                "reasoning": false,
+                "input": ["text"],
+                "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
+                "contextWindow": 1000,
+                "maxTokens": 100,
+                "headers": { "Authorization": format!("Bearer {marker}") }
+            }]
+        })
+        .to_string(),
+    ] {
+        let srv = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/config"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .mount(&srv)
+            .await;
+        let store = Arc::new(ovo_ai::models::InMemoryModelsStore::new());
+        let store_check = Arc::clone(&store);
+        let bad_models = radius_models_with_store(&srv.uri(), Some(&marker), store);
+        let bad_res = bad_models
+            .refresh(ovo_ai::models::ModelsRefreshOptions::default())
+            .await;
+        let bad_err = bad_res
+            .errors
+            .get("radius")
+            .map_or_default(ToString::to_string);
+        assert!(
+            !bad_err.is_empty() && !bad_err.contains(&marker),
+            "malformed/unsafe/credential-header config rejected without secret echo: {bad_err}"
+        );
+        assert!(
+            bad_models.get_model("radius", "rad-chat").is_none(),
+            "rejected config must not publish rad-chat"
+        );
+        assert!(
+            ovo_ai::models::ModelsStore::read(store_check.as_ref(), "radius", None)
+                .await
+                .ok()
+                .flatten()
+                .is_none(),
+            "rejected config must not persist to store"
+        );
+    }
+
+    let insecure = radius_models_with_store(
+        "http://radius.example.invalid",
+        Some(&marker),
+        Arc::new(ovo_ai::models::InMemoryModelsStore::new()),
+    );
+    let insec_res = insecure
+        .refresh(ovo_ai::models::ModelsRefreshOptions::default())
+        .await;
+    assert!(
+        insec_res
+            .errors
+            .get("radius")
+            .is_some_and(|e| e.to_string().contains("non-https")),
+        "cleartext non-loopback gateway refused before I/O"
+    );
+}
+
+async fn verify_radius_unsafe_offline_restore() {
+    let marker = format!("rad-off-{}", std::process::id());
+    // Legacy OAuth `gatewayConfig` and stored Radius models must reject
+    // non-loopback cleartext or userinfo `baseUrl` values on offline restore.
+    let legacy_store = Arc::new(ovo_ai::models::InMemoryModelsStore::new());
+    let legacy_cred: Arc<dyn CredentialStore> = Arc::new(InMemoryCredentialStore::new());
+    let mut legacy_extra = Map::new();
+    legacy_extra.insert(
+        String::from("gatewayConfig"),
+        radius_config_body("http://evil.example.invalid/v1", &["rad-legacy-evil"]),
+    );
+    let legacy_marker = marker.clone();
+    legacy_cred
+        .modify(
+            "radius",
+            Box::new(move |_| {
+                Box::pin(async move {
+                    Ok(Some(Credential::OAuth(OAuthCredential {
+                        access: secrecy::SecretString::from(legacy_marker),
+                        refresh: secrecy::SecretString::from("unused"),
+                        expires: f64::MAX,
+                        extra: legacy_extra,
+                        key_order: vec![],
+                    })))
+                })
+            }),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("legacy cred: {e}"));
+    let mut legacy_opts = CreateModelsOptions::default();
+    legacy_opts.credentials = Some(legacy_cred);
+    let legacy_store_check = Arc::clone(&legacy_store);
+    legacy_opts.models_store = Some(legacy_store);
+    let legacy_models = ovo_ai::models::create_models(legacy_opts);
+    let mut legacy_rad_opts = ovo_ai::providers::RadiusOptions::default();
+    legacy_rad_opts.gateway = Some(String::from("https://private.radius.invalid"));
+    legacy_models.set_provider(
+        ovo_ai::providers::radius(&http(), &empty_env(), legacy_rad_opts)
+            .unwrap_or_else(|e| panic!("radius: {e}")),
+    );
+    let mut offline_opts = ovo_ai::models::ModelsRefreshOptions::default();
+    offline_opts.allow_network = Some(false);
+    let _ = legacy_models.refresh(offline_opts).await;
+    assert!(
+        legacy_models
+            .get_model("radius", "rad-legacy-evil")
+            .is_none(),
+        "cleartext legacy gatewayConfig must not be imported"
+    );
+    assert!(
+        ovo_ai::models::ModelsStore::read(legacy_store_check.as_ref(), "radius", None)
+            .await
+            .ok()
+            .flatten()
+            .is_none(),
+        "cleartext legacy gatewayConfig must not be persisted"
+    );
+
+    let poisoned_model: ovo_ai::types::model::AnyModel = serde_json::from_value(json!({
+        "id": "rad-poisoned-http",
+        "name": "Poisoned",
+        "api": "pi-messages",
+        "provider": "radius",
+        "baseUrl": "http://evil.example.invalid/v1",
+        "reasoning": false,
+        "input": ["text"],
+        "cost": { "input": 1, "output": 2, "cacheRead": 0, "cacheWrite": 0 },
+        "contextWindow": 128_000,
+        "maxTokens": 8_192
+    }))
+    .unwrap_or_else(|e| panic!("poisoned model: {e}"));
+    let poisoned_store = Arc::new(ovo_ai::models::InMemoryModelsStore::new());
+    ovo_ai::models::ModelsStore::write(
+        poisoned_store.as_ref(),
+        "radius",
+        &ovo_ai::types::model::ModelsStoreEntry {
+            models: vec![poisoned_model],
+            checked_at: Some(1_700_000_000_000),
+            last_modified: None,
+            etag: None,
+        },
+        None,
+    )
+    .await
+    .unwrap_or_else(|e| panic!("write poisoned: {e}"));
+    let mut restore_opts = CreateModelsOptions::default();
+    let poisoned_store_dyn: Arc<dyn ovo_ai::models::ModelsStore> = poisoned_store;
+    restore_opts.models_store = Some(poisoned_store_dyn);
+    let restore_models = ovo_ai::models::create_models(restore_opts);
+    let mut restore_rad_opts = ovo_ai::providers::RadiusOptions::default();
+    restore_rad_opts.gateway = Some(String::from("https://private.radius.invalid"));
+    restore_models.set_provider(
+        ovo_ai::providers::radius(&http(), &empty_env(), restore_rad_opts)
+            .unwrap_or_else(|e| panic!("radius: {e}")),
+    );
+    let mut restore_offline = ovo_ai::models::ModelsRefreshOptions::default();
+    restore_offline.allow_network = Some(false);
+    let _ = restore_models.refresh(restore_offline).await;
+    assert!(
+        restore_models
+            .get_model("radius", "rad-poisoned-http")
+            .is_none(),
+        "poisoned cleartext stored Radius model must be dropped on restore"
+    );
+}
+
+async fn verify_radius_gateway_url_redaction() {
+    let marker = format!("rad-key-{}", std::process::id());
+    // Gateway URLs with userinfo or query credentials must be rejected before
+    // I/O and redacted in Debug output and ModelsError messages.
+    let url_marker = format!("rad-url-marker-{}", std::process::id());
+    let query_marker = format!("rad-query-marker-{}", std::process::id());
+    let no_hit = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(&no_hit)
+        .await;
+    let addr = no_hit.address();
+    for (gw, secret, expect_zero_hits) in [
+        (
+            format!("https://acct:{url_marker}@{addr}/v1"),
+            url_marker.as_str(),
+            true,
+        ),
+        (
+            format!("https://127.0.0.1:1/v1?token={query_marker}"),
+            query_marker.as_str(),
+            false,
+        ),
+        (
+            format!("https://acct:{url_marker}@host:99999/v1"),
+            url_marker.as_str(),
+            false,
+        ),
+    ] {
+        let mut rad_opts = ovo_ai::providers::RadiusOptions::default();
+        rad_opts.gateway = Some(gw.clone());
+        let opts_dbg = format!("{rad_opts:?}");
+        assert!(
+            !opts_dbg.contains(secret),
+            "RadiusOptions Debug leaked URL credential: {opts_dbg}"
+        );
+        let provider = ovo_ai::providers::radius(&http(), &empty_env(), rad_opts)
+            .unwrap_or_else(|e| panic!("radius: {e}"));
+        let mut m_opts = CreateModelsOptions::default();
+        m_opts.env = Some(Arc::new(MapEnv::new([(
+            String::from("RADIUS_API_KEY"),
+            marker.clone(),
+        )])));
+        let m = ovo_ai::models::create_models(m_opts);
+        m.set_provider(provider);
+        let r = m
+            .refresh(ovo_ai::models::ModelsRefreshOptions::default())
+            .await;
+        let msg = r.errors.get("radius").map_or_default(ToString::to_string);
+        assert!(!msg.is_empty(), "unsafe/failing gateway must report error");
+        assert!(
+            !msg.contains(secret),
+            "Radius gateway error leaked URL credential: {msg}"
+        );
+        if expect_zero_hits {
+            assert_eq!(
+                no_hit.received_requests().await.unwrap_or_default().len(),
+                0,
+                "gateway URL with userinfo must not perform network I/O"
+            );
+        }
+    }
+}
+
+/// parity: AI-PROVIDER-DYNAMIC
+#[tokio::test]
+async fn radius_catalog() {
+    verify_radius_happy_path_and_stream().await;
+    verify_radius_empty_hides_baseline_and_legacy_import().await;
+    verify_radius_generation_monotonic().await;
+    verify_get_bounded_redirect_limit_and_timeout().await;
+    verify_radius_failures_redact_and_reject_unsafe_inputs().await;
+    verify_radius_unsafe_offline_restore().await;
+    verify_radius_gateway_url_redaction().await;
+}
+
+#[tokio::test]
+async fn radius_completes_chat_inventory() {
+    let providers = offline_providers();
+    let radius = providers
+        .iter()
+        .find(|provider| provider.id() == "radius")
+        .unwrap_or_else(|| panic!("radius provider must be registered"));
+    assert!(
+        radius.base_url().is_none(),
+        "radius provider does not set provider-level base_url"
+    );
+    assert_eq!(radius.get_models().len(), 36, "baseline radius chat models");
+    assert_eq!(
+        radius.get_all_models().len(),
+        36 + 7 + 11,
+        "baseline radius chat + classifier + image models"
+    );
+    assert!(
+        radius
+            .get_models()
+            .iter()
+            .all(|model| model.api.as_str() == "pi-messages" && model.provider.as_str() == "radius"),
+        "all baseline chat models use pi-messages and radius provider"
+    );
+    assert_eq!(
+        radius.auth().api_key.as_ref().map(|a| a.name.as_str()),
+        Some("Radius API key"),
+        "radius auth name"
+    );
+    assert_eq!(
+        ovo_ai::providers::normalize_radius_gateway_url("radius.example.com///"),
+        "https://radius.example.com",
+        "normalizes scheme and trailing slashes"
+    );
+    let mut custom_id = ovo_ai::providers::RadiusOptions::default();
+    custom_id.id = Some(String::from("my-radius"));
+    let aliased = ovo_ai::providers::radius(&http(), &empty_env(), custom_id)
+        .unwrap_or_else(|e| panic!("alias: {e}"));
+    assert!(
+        aliased
+            .get_models()
+            .iter()
+            .all(|model| model.provider.as_str() == "my-radius"),
+        "custom id rewrites baseline provider field"
+    );
+    let mut custom_gw = ovo_ai::providers::RadiusOptions::default();
+    custom_gw.gateway = Some(String::from("https://private.radius.invalid"));
+    let private = ovo_ai::providers::radius(&http(), &empty_env(), custom_gw)
+        .unwrap_or_else(|e| panic!("private: {e}"));
+    assert_eq!(
+        private.get_all_models().len(),
+        0,
+        "custom gateway has no default baseline models"
+    );
 }

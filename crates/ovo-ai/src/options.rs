@@ -103,8 +103,8 @@ pub struct StreamOptions {
     /// `timeoutMs`. For WebSocket message idleness, zero disables the timer
     /// and values above `i32::MAX` milliseconds become 1 ms, as in Node.
     pub timeout_ms: Option<u64>,
-    /// `transport` — preferred transport; `None` behaves like
-    /// [`Transport::Auto`].
+    /// `transport` — omitted tries WebSocket first like [`Transport::Auto`],
+    /// but Codex sends full input instead of requesting continuation.
     pub transport: Option<Transport>,
     /// `websocketConnectTimeoutMs` — bounds the WebSocket connect/open
     /// handshake only; stream idleness uses `timeoutMs`. `Some(0)` disables
@@ -169,8 +169,10 @@ pub enum Transport {
     /// Force the WebSocket transport. A failure before the first mapped
     /// event still falls back to SSE, like upstream.
     Websocket,
-    /// Try WebSocket first, fall back to SSE before the first mapped event.
-    /// The default when the option is omitted.
+    /// Request connection-scoped Codex continuation on matching session turns.
+    WebsocketCached,
+    /// Try WebSocket with continuation first, falling back to SSE on a
+    /// transport failure before the first mapped event.
     #[default]
     Auto,
 }
@@ -182,6 +184,7 @@ impl Transport {
         match self {
             Self::Sse => "sse",
             Self::Websocket => "websocket",
+            Self::WebsocketCached => "websocket-cached",
             Self::Auto => "auto",
         }
     }

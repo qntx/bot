@@ -34,7 +34,8 @@ tempfile    = { workspace = true }
 thiserror   = { workspace = true }
 ## rt-multi-thread: the runtime driver (`enable_all`); signal: SIGTERM/SIGHUP/SIGINT handling.
 ## Time, io and process driving live in ovo-harness/ovo-tools and are declared there.
-tokio = { workspace = true, features = ["rt-multi-thread", "signal", "io-std"] }
+tokio      = { workspace = true, features = ["rt-multi-thread", "signal", "io-std"] }
+tokio-util = { workspace = true }
 
 [[bin]]
 name = "ovo"
@@ -86,11 +87,11 @@ path              = "tests/export.rs"
 required-features = ["test-faux"]
 
 [dev-dependencies]
-ovo-ext    = { path = "../ovo-ext", version = "=0.10.0" }
-tokio-util = { workspace = true }
-tokio      = { workspace = true, features = ["process", "io-util", "time", "macros"] }
-base64     = { workspace = true }
-proptest   = { workspace = true }
+ovo-ext  = { path = "../ovo-ext", version = "=0.10.0" }
+tokio    = { workspace = true, features = ["process", "io-util", "time", "macros"] }
+base64   = { workspace = true }
+proptest = { workspace = true }
+wiremock = { workspace = true }
 
 [lints]
 workspace = true

@@ -6,4 +6,5 @@
     reason = "integration tests orchestrate fixed-shape host startup inputs"
 )]
 
+mod catalog;
 mod start;

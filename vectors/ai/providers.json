@@ -6160,6 +6160,109 @@
       }
     },
     {
+      "id": "radius",
+      "name": "Radius",
+      "baseUrl": null,
+      "headers": null,
+      "apiKeyAuth": "Radius API key",
+      "oauth": "Radius",
+      "resolutions": [
+        {
+          "name": "none",
+          "env": {},
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-value",
+          "env": {
+            "RADIUS_API_KEY": ""
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "env-key",
+          "env": {
+            "RADIUS_API_KEY": "from-env"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "RADIUS_API_KEY"
+          }
+        },
+        {
+          "name": "stored-key",
+          "env": {
+            "RADIUS_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored",
+            "env": {
+              "REGION": "eu"
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "stored"
+            },
+            "env": {
+              "REGION": "eu"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "stored-without-key",
+          "env": {
+            "RADIUS_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key"
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "RADIUS_API_KEY"
+          }
+        }
+      ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "pi-messages",
+            "modelId": "claude-fable-5",
+            "baseUrl": "https://radius.pi.dev/v1",
+            "method": "POST",
+            "path": "/v1/messages"
+          }
+        ]
+      }
+    },
+    {
       "id": "together",
       "name": "Together",
       "baseUrl": "https://api.together.ai/v1",

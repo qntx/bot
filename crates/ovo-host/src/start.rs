@@ -20,7 +20,9 @@ use ovo_session::{SessionManager, SessionStore};
 use ovo_tools::{ExecError, ExecEvent, ExecRequest, ExecRun, Executor, SandboxPolicy};
 
 use crate::settings::project_trust;
-use crate::{HostError, HostOptions, custom_session_dir, home_dir, package_dir};
+use crate::{
+    HostError, HostOptions, custom_session_dir, home_dir, load_startup_settings, package_dir,
+};
 
 type Report = Arc<dyn Fn(Diagnostic) + Send + Sync>;
 
@@ -125,7 +127,7 @@ async fn build_models(
             ))
         };
     }
-    let http = ovo_ai::http::client::HttpClient::new(http_config);
+    let http = Arc::new(ovo_ai::http::client::HttpClient::new(http_config));
     let env: Arc<dyn ovo_ai::auth::env::Env> = Arc::new(ovo_ai::auth::env::ProcessEnv);
     let runner: Arc<dyn ovo_ai::auth::config_value::CommandRunner> =
         Arc::<ovo_ai::auth::resolve::ProcessCommandRunner>::clone(&options.command_runner);
@@ -149,7 +151,7 @@ async fn build_models(
     let credentials: Arc<dyn ovo_ai::auth::store::CredentialStore> =
         Arc::<ovo_ai::auth::store::RuntimeCredentials>::clone(&runtime_credentials);
     let mut create = CreateModelsOptions::default();
-    create.env = Some(env);
+    create.env = Some(Arc::clone(&env));
     create.file_exists = Some(Arc::new(ovo_ai::auth::file_exists::ProcessFileExists));
     create.file_read = Some(Arc::new(ovo_ai::auth::file_exists::ProcessFileExists));
     create.credentials = Some(credentials);
@@ -157,13 +159,34 @@ async fn build_models(
     create.models_store = Some(Arc::new(ovo_harness::providers::FileModelsStore::new(
         catalog_store,
     )));
-    let models = ovo_ai::providers::builtin_models(create, &Arc::new(http))?;
+    let models = ovo_ai::providers::builtin_models(create, &http)?;
+    wrap_remote_catalogs(&models, &http, options);
 
     for register in &options.providers {
         register(models.as_ref()).map_err(HostError::ProviderRegistration)?;
     }
 
     let load = ovo_config::ModelsConfig::load(&options.agent_dir.models_path());
+    if load.error.is_none() {
+        for provider_id in load.config.providers() {
+            let Some(config) = load.config.provider(provider_id) else {
+                continue;
+            };
+            if config.oauth() != Some("radius") {
+                continue;
+            }
+            let Some(base_url) = config.base_url().filter(|url| !url.trim().is_empty()) else {
+                continue;
+            };
+            let trimmed = base_url.trim_end_matches('/');
+            let gateway = trimmed.strip_suffix("/v1").unwrap_or(trimmed).to_owned();
+            let mut radius_opts = ovo_ai::providers::RadiusOptions::default();
+            radius_opts.id = Some(provider_id.to_owned());
+            radius_opts.name = Some(config.name().unwrap_or(provider_id).to_owned());
+            radius_opts.gateway = Some(gateway);
+            models.set_provider(ovo_ai::providers::radius(&http, &env, radius_opts)?);
+        }
+    }
     for diagnostic in ovo_harness::providers::compose_providers(
         &models,
         &load,
@@ -186,6 +209,68 @@ async fn build_models(
     }
 
     Ok((models, runtime_credentials))
+}
+
+fn wrap_remote_catalogs(
+    models: &ovo_ai::models::Models,
+    http: &Arc<ovo_ai::http::client::HttpClient>,
+    options: &HostOptions,
+) {
+    let sources = Arc::clone(&options.sources);
+    let clock: ovo_ai::auth::resolve::AuthClock = Arc::new(move || {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "epoch milliseconds stay below 2^53"
+        )]
+        {
+            sources.now_ms() as f64
+        }
+    });
+    let local_generated_at = ovo_ai::catalog::generated_at_ms();
+    for provider in models.get_providers() {
+        if provider.id() == "radius" {
+            continue;
+        }
+        let mut remote_opts = ovo_ai::catalog::RemoteCatalogOptions::default();
+        remote_opts.base_url.clone_from(&options.catalog_base_url);
+        remote_opts.local_generated_at = local_generated_at;
+        remote_opts.clock = Some(Arc::clone(&clock));
+        let wrapped = if provider.id() == "openrouter" {
+            ovo_ai::catalog::with_personalized_catalog(provider, http, remote_opts)
+        } else {
+            ovo_ai::catalog::with_remote_catalog(provider, http, remote_opts)
+        };
+        models.set_provider(wrapped);
+    }
+}
+
+/// Force-refresh every configured dynamic model catalog for `agent_dir`
+/// (`ovo update --models`).
+///
+/// # Errors
+/// Returns [`HostError`] if proxy configuration or built-in catalog assembly fails.
+pub async fn refresh_model_catalogs(
+    agent_dir: &ovo_config::AgentDir,
+    working_dir: &Path,
+    catalog_base_url: Option<String>,
+    signal: tokio_util::sync::CancellationToken,
+) -> Result<ovo_ai::models::ModelsRefreshResult, HostError> {
+    let mut options = HostOptions::new(
+        working_dir.to_path_buf(),
+        agent_dir.clone(),
+        Arc::new(ovo_session::SystemSources),
+    );
+    options.catalog_base_url = catalog_base_url;
+    let startup = load_startup_settings(agent_dir, working_dir, None)?;
+    let mut diagnostics = Vec::new();
+    let mut early = Vec::new();
+    let (models, _credentials) =
+        build_models(&options, &mut diagnostics, &startup.settings, &mut early).await?;
+    let mut refresh = ovo_ai::models::ModelsRefreshOptions::default();
+    refresh.allow_network = Some(true);
+    refresh.force = Some(true);
+    refresh.signal = Some(signal);
+    Ok(models.refresh(refresh).await)
 }
 
 /// Resolve the model selection into `(explicit_model, thinking)`. An
