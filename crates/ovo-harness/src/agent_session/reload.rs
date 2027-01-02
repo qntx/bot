@@ -266,18 +266,20 @@ impl AgentSession {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        let (registry, new_shell) = create_tool_registry(
-            &self.cwd,
-            &self.executor,
-            Some(&shell.temp_dir),
-            shell.bin_dir.as_ref(),
-            &settings,
-            &self.home,
-            &self.extensions(),
-            &dynamic,
-            &self.self_weak,
-            &self.context_gate,
-        )?;
+        let extensions = self.extensions();
+        let (registry, new_shell) = create_tool_registry(&super::RegistryInputs {
+            cwd: &self.cwd,
+            executor: &self.executor,
+            shell_temp_dir: Some(&shell.temp_dir),
+            shell_bin_dir: shell.bin_dir.as_ref(),
+            settings: &settings,
+            home: &self.home,
+            extensions: &extensions,
+            dynamic_tools: &dynamic,
+            self_weak: &self.self_weak,
+            context_gate: &self.context_gate,
+            nested: &self.nested,
+        })?;
         drop(settings);
         // `_buildRuntime` replaces the registry wholesale. Navigation and
         // later activation read the replacement, and the user shell keeps

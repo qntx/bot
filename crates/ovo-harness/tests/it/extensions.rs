@@ -4060,3 +4060,335 @@ async fn extension_tools() {
 
     runtime.dispose().await;
 }
+
+/// parity: TOOL-NESTED
+#[tokio::test(flavor = "current_thread")]
+async fn extension_nested_calls() {
+    use futures::StreamExt as _;
+    use ovo_agent::{AgentToolResult, ToolCallRequest, ToolExecutionMode, ToolRun, ToolRunEvent};
+    use ovo_ai::types::tool::Tool;
+    use ovo_ai::types::usage::{Usage, UsageCost};
+    use ovo_ext::{ExecuteToolOptions, ExtensionTool, ExtensionToolContext, ToolDefinition};
+    use ovo_harness::{PromptOutcome, SessionEvent};
+    use ovo_testkit::faux::{
+        FauxOptions, FauxResponseStep, faux_assistant_message, faux_provider, faux_text,
+        faux_tool_call,
+    };
+    use serde_json::{Map, Value, json};
+    use tokio_util::sync::CancellationToken;
+
+    fn object_tool(name: &str) -> Tool {
+        let mut parameters = Map::new();
+        parameters.insert("type".to_owned(), json!("object"));
+        parameters.insert("properties".to_owned(), json!({}));
+        Tool {
+            name: name.to_owned(),
+            description: name.to_owned(),
+            parameters,
+            constrained_sampling: None,
+        }
+    }
+
+    fn one_usage() -> Usage {
+        Usage {
+            input: 1,
+            output: 2,
+            cache_read: 0,
+            cache_write: 0,
+            total_tokens: 3,
+            cost: UsageCost {
+                input: 0.25,
+                output: 0.5,
+                cache_read: 0.0,
+                cache_write: 0.0,
+                total: 0.75,
+                total_from_provider: None,
+            },
+            cache_write1h: None,
+            reasoning: None,
+            image_output: None,
+        }
+    }
+
+    struct LeafTool {
+        decl: Tool,
+        mode: Option<ToolExecutionMode>,
+        error_text: Option<String>,
+        with_usage: bool,
+    }
+
+    impl ExtensionTool for LeafTool {
+        fn tool(&self) -> &Tool {
+            &self.decl
+        }
+
+        fn label(&self) -> &str {
+            &self.decl.name
+        }
+
+        fn execution_mode(&self) -> Option<ToolExecutionMode> {
+            self.mode
+        }
+
+        fn execute(&self, call: ToolCallRequest, _ctx: ExtensionToolContext) -> ToolRun {
+            let error_text = self.error_text.clone();
+            let with_usage = self.with_usage;
+            let val = call.params.get("n").cloned().unwrap_or(json!(0));
+            Box::pin(futures::stream::once(async move {
+                let mut result = if let Some(err) = error_text {
+                    let mut res = AgentToolResult::text(err);
+                    res.is_error = Some(true);
+                    res
+                } else {
+                    AgentToolResult::text(format!("leaf:{val}"))
+                };
+                if with_usage {
+                    result.usage = Some(one_usage());
+                }
+                ToolRunEvent::Finished(Ok(result))
+            }))
+        }
+    }
+
+    struct ParentTool {
+        decl: Tool,
+    }
+
+    impl ExtensionTool for ParentTool {
+        fn tool(&self) -> &Tool {
+            &self.decl
+        }
+
+        fn label(&self) -> &str {
+            &self.decl.name
+        }
+
+        fn execute(&self, call: ToolCallRequest, ctx: ExtensionToolContext) -> ToolRun {
+            Box::pin(futures::stream::once(async move {
+                let mode = call
+                    .params
+                    .get("mode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("basic");
+                match mode {
+                    "basic" => {
+                        let first = ctx
+                            .execute_tool("leaf", json!({"n": 1}), ExecuteToolOptions::default())
+                            .await
+                            .expect("first nested");
+                        let second = ctx
+                            .execute_tool("leaf", json!({"n": 2}), ExecuteToolOptions::default())
+                            .await
+                            .expect("second nested");
+                        assert_eq!(first.tool_call.id, format!("{}/1", ctx.caller_id()));
+                        assert_eq!(second.tool_call.id, format!("{}/2", ctx.caller_id()));
+                        assert!(!ctx.tools().is_empty());
+                        ToolRunEvent::Finished(Ok(AgentToolResult::text("parent-ok")))
+                    }
+                    "limits" => {
+                        // 257 calls: 256 recorded, 257th omitted, usage still summed across all 257.
+                        for i in 0..257 {
+                            ctx.execute_tool(
+                                "leaf",
+                                json!({"n": i}),
+                                ExecuteToolOptions::default(),
+                            )
+                            .await
+                            .expect("nested");
+                        }
+                        ToolRunEvent::Finished(Ok(AgentToolResult::text("limits-ok")))
+                    }
+                    "arg_bounds" => {
+                        // 8,193 B per-call arg exceeds 8,192 B limit.
+                        let big_per_call = "a".repeat(8_193 - r#"{"p":""}"#.len());
+                        ctx.execute_tool(
+                            "leaf",
+                            json!({"p": big_per_call}),
+                            ExecuteToolOptions::default(),
+                        )
+                        .await
+                        .expect("big per call");
+                        // 5 calls of ~7,000 B exceed 32,768 B total budget on the 5th.
+                        let chunk = "b".repeat(7_000 - r#"{"p":""}"#.len());
+                        for _ in 0..5 {
+                            ctx.execute_tool(
+                                "leaf",
+                                json!({"p": chunk}),
+                                ExecuteToolOptions::default(),
+                            )
+                            .await
+                            .expect("budget call");
+                        }
+                        // 501 UTF-16 units error text truncates cleanly.
+                        ctx.execute_tool("err_leaf", json!({}), ExecuteToolOptions::default())
+                            .await
+                            .expect("err leaf");
+                        ToolRunEvent::Finished(Ok(AgentToolResult::text("bounds-ok")))
+                    }
+                    "seq_cancel" => {
+                        // First caller cancelled before acquiring completes as Err(Cancelled);
+                        // second caller still acquires and finishes cleanly without stranding.
+                        let token = CancellationToken::new();
+                        token.cancel();
+                        let mut opts = ExecuteToolOptions::default();
+                        opts.signal = Some(token);
+                        let cancelled = ctx.execute_tool("seq_leaf", json!({"n": 1}), opts).await;
+                        assert!(matches!(cancelled, Err(ExtensionError::Cancelled)));
+                        let next = ctx
+                            .execute_tool(
+                                "seq_leaf",
+                                json!({"n": 2}),
+                                ExecuteToolOptions::default(),
+                            )
+                            .await
+                            .expect("next sequential caller runs");
+                        assert!(!next.is_error);
+                        ToolRunEvent::Finished(Ok(AgentToolResult::text("seq-ok")))
+                    }
+                    _ => ToolRunEvent::Finished(Ok(AgentToolResult::text("noop"))),
+                }
+            }))
+        }
+    }
+
+    let utf16_err = format!("{}x", "😀".repeat(250)); // 501 UTF-16 code units
+    assert_eq!(utf16_err.encode_utf16().count(), 501);
+
+    let linked = ext("nested-ext", move |r| {
+        r.register_tool_definition(ToolDefinition::new(Arc::new(LeafTool {
+            decl: object_tool("leaf"),
+            mode: None,
+            error_text: None,
+            with_usage: true,
+        })))?;
+        r.register_tool_definition(ToolDefinition::new(Arc::new(LeafTool {
+            decl: object_tool("seq_leaf"),
+            mode: Some(ToolExecutionMode::Sequential),
+            error_text: None,
+            with_usage: false,
+        })))?;
+        r.register_tool_definition(ToolDefinition::new(Arc::new(LeafTool {
+            decl: object_tool("err_leaf"),
+            mode: None,
+            error_text: Some(utf16_err.clone()),
+            with_usage: false,
+        })))?;
+        r.register_tool_definition(ToolDefinition::new(Arc::new(ParentTool {
+            decl: object_tool("parent"),
+        })))?;
+        Ok(())
+    });
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = faux_provider(FauxOptions::default()).expect("faux");
+    let runner = Runner::load(vec![linked]).await;
+    let runtime = start_runtime(&temp, &faux, runner.into()).await;
+    let session = Arc::clone(runtime.session());
+
+    let run_mode = |mode: &str| {
+        let faux = &faux;
+        let session = Arc::clone(&session);
+        let mode = mode.to_owned();
+        async move {
+            let mut args = Map::new();
+            args.insert("mode".to_owned(), json!(mode));
+            let mut msg = faux_assistant_message(vec![faux_tool_call("parent", args, None)]);
+            msg.stop_reason = ovo_ai::types::content::StopReason::ToolUse;
+            faux.set_responses(vec![
+                FauxResponseStep::Message(Box::new(msg)),
+                FauxResponseStep::Message(Box::new(faux_assistant_message(vec![faux_text(
+                    "done",
+                )]))),
+            ]);
+            let PromptOutcome::Started(mut run) = session
+                .prompt(mode, ovo_harness::PromptOptions::default())
+                .await
+                .expect("prompt")
+            else {
+                panic!("expected started");
+            };
+            let mut events = Vec::new();
+            let mut root_end = None;
+            while let Some(event) = run.next().await {
+                if let SessionEvent::ToolExecutionEnd {
+                    tool_name,
+                    result,
+                    parent_tool_call_id: None,
+                    ..
+                } = &event
+                    && tool_name == "parent"
+                {
+                    root_end = Some(result.clone());
+                }
+                events.push(event);
+            }
+            run.outcome().await.expect("outcome");
+            (events, root_end.expect("parent tool_execution_end"))
+        }
+    };
+
+    // 1. Basic parent/1, parent/2 with parentToolCallId (root omits it).
+    let (events, basic_end) = run_mode("basic").await;
+    let root_start = events
+        .iter()
+        .find_map(|e| match e {
+            SessionEvent::ToolExecutionStart {
+                tool_name,
+                tool_call_id,
+                parent_tool_call_id,
+                ..
+            } if tool_name == "parent" => Some((tool_call_id.clone(), parent_tool_call_id.clone())),
+            _ => None,
+        })
+        .expect("root start");
+    assert_eq!(root_start.1, None);
+    let nested_ids: Vec<(String, Option<String>)> = events
+        .iter()
+        .filter_map(|e| match e {
+            SessionEvent::ToolExecutionStart {
+                tool_name,
+                tool_call_id,
+                parent_tool_call_id,
+                ..
+            } if tool_name == "leaf" => Some((tool_call_id.clone(), parent_tool_call_id.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        nested_ids,
+        vec![
+            (format!("{}/1", root_start.0), Some(root_start.0.clone())),
+            (format!("{}/2", root_start.0), Some(root_start.0)),
+        ]
+    );
+    assert_eq!(basic_end.usage.expect("usage").total_tokens, 6);
+    assert!((basic_end.usage.expect("usage").cost.total - 1.5).abs() < 1e-9);
+
+    // 2. 257th call omitted while usage still sums across all 257 calls.
+    let (_, limits_end) = run_mode("limits").await;
+    let nested = limits_end.nested_calls.expect("nested_calls");
+    assert!(!nested.complete);
+    assert_eq!(nested.calls.len(), 256);
+    assert_eq!(limits_end.usage.expect("usage").total_tokens, 257 * 3);
+    assert!((limits_end.usage.expect("usage").cost.total - 257.0 * 0.75).abs() < 1e-9);
+
+    // 3. 8,193 B per-call, 32,769 B total, and 500 UTF-16 error bounds.
+    let (_, bounds_end) = run_mode("arg_bounds").await;
+    let nested = bounds_end.nested_calls.expect("nested_calls");
+    assert!(!nested.complete);
+    assert_eq!(nested.calls[0].arguments, None);
+    assert_eq!(nested.calls[0].arguments_bytes, Some(8_193));
+    assert!(nested.calls[1].arguments.is_some());
+    assert_eq!(nested.calls[5].arguments, None);
+    assert_eq!(nested.calls[5].arguments_bytes, Some(7_000));
+    let err_text = nested.calls[6].error.as_deref().expect("truncated error");
+    assert!(err_text.encode_utf16().count() <= 500);
+    assert_eq!(err_text.encode_utf16().count(), 500);
+
+    // 4. Cancelled sequential caller never strands the next queued caller.
+    let (_, seq_end) = run_mode("seq_cancel").await;
+    let nested = seq_end.nested_calls.expect("nested_calls");
+    assert_eq!(nested.calls.len(), 2);
+
+    runtime.dispose().await;
+}

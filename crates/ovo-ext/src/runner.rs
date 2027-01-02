@@ -288,6 +288,8 @@ pub enum ObservedEvent {
         tool_call_id: String,
         /// Tool name.
         tool_name: String,
+        /// Parent tool call id when invoked from another tool.
+        parent_tool_call_id: Option<String>,
     },
     /// Streaming tool progress (coalesced when observers fall behind).
     ToolExecutionUpdate,
@@ -299,6 +301,8 @@ pub enum ObservedEvent {
         tool_name: String,
         /// Whether execution failed.
         is_error: bool,
+        /// Parent tool call id when invoked from another tool.
+        parent_tool_call_id: Option<String>,
     },
     /// Compaction completed.
     SessionCompact {

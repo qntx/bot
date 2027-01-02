@@ -55,6 +55,8 @@ pub enum AgentEvent {
         tool_name: String,
         /// Raw call arguments.
         args: Value,
+        /// Parent tool call identifier for nested calls.
+        parent_tool_call_id: Option<String>,
     },
     /// A tool reported a partial result.
     ToolExecutionUpdate {
@@ -66,6 +68,8 @@ pub enum AgentEvent {
         args: Value,
         /// Partial result.
         partial_result: AgentToolResult,
+        /// Parent tool call identifier for nested calls.
+        parent_tool_call_id: Option<String>,
     },
     /// A tool call finished.
     ToolExecutionEnd {
@@ -79,6 +83,8 @@ pub enum AgentEvent {
         is_error: bool,
         /// Execution duration in milliseconds, absent for immediate outcomes.
         duration_ms: Option<u64>,
+        /// Parent tool call identifier for nested calls.
+        parent_tool_call_id: Option<String>,
     },
 }
 
@@ -154,34 +160,49 @@ impl Serialize for AgentEvent {
                 tool_call_id,
                 tool_name,
                 args,
-            } => keyed!(
-                "tool_execution_start",
-                4,
-                "toolCallId" => tool_call_id,
-                "toolName" => tool_name,
-                "args" => args
-            ),
+                parent_tool_call_id,
+            } => {
+                let count = 4 + usize::from(parent_tool_call_id.is_some());
+                let mut map = serializer.serialize_map(Some(count))?;
+                SerializeMap::serialize_entry(&mut map, "type", "tool_execution_start")?;
+                SerializeMap::serialize_entry(&mut map, "toolCallId", tool_call_id)?;
+                SerializeMap::serialize_entry(&mut map, "toolName", tool_name)?;
+                SerializeMap::serialize_entry(&mut map, "args", args)?;
+                if let Some(parent) = parent_tool_call_id {
+                    SerializeMap::serialize_entry(&mut map, "parentToolCallId", parent)?;
+                }
+                SerializeMap::end(map)
+            }
             Self::ToolExecutionUpdate {
                 tool_call_id,
                 tool_name,
                 args,
                 partial_result,
-            } => keyed!(
-                "tool_execution_update",
-                5,
-                "toolCallId" => tool_call_id,
-                "toolName" => tool_name,
-                "args" => args,
-                "partialResult" => partial_result
-            ),
+                parent_tool_call_id,
+            } => {
+                let count = 5 + usize::from(parent_tool_call_id.is_some());
+                let mut map = serializer.serialize_map(Some(count))?;
+                SerializeMap::serialize_entry(&mut map, "type", "tool_execution_update")?;
+                SerializeMap::serialize_entry(&mut map, "toolCallId", tool_call_id)?;
+                SerializeMap::serialize_entry(&mut map, "toolName", tool_name)?;
+                SerializeMap::serialize_entry(&mut map, "args", args)?;
+                SerializeMap::serialize_entry(&mut map, "partialResult", partial_result)?;
+                if let Some(parent) = parent_tool_call_id {
+                    SerializeMap::serialize_entry(&mut map, "parentToolCallId", parent)?;
+                }
+                SerializeMap::end(map)
+            }
             Self::ToolExecutionEnd {
                 tool_call_id,
                 tool_name,
                 result,
                 is_error,
                 duration_ms,
+                parent_tool_call_id,
             } => {
-                let count = if duration_ms.is_some() { 6 } else { 5 };
+                let count = 5
+                    + usize::from(duration_ms.is_some())
+                    + usize::from(parent_tool_call_id.is_some());
                 let mut map = serializer.serialize_map(Some(count))?;
                 SerializeMap::serialize_entry(&mut map, "type", "tool_execution_end")?;
                 SerializeMap::serialize_entry(&mut map, "toolCallId", tool_call_id)?;
@@ -190,6 +211,9 @@ impl Serialize for AgentEvent {
                 SerializeMap::serialize_entry(&mut map, "isError", is_error)?;
                 if let Some(duration) = duration_ms {
                     SerializeMap::serialize_entry(&mut map, "durationMs", duration)?;
+                }
+                if let Some(parent) = parent_tool_call_id {
+                    SerializeMap::serialize_entry(&mut map, "parentToolCallId", parent)?;
                 }
                 SerializeMap::end(map)
             }
@@ -242,6 +266,12 @@ impl<'de> Deserialize<'de> for AgentEvent {
                 tool_name: serde_json::from_value(field("toolName")?)
                     .map_err(serde::de::Error::custom)?,
                 args: field("args")?,
+                parent_tool_call_id: value
+                    .get("parentToolCallId")
+                    .cloned()
+                    .map(serde_json::from_value)
+                    .transpose()
+                    .map_err(serde::de::Error::custom)?,
             }),
             "tool_execution_update" => Ok(Self::ToolExecutionUpdate {
                 tool_call_id: serde_json::from_value(field("toolCallId")?)
@@ -250,6 +280,12 @@ impl<'de> Deserialize<'de> for AgentEvent {
                     .map_err(serde::de::Error::custom)?,
                 args: field("args")?,
                 partial_result: serde_json::from_value(field("partialResult")?)
+                    .map_err(serde::de::Error::custom)?,
+                parent_tool_call_id: value
+                    .get("parentToolCallId")
+                    .cloned()
+                    .map(serde_json::from_value)
+                    .transpose()
                     .map_err(serde::de::Error::custom)?,
             }),
             "tool_execution_end" => Ok(Self::ToolExecutionEnd {
@@ -263,6 +299,12 @@ impl<'de> Deserialize<'de> for AgentEvent {
                     .map_err(serde::de::Error::custom)?,
                 duration_ms: value
                     .get("durationMs")
+                    .cloned()
+                    .map(serde_json::from_value)
+                    .transpose()
+                    .map_err(serde::de::Error::custom)?,
+                parent_tool_call_id: value
+                    .get("parentToolCallId")
                     .cloned()
                     .map(serde_json::from_value)
                     .transpose()

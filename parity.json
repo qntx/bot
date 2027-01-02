@@ -1454,6 +1454,21 @@
       }
     },
     {
+      "id": "TOOL-NESTED",
+      "upstream": [
+        "packages/coding-agent/src/core/nested-tool-calls.ts",
+        "packages/coding-agent/src/core/agent-session.ts"
+      ],
+      "vectors": [],
+      "rust": ["crates/ovo-harness/tests/it/extensions.rs", "crates/ovo-rpc/tests/nested.rs"],
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
+    },
+    {
       "id": "TOOLS-GREP",
       "upstream": [
         "packages/coding-agent/src/core/tools/grep.ts",

@@ -135,6 +135,9 @@ pub struct AgentToolResult {
     /// Hint that the agent should stop after this batch.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub terminate: Option<bool>,
+    /// Bounded record of nested calls made while executing this tool.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nested_calls: Option<ovo_ai::types::message::NestedToolCalls>,
 }
 
 impl AgentToolResult {
@@ -153,6 +156,7 @@ impl AgentToolResult {
             usage: None,
             is_error: None,
             terminate: None,
+            nested_calls: None,
         }
     }
 }

@@ -28,9 +28,9 @@ pub use runner::{
     TreeDecision, TreeSummaryOverride, TrustDecision, UserBashEvent,
 };
 pub use tools::{
-    ExtensionTool, ExtensionToolContext, LoadoutTool, LoadoutUpdate, PrepareLoadoutFn,
-    ToolAnnotations, ToolCallDecision, ToolCallEvent, ToolDefinition, ToolExposure, ToolNamespace,
-    ToolResultEdit, ToolResultEvent,
+    ExecuteToolOptions, ExtensionTool, ExtensionToolContext, LoadoutTool, LoadoutUpdate,
+    NestedToolHost, PrepareLoadoutFn, ToolAnnotations, ToolCallDecision, ToolCallEvent,
+    ToolDefinition, ToolExposure, ToolNamespace, ToolResultEdit, ToolResultEvent,
 };
 
 /// A statically linked factory. Start background work only on session start.

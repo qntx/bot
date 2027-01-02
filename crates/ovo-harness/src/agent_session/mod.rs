@@ -9,6 +9,7 @@ pub mod compaction;
 pub mod context;
 pub mod events;
 pub(crate) mod extensions;
+mod nested;
 pub mod queue;
 mod recovery;
 mod reload;
@@ -1026,6 +1027,7 @@ pub struct AgentSession {
     context_gate: ovo_ext::ContextGate,
     self_weak: Arc<OnceLock<Weak<Self>>>,
     dynamic_tools: Mutex<Vec<(String, ovo_ext::ToolDefinition)>>,
+    nested: Arc<nested::NestedToolCallRunner>,
 }
 
 struct RunPromptOverride {
@@ -1406,6 +1408,7 @@ struct ExtensionToolBridge {
     tool: Arc<dyn ovo_ext::ExtensionTool>,
     session: Arc<OnceLock<Weak<AgentSession>>>,
     gate: ovo_ext::ContextGate,
+    nested: Arc<nested::NestedToolCallRunner>,
 }
 
 impl ovo_agent::AgentTool for ExtensionToolBridge {
@@ -1435,9 +1438,37 @@ impl ovo_agent::AgentTool for ExtensionToolBridge {
             self.gate.clone(),
         ));
         let ext_ctx = ovo_ext::ExtensionContext::new(self.gate.clone(), host);
-        let tool_ctx = ovo_ext::ExtensionToolContext::new(ext_ctx, call.tool_call_id.clone());
-        self.tool.execute(call, tool_ctx)
+        let nested_host = Arc::new(nested::SessionNestedHost::from_slot(
+            &self.session,
+            Arc::clone(&self.nested),
+        ));
+        let root_id = call.tool_call_id.clone();
+        let tool_ctx =
+            ovo_ext::ExtensionToolContext::new(ext_ctx, root_id.clone()).with_nested(nested_host);
+        let nested = Arc::clone(&self.nested);
+        let stream = self.tool.execute(call, tool_ctx);
+        Box::pin(futures::StreamExt::map(stream, move |event| match event {
+            ovo_agent::ToolRunEvent::Finished(Ok(mut result)) => {
+                nested.apply_to_result(&root_id, &mut result);
+                ovo_agent::ToolRunEvent::Finished(Ok(result))
+            }
+            other => other,
+        }))
     }
+}
+
+struct RegistryInputs<'a> {
+    cwd: &'a std::path::Path,
+    executor: &'a Arc<dyn Executor>,
+    shell_temp_dir: Option<&'a PathBuf>,
+    shell_bin_dir: Option<&'a PathBuf>,
+    settings: &'a ovo_config::SettingsManager,
+    home: &'a std::path::Path,
+    extensions: &'a ovo_ext::Runner,
+    dynamic_tools: &'a [(String, ovo_ext::ToolDefinition)],
+    self_weak: &'a Arc<OnceLock<Weak<AgentSession>>>,
+    context_gate: &'a ovo_ext::ContextGate,
+    nested: &'a Arc<nested::NestedToolCallRunner>,
 }
 
 fn build_tool_loadout(
@@ -1445,7 +1476,7 @@ fn build_tool_loadout(
     snapshot: &SessionSnapshot,
     self_weak: &Arc<OnceLock<Weak<AgentSession>>>,
     context_gate: &ovo_ext::ContextGate,
-    dynamic_tools: &[(String, ovo_ext::ToolDefinition)],
+    nested: &Arc<nested::NestedToolCallRunner>,
 ) -> Result<
     (
         Arc<ToolRegistry>,
@@ -1455,18 +1486,20 @@ fn build_tool_loadout(
     ),
     CreateError,
 > {
-    let (registry, shell_environment) = create_tool_registry(
-        &options.cwd,
-        &options.executor,
-        options.shell_temp_dir.as_ref(),
-        options.shell_bin_dir.as_ref(),
-        &options.settings,
-        &options.home,
-        &options.extensions.current(),
-        dynamic_tools,
+    let extensions = options.extensions.current();
+    let (registry, shell_environment) = create_tool_registry(&RegistryInputs {
+        cwd: &options.cwd,
+        executor: &options.executor,
+        shell_temp_dir: options.shell_temp_dir.as_ref(),
+        shell_bin_dir: options.shell_bin_dir.as_ref(),
+        settings: &options.settings,
+        home: &options.home,
+        extensions: &extensions,
+        dynamic_tools: &[],
         self_weak,
         context_gate,
-    )
+        nested,
+    })
     .map_err(CreateError::ToolContext)?;
     let selected =
         selected_tool_names(&options.tools, options.settings.default_tools().as_deref())?;
@@ -1514,51 +1547,41 @@ fn build_tool_loadout(
 /// `createAllToolDefinitions`): a fresh registry over the current
 /// settings' shell and image values, plus the shell environment the
 /// context carries.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "tool registry construction threads explicit session dependencies during both init and reload"
-)]
 fn create_tool_registry(
-    cwd: &std::path::Path,
-    executor: &Arc<dyn Executor>,
-    shell_temp_dir: Option<&PathBuf>,
-    shell_bin_dir: Option<&PathBuf>,
-    settings: &ovo_config::SettingsManager,
-    home: &std::path::Path,
-    extensions: &ovo_ext::Runner,
-    dynamic_tools: &[(String, ovo_ext::ToolDefinition)],
-    self_weak: &Arc<OnceLock<Weak<AgentSession>>>,
-    context_gate: &ovo_ext::ContextGate,
+    inputs: &RegistryInputs<'_>,
 ) -> Result<(Arc<ToolRegistry>, ShellEnvironment), ovo_tools::ToolContextError> {
-    let mut tool_context = ToolContext::new(cwd.to_path_buf(), Arc::clone(executor))?;
-    if let Some(temp_dir) = shell_temp_dir {
+    let mut tool_context = ToolContext::new(inputs.cwd.to_path_buf(), Arc::clone(inputs.executor))?;
+    if let Some(temp_dir) = inputs.shell_temp_dir {
         tool_context = tool_context.with_temp_dir(temp_dir.clone());
     }
-    if let Some(bin_dir) = shell_bin_dir {
+    if let Some(bin_dir) = inputs.shell_bin_dir {
         tool_context = tool_context.with_bin_dir(Some(bin_dir.clone()));
     }
-    tool_context.images.auto_resize = settings.image_auto_resize();
+    tool_context.images.auto_resize = inputs.settings.image_auto_resize();
     let mut bash_options = ovo_tools::BashOptions::default();
-    bash_options.command_prefix = settings.shell_command_prefix();
+    bash_options.command_prefix = inputs.settings.shell_command_prefix();
     // JavaScript's `if (customShellPath)` treats the empty string as absent.
-    bash_options.shell_path = settings
-        .shell_path(home)
+    bash_options.shell_path = inputs
+        .settings
+        .shell_path(inputs.home)
         .filter(|path| !path.is_empty())
         .map(PathBuf::from);
     let mut registry = ToolRegistry::new(&tool_context, bash_options);
-    for entry in extensions.tools() {
+    for entry in inputs.extensions.tools() {
         let bridged = Arc::new(ExtensionToolBridge {
             tool: Arc::clone(&entry.value.tool),
-            session: Arc::clone(self_weak),
-            gate: context_gate.clone(),
+            session: Arc::clone(inputs.self_weak),
+            gate: inputs.context_gate.clone(),
+            nested: Arc::clone(inputs.nested),
         });
         registry.insert_extension_tool(&entry.value, bridged);
     }
-    for (_, definition) in dynamic_tools {
+    for (_, definition) in inputs.dynamic_tools {
         let bridged = Arc::new(ExtensionToolBridge {
             tool: Arc::clone(&definition.tool),
-            session: Arc::clone(self_weak),
-            gate: context_gate.clone(),
+            session: Arc::clone(inputs.self_weak),
+            gate: inputs.context_gate.clone(),
+            nested: Arc::clone(inputs.nested),
         });
         registry.insert_extension_tool(definition, bridged);
     }
@@ -1863,8 +1886,9 @@ impl AgentSession {
         });
         let context_gate = ovo_ext::ContextGate::new();
         let self_weak = Arc::new(OnceLock::new());
+        let nested = Arc::new(nested::NestedToolCallRunner::new());
         let (registry, active_tools_vec, active_names, shell_environment) =
-            build_tool_loadout(&options, &snapshot, &self_weak, &context_gate, &[])?;
+            build_tool_loadout(&options, &snapshot, &self_weak, &context_gate, &nested)?;
         persist_initial_state(&writer, &snapshot, model.as_ref(), thinking).await?;
         let shared = Arc::new(Shared {
             writer: Arc::clone(&writer),
@@ -1920,6 +1944,7 @@ impl AgentSession {
             context_gate,
             self_weak,
             dynamic_tools: Mutex::new(Vec::new()),
+            nested,
         })
     }
 
@@ -2036,18 +2061,20 @@ impl AgentSession {
         };
         let shell = self.shell_environment();
         let settings = self.shared.settings();
-        let (registry, new_shell) = create_tool_registry(
-            &self.cwd,
-            &self.executor,
-            Some(&shell.temp_dir),
-            shell.bin_dir.as_ref(),
-            &settings,
-            &self.home,
-            &self.extensions(),
-            &dynamic_snapshot,
-            &self.self_weak,
-            &self.context_gate,
-        )?;
+        let extensions = self.extensions();
+        let (registry, new_shell) = create_tool_registry(&RegistryInputs {
+            cwd: &self.cwd,
+            executor: &self.executor,
+            shell_temp_dir: Some(&shell.temp_dir),
+            shell_bin_dir: shell.bin_dir.as_ref(),
+            settings: &settings,
+            home: &self.home,
+            extensions: &extensions,
+            dynamic_tools: &dynamic_snapshot,
+            self_weak: &self.self_weak,
+            context_gate: &self.context_gate,
+            nested: &self.nested,
+        })?;
         drop(settings);
         *self
             .registry
@@ -2133,7 +2160,7 @@ impl AgentSession {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = base;
     }
 
-    fn registry(&self) -> Arc<ToolRegistry> {
+    pub(crate) fn registry(&self) -> Arc<ToolRegistry> {
         Arc::clone(
             &self
                 .registry

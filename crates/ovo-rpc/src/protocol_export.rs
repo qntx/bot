@@ -1153,6 +1153,9 @@ enum JsonSessionEvent {
         tool_call_id: String,
         tool_name: String,
         args: Value,
+        #[specta(optional, type = String)]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        parent_tool_call_id: Option<String>,
     },
     #[serde(rename = "tool_execution_update", rename_all = "camelCase")]
     ToolExecutionUpdate {
@@ -1160,6 +1163,9 @@ enum JsonSessionEvent {
         tool_name: String,
         args: Value,
         partial_result: Box<AgentToolResult>,
+        #[specta(optional, type = String)]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        parent_tool_call_id: Option<String>,
     },
     #[serde(rename = "tool_execution_end", rename_all = "camelCase")]
     ToolExecutionEnd {
@@ -1169,6 +1175,9 @@ enum JsonSessionEvent {
         is_error: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         duration_ms: Option<u64>,
+        #[specta(optional, type = String)]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        parent_tool_call_id: Option<String>,
     },
     #[serde(rename = "auto_retry_start", rename_all = "camelCase")]
     AutoRetryStart {

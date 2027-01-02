@@ -209,6 +209,7 @@ mod tests {
             tool_name: "tool".to_owned(),
             args: serde_json::Value::Object(serde_json::Map::new()),
             partial_result: crate::AgentToolResult::text(text),
+            parent_tool_call_id: None,
         }
     }
 

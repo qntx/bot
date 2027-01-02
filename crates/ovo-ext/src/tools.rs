@@ -4,13 +4,17 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
-use ovo_agent::{AgentTool, ToolCallRequest, ToolExecutionMode, ToolRun};
+use ovo_agent::{
+    AgentTool, AgentToolCallOutcome, AgentToolResult, ToolCallRequest, ToolExecutionMode, ToolRun,
+};
+use ovo_ai::provider::BoxFuture;
 use ovo_ai::types::content::UserContentBlock;
 use ovo_ai::types::tool::Tool;
 use ovo_ai::types::usage::Usage;
 use serde_json::{Map, Value};
+use tokio_util::sync::CancellationToken;
 
-use crate::ExtensionContext;
+use crate::{ExtensionContext, ExtensionError};
 
 /// How a registered extension tool is exposed to the model and tool loaders.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -77,11 +81,55 @@ pub struct LoadoutUpdate {
 /// Hook invoked when assembling a model-facing tool loadout.
 pub type PrepareLoadoutFn = Arc<dyn Fn(&[LoadoutTool]) -> LoadoutUpdate + Send + Sync>;
 
+/// Options passed to [`ExtensionToolContext::execute_tool`].
+#[derive(Clone, Default)]
+pub struct ExecuteToolOptions {
+    /// Optional cancellation signal for this nested call.
+    pub signal: Option<CancellationToken>,
+    /// Optional callback receiving partial tool updates.
+    pub on_update: Option<Arc<dyn Fn(&AgentToolResult) + Send + Sync>>,
+}
+
+impl fmt::Debug for ExecuteToolOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExecuteToolOptions")
+            .field("has_signal", &self.signal.is_some())
+            .field("has_on_update", &self.on_update.is_some())
+            .finish()
+    }
+}
+
+/// Host backing for nested tool execution from inside an [`ExtensionTool`].
+pub trait NestedToolHost: Send + Sync {
+    /// Callable tool declarations visible to the invoking tool.
+    fn tools(&self) -> Vec<Tool>;
+
+    /// Execute `name` on behalf of `caller_id`, allocating `<caller_id>/<n>`.
+    fn execute_tool(
+        &self,
+        caller_id: String,
+        name: String,
+        args: Value,
+        options: ExecuteToolOptions,
+    ) -> BoxFuture<'_, Result<AgentToolCallOutcome, ExtensionError>>;
+}
+
 /// Per-invocation context passed to [`ExtensionTool::execute`].
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ExtensionToolContext {
     extension: ExtensionContext,
     caller_id: String,
+    nested: Option<Arc<dyn NestedToolHost>>,
+}
+
+impl fmt::Debug for ExtensionToolContext {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExtensionToolContext")
+            .field("extension", &self.extension)
+            .field("caller_id", &self.caller_id)
+            .field("has_nested", &self.nested.is_some())
+            .finish()
+    }
 }
 
 impl ExtensionToolContext {
@@ -91,7 +139,15 @@ impl ExtensionToolContext {
         Self {
             extension,
             caller_id,
+            nested: None,
         }
+    }
+
+    /// Attach nested tool execution backing to this context.
+    #[must_use]
+    pub fn with_nested(mut self, nested: Arc<dyn NestedToolHost>) -> Self {
+        self.nested = Some(nested);
+        self
     }
 
     /// The owning extension context.
@@ -104,6 +160,35 @@ impl ExtensionToolContext {
     #[must_use]
     pub fn caller_id(&self) -> &str {
         &self.caller_id
+    }
+
+    /// Callable tool declarations available to nested calls.
+    #[must_use]
+    pub fn tools(&self) -> Vec<Tool> {
+        self.nested
+            .as_ref()
+            .map_or_else(Vec::new, |host| host.tools())
+    }
+
+    /// Execute a nested tool call through validation, hooks, and bounded recording.
+    ///
+    /// # Errors
+    /// Returns [`ExtensionError::StaleContext`] once retired, or
+    /// [`ExtensionError::Unsupported`] when no nested host is attached.
+    pub async fn execute_tool(
+        &self,
+        name: &str,
+        args: Value,
+        options: ExecuteToolOptions,
+    ) -> Result<AgentToolCallOutcome, ExtensionError> {
+        if !self.extension.is_live() {
+            return Err(ExtensionError::StaleContext);
+        }
+        let Some(host) = &self.nested else {
+            return Err(ExtensionError::Unsupported);
+        };
+        host.execute_tool(self.caller_id.clone(), name.to_owned(), args, options)
+            .await
     }
 }
 

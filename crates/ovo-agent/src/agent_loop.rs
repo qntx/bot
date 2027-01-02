@@ -992,6 +992,7 @@ async fn fail_tool_calls_from_truncated_message(
                 tool_call_id: tool_call.id.clone(),
                 tool_name: tool_call.name.clone(),
                 args: Value::Object(tool_call.arguments.clone()),
+                parent_tool_call_id: None,
             })
             .await;
         let finalized = finalize_immediate_tool_call(
@@ -1065,6 +1066,7 @@ async fn execute_tool_calls_sequential(
                 tool_call_id: tool_call.id.clone(),
                 tool_name: tool_call.name.clone(),
                 args: Value::Object(tool_call.arguments.clone()),
+                parent_tool_call_id: None,
             })
             .await;
         let preparation = prepare_tool_call(
@@ -1135,6 +1137,7 @@ async fn execute_tool_calls_parallel(
                 tool_call_id: tool_call.id.clone(),
                 tool_name: tool_call.name.clone(),
                 args: Value::Object(tool_call.arguments.clone()),
+                parent_tool_call_id: None,
             })
             .await;
         let preparation = prepare_tool_call(
@@ -1258,6 +1261,7 @@ impl crate::tool_exec::ToolUpdateSink for EmitterUpdateSink<'_> {
                     tool_name: self.tool_call.name.clone(),
                     args: Value::Object(self.tool_call.arguments.clone()),
                     partial_result: update,
+                    parent_tool_call_id: None,
                 })
                 .await;
         })
@@ -1275,6 +1279,7 @@ async fn emit_tool_execution_end(
             result: finalized.result.clone(),
             is_error: finalized.is_error,
             duration_ms: finalized.duration_ms,
+            parent_tool_call_id: None,
         })
         .await;
 }
@@ -1289,7 +1294,7 @@ fn create_tool_result_message(
         details: finalized.result.details.clone(),
         usage: finalized.result.usage,
         is_error: finalized.is_error,
-        nested_calls: None,
+        nested_calls: finalized.result.nested_calls.clone(),
         duration_ms: finalized.duration_ms,
         timestamp: wall_clock_ms(),
     }
