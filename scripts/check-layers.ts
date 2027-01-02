@@ -138,7 +138,14 @@ const harnessPkg = cargoMetadata.packages.find((p) => p.name === "ovo-harness");
 if (harnessPkg) {
   const normal = harnessPkg.dependencies.filter((d) => d.kind === null);
   const workspace = normal.filter((d) => d.name.startsWith("ovo-"));
-  const allowed = new Set(["ovo-ai", "ovo-agent", "ovo-session", "ovo-tools", "ovo-config"]);
+  const allowed = new Set([
+    "ovo-ai",
+    "ovo-agent",
+    "ovo-session",
+    "ovo-tools",
+    "ovo-config",
+    "ovo-ext",
+  ]);
   const badWorkspace = workspace.filter((d) => !allowed.has(d.name)).map((d) => d.name);
   const badRuntime = ["ovo-ai", "ovo-agent"]
     .filter((name) => {
@@ -180,7 +187,7 @@ const rpcPkg = cargoMetadata.packages.find((p) => p.name === "ovo-rpc");
 if (rpcPkg) {
   const normal = rpcPkg.dependencies.filter((d) => d.kind === null);
   const workspace = normal.filter((d) => d.name.startsWith("ovo-"));
-  const allowed = new Set(["ovo-ai", "ovo-agent", "ovo-tools", "ovo-harness"]);
+  const allowed = new Set(["ovo-ai", "ovo-agent", "ovo-tools", "ovo-harness", "ovo-ext"]);
   const violations = workspace
     .filter(
       (d) =>
@@ -215,6 +222,7 @@ if (hostPkg) {
     "ovo-session",
     "ovo-tools",
     "ovo-config",
+    "ovo-ext",
     "ovo-harness",
   ]);
   const badWorkspace = workspace.filter((d) => !allowed.has(d.name)).map((d) => d.name);
@@ -259,6 +267,7 @@ if (cliPkg) {
     "ovo-agent",
     "ovo-session",
     "ovo-tools",
+    "ovo-ext",
     "ovo-harness",
     "ovo-host",
     "ovo-rpc",

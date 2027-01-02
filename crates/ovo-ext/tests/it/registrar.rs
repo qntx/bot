@@ -8,7 +8,8 @@ use ovo_ai::provider::BoxFuture;
 use ovo_ai::types::tool::Tool;
 use ovo_ext::{
     Command, Extension, ExtensionError, ExtensionEvent, ExtensionKind, Flag, FlagKind, Handler,
-    Registrar, Runner, Subscription, View,
+    InputAction, InputEvent, InputSource, Registrar, Runner, SessionStartEvent, SessionStartReason,
+    Subscription, View,
 };
 use ovo_session::{NewSessionOptions, Session, SystemSources};
 use proptest::prelude::*;
@@ -118,10 +119,7 @@ async fn registrar_transactions() {
             && runner.entry_renderers().is_empty(),
         "failed factory leaked declarations"
     );
-    runner
-        .dispatch(ExtensionEvent::Input(String::new()))
-        .await
-        .expect("discarded handler");
+    assert_eq!(send_input(&runner, "").await, Ok(InputAction::Continue));
     assert!(runner.flags().is_empty(), "failed factory leaked a flag");
     assert!(
         matches!(runner.diagnostics(), [ExtensionError::At { owner, event: "register", source }] if owner == "broken" && **source == ExtensionError::Failed),
@@ -195,10 +193,7 @@ async fn registrar_transactions() {
         (loaded.entry_renderers()[0].value)(&Value::Null),
         View::Lines(vec![])
     );
-    loaded
-        .dispatch(ExtensionEvent::Input(String::new()))
-        .await
-        .expect("displaced handler");
+    assert_eq!(send_input(&loaded, "").await, Ok(InputAction::Continue));
     assert_eq!(loaded.diagnostics().len(), 2);
     assert!(
         loaded.diagnostics().iter().any(|error| matches!(error,
@@ -478,7 +473,14 @@ async fn registrar_suffixes_advance_past_occupied_literal_runs() {
 fn input(
     f: impl Fn(String) -> BoxFuture<'static, Result<String, ExtensionError>> + Send + Sync + 'static,
 ) -> Handler {
-    Handler::Input(Box::new(f))
+    Handler::Input(Box::new(move |event| {
+        let fut = f(event.text);
+        let images = event.images;
+        Box::pin(async move {
+            fut.await
+                .map(|text| InputAction::Transform { text, images })
+        })
+    }))
 }
 
 fn edit(suffix: &'static str) -> Handler {
@@ -502,6 +504,80 @@ fn decide(text: String) -> BoxFuture<'static, Result<String, ExtensionError>> {
     })
 }
 
+async fn send_input(runner: &Runner, text: &str) -> Result<InputAction, ExtensionError> {
+    runner
+        .input(
+            InputEvent {
+                text: text.into(),
+                images: Vec::new(),
+                source: InputSource::Extension,
+            },
+            std::future::pending(),
+        )
+        .await
+}
+
+/// parity: EXT-COMPOSE
+#[tokio::test]
+async fn extension_input_actions() {
+    let image = ovo_ai::types::content::ImageContent {
+        data: "AA==".into(),
+        mime_type: "image/png".into(),
+    };
+    let replacement = image.clone();
+    let (next, delivered) = std::sync::mpsc::channel();
+    let runner = Runner::load(vec![factory("actions", ExtensionKind::Linked, move |r| {
+        let replacement = replacement.clone();
+        r.on(Handler::Input(Box::new(move |event| {
+            let action = match event.text.as_str() {
+                "consume" => InputAction::Handled,
+                "rewrite" => InputAction::Transform {
+                    text: String::new(),
+                    images: vec![],
+                },
+                "attach" => InputAction::Transform {
+                    text: String::new(),
+                    images: vec![replacement.clone()],
+                },
+                _ => panic!("unexpected input"),
+            };
+            Box::pin(std::future::ready(Ok(action)))
+        })));
+        let next = next.clone();
+        r.on(Handler::Input(Box::new(move |event| {
+            next.send(event).expect("record downstream input");
+            Box::pin(std::future::ready(Ok(InputAction::Continue)))
+        })));
+        Ok(())
+    })])
+    .await;
+    assert_eq!(
+        send_input(&runner, "consume").await,
+        Ok(InputAction::Handled)
+    );
+    assert_eq!(
+        delivered.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Empty)
+    );
+    for (text, images) in [("rewrite", vec![]), ("attach", vec![image])] {
+        assert_eq!(
+            send_input(&runner, text).await,
+            Ok(InputAction::Transform {
+                text: String::new(),
+                images: images.clone(),
+            })
+        );
+        assert_eq!(
+            delivered.try_recv(),
+            Ok(InputEvent {
+                text: String::new(),
+                images,
+                source: InputSource::Extension,
+            })
+        );
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn registrar_composition() {
     let first = factory("first", ExtensionKind::Linked, |r| {
@@ -518,18 +594,19 @@ async fn registrar_composition() {
         Ok(())
     });
     let runner = Runner::load(vec![second, first]).await;
-    assert!(
-        matches!(runner.dispatch(ExtensionEvent::Input("ok".into())).await, Ok(ExtensionEvent::Input(text)) if text == "okabc"),
+    assert_eq!(
+        send_input(&runner, "ok").await,
+        Ok(InputAction::Transform {
+            text: "okabc".into(),
+            images: vec![]
+        }),
         "chain edits"
     );
     for (input, expected) in [
         ("veto", ExtensionError::Veto),
         ("fail", ExtensionError::Failed),
     ] {
-        let error = runner
-            .dispatch(ExtensionEvent::Input(input.into()))
-            .await
-            .expect_err("reject input");
+        let error = send_input(&runner, input).await.expect_err("reject input");
         assert!(
             !error.to_string().contains(&format!("{input}ab")),
             "input leaked"
@@ -564,7 +641,7 @@ async fn deadline() {
     let baseline = Arc::strong_count(&pending);
     for input in ["late", "exact"] {
         let start = Instant::now();
-        let mut dispatch = std::pin::pin!(runner.dispatch(ExtensionEvent::Input(input.into())));
+        let mut dispatch = std::pin::pin!(send_input(&runner, input));
         assert!(
             time::timeout(Duration::from_secs(29), &mut dispatch)
                 .await
@@ -587,9 +664,9 @@ async fn notifications() {
     let calls = Arc::new(AtomicUsize::new(0));
     let initial = Arc::clone(&calls);
     let sender = factory("sender", ExtensionKind::Linked, move |r| {
-        r.on(Handler::SessionStart(Box::new(|header, bus| {
+        r.on(Handler::SessionStart(Box::new(|event, bus| {
             Box::pin(async move {
-                bus.emit("ready", Value::from(header.id())).await;
+                bus.emit("ready", Value::from(event.header.id())).await;
                 Ok(())
             })
         })));
@@ -633,9 +710,12 @@ async fn notifications() {
     let session = Session::new("/", options, Arc::new(SystemSources)).expect("session");
     assert_eq!(calls.load(Ordering::Relaxed), 0, "no dispatch during load");
     runner
-        .dispatch(ExtensionEvent::SessionStart(session.header().clone()))
-        .await
-        .expect("notify");
+        .dispatch(ExtensionEvent::SessionStart(SessionStartEvent {
+            header: session.header().clone(),
+            reason: SessionStartReason::Startup,
+            previous_session_file: None,
+        }))
+        .await;
     assert_eq!(
         calls.load(Ordering::Relaxed),
         2,
@@ -648,8 +728,7 @@ async fn notifications() {
     for current in [&runner, &Runner::load(vec![]).await] {
         current
             .dispatch(ExtensionEvent::Bus("ready".into(), Value::Null))
-            .await
-            .expect("bus");
+            .await;
     }
     assert_eq!(
         calls.load(Ordering::Relaxed),
@@ -671,8 +750,8 @@ async fn lifecycle_failure(session: &Session) {
     let observed = Arc::clone(&started);
     let later = factory("later", ExtensionKind::Linked, move |r| {
         let seen = Arc::clone(&observed);
-        r.on(Handler::SessionStart(Box::new(move |header, _| {
-            seen.set(header.id().to_owned()).expect("one start");
+        r.on(Handler::SessionStart(Box::new(move |event, _| {
+            seen.set(event.header.id().to_owned()).expect("one start");
             Box::pin(std::future::ready(Ok(())))
         })));
         Ok(())
@@ -680,9 +759,12 @@ async fn lifecycle_failure(session: &Session) {
     let runner = Runner::load(vec![failed, later]).await;
     let errors = runner.notification_errors();
     runner
-        .dispatch(ExtensionEvent::SessionStart(session.header().clone()))
-        .await
-        .expect("isolated failure");
+        .dispatch(ExtensionEvent::SessionStart(SessionStartEvent {
+            header: session.header().clone(),
+            reason: SessionStartReason::Startup,
+            previous_session_file: None,
+        }))
+        .await;
     assert_eq!(
         started.get().map(String::as_str),
         Some(session.header().id()),
@@ -704,9 +786,120 @@ proptest! {
         })).collect();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().expect("runtime");
         let result = runtime.block_on(async {
-            Runner::load(items).await.dispatch(ExtensionEvent::Input(String::new())).await
+            send_input(&Runner::load(items).await, "").await
         });
         let expected = order.concat().replace("discard", "");
-        prop_assert!(matches!(result, Ok(ExtensionEvent::Input(text)) if text == expected));
+        prop_assert_eq!(result, Ok(InputAction::Transform { text: expected, images: vec![] }));
     }
+}
+
+#[tokio::test]
+async fn runner_input_headers_and_context_invariants() {
+    use ovo_ai::types::content::TextOrBlocks;
+    use ovo_ai::types::message::SystemMessage;
+    use serde_json::Map;
+
+    let empty = Runner::empty();
+    let act = empty
+        .input(
+            InputEvent {
+                text: "keep".into(),
+                images: Vec::new(),
+                source: InputSource::Interactive,
+            },
+            std::future::pending(),
+        )
+        .await
+        .expect("empty input");
+    assert_eq!(act, InputAction::Continue);
+    assert_eq!(send_input(&empty, "keep").await, Ok(InputAction::Continue));
+
+    // Finding 5: before_provider_headers keeps Value::Null tombstones and replaces case-insensitively.
+    let hdr_runner = Runner::load(vec![factory("hdr", ExtensionKind::Linked, |r| {
+        r.on(Handler::BeforeProviderHeaders(Box::new(null_model_header)));
+        Ok(())
+    })])
+    .await;
+    let mut initial = Map::new();
+    initial.insert("X-Model-Default".into(), json!("1"));
+    initial.insert("X-Keep".into(), json!("yes"));
+    let merged = hdr_runner
+        .before_provider_headers(initial)
+        .await
+        .expect("headers");
+    assert_eq!(merged.get("x-model-default"), Some(&Value::Null));
+    assert!(
+        !merged.contains_key("X-Model-Default"),
+        "stale casing survived: {merged:?}"
+    );
+    assert_eq!(merged.get("X-Keep"), Some(&json!("yes")));
+
+    // Finding 3: transform_context hides System messages and re-attaches current System head.
+    let saw_system = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let saw_sys = Arc::clone(&saw_system);
+    let ctx_runner = Runner::load(vec![factory("ctx", ExtensionKind::Linked, move |r| {
+        let saw_sys = Arc::clone(&saw_sys);
+        r.on(Handler::Context(Box::new(move |msgs| {
+            tail_context(msgs, &saw_sys)
+        })));
+        Ok(())
+    })])
+    .await;
+    let transcript = vec![
+        ovo_agent::AgentMessage::System(SystemMessage {
+            content: TextOrBlocks::Text("SYS-HEAD".into()),
+            sections: None,
+            tools_added: None,
+            tools_removed: None,
+            timestamp: 0,
+        }),
+        ovo_agent::AgentMessage::User(ovo_ai::types::message::UserMessage {
+            content: ovo_ai::types::content::TextOrBlocksWithImages::Text("u1".into()),
+            timestamp: 1,
+        }),
+        ovo_agent::AgentMessage::User(ovo_ai::types::message::UserMessage {
+            content: ovo_ai::types::content::TextOrBlocksWithImages::Text("u2".into()),
+            timestamp: 2,
+        }),
+    ];
+    let transformed = ctx_runner
+        .transform_context(&transcript)
+        .await
+        .expect("context")
+        .expect("modified");
+    assert!(
+        !saw_system.load(Ordering::SeqCst),
+        "Handler::Context must not receive System messages"
+    );
+    assert!(
+        matches!(
+            transformed.first(),
+            Some(ovo_agent::AgentMessage::System(sys))
+                if matches!(&sys.content, TextOrBlocks::Text(t) if t == "SYS-HEAD")
+        ),
+        "missing leading SystemMessage after slice: {transformed:?}"
+    );
+}
+
+type ExtResult<'a, T> = BoxFuture<'a, Result<T, ExtensionError>>;
+
+fn null_model_header(
+    mut headers: serde_json::Map<String, Value>,
+) -> ExtResult<'static, serde_json::Map<String, Value>> {
+    headers.insert("x-model-default".into(), Value::Null);
+    Box::pin(async move { Ok(headers) })
+}
+
+fn tail_context<'a>(
+    msgs: &'a [ovo_agent::AgentMessage],
+    saw_sys: &std::sync::atomic::AtomicBool,
+) -> ExtResult<'a, Option<Vec<ovo_agent::AgentMessage>>> {
+    if msgs
+        .iter()
+        .any(|m| matches!(m, ovo_agent::AgentMessage::System(_)))
+    {
+        saw_sys.store(true, Ordering::SeqCst);
+    }
+    let tail = msgs.last().cloned().into_iter().collect();
+    Box::pin(async move { Ok(Some(tail)) })
 }

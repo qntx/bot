@@ -152,7 +152,7 @@ mod tests {
     async fn assert_started(
         client: &mut tokio::io::DuplexStream,
         rx: &mut mpsc::Receiver<Vec<u8>>,
-        session: &ovo_harness::AgentSession,
+        session: &Arc<ovo_harness::AgentSession>,
         entered: &tokio::sync::Notify,
     ) {
         let mut replies = Vec::new();
@@ -179,7 +179,7 @@ mod tests {
         assert_eq!(replies[1]["data"]["disposition"], "started");
         entered.notified().await;
         assert!(matches!(
-            session.reload(),
+            session.reload().await,
             Err(ovo_harness::ReloadError::Streaming)
         ));
         request(client, json!({"type":"get_state"})).await;
@@ -352,6 +352,197 @@ mod tests {
         reject_during_compaction(&mut client, &mut rx, &session).await;
         drop(client);
         assert!(rx.recv().await.is_none());
+    }
+
+    /// parity: EXT-COMPOSE
+    #[tokio::test]
+    async fn extension_bash_cancellation_in_one_batch() {
+        use tokio::io::AsyncWriteExt as _;
+
+        let dir = tempfile::tempdir().expect("temp");
+        let (runtime, executor) = in_memory(dir.path()).await;
+        let (mut client, input) = tokio::io::duplex(256);
+        let (tx, mut rx) = mpsc::channel(2);
+        let server = Box::pin(run_rpc_mode(
+            std::future::ready(Startup::Session(runtime, CatalogRefresh::Offline)),
+            executor,
+            tokio::runtime::Handle::current(),
+            input,
+            Box::new(Output(tx)),
+            futures::stream::pending(),
+            |e| panic!("{e}"),
+        ));
+        let exercise = async move {
+            let batch = br#"{"id":"1","type":"bash","command":"echo unexpected"}
+{"id":"2","type":"abort_bash"}
+"#;
+            client.write_all(batch).await.expect("send batch");
+            let replies = [record(&mut rx).await, record(&mut rx).await];
+            assert!(
+                replies.contains(&json!({
+                    "type":"response", "command":"bash", "id":"1", "success":true,
+                    "data":{"output":"", "cancelled":true, "truncated":false}
+                })),
+                "{replies:?}"
+            );
+            assert!(replies.contains(&json!({
+                "type":"response", "command":"abort_bash", "id":"2", "success":true
+            })));
+            drop(client);
+            assert!(rx.recv().await.is_none());
+        };
+        let (code, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(server, exercise)
+        })
+        .await
+        .expect("shell cancellation stalled");
+        assert_eq!(code, 0);
+    }
+
+    #[derive(Clone)]
+    struct Gate(Arc<std::sync::atomic::AtomicBool>);
+
+    impl Gate {
+        fn fork_decision(&self) -> ovo_ext::BeforeForkDecision {
+            if self.0.load(std::sync::atomic::Ordering::SeqCst) {
+                ovo_ext::BeforeForkDecision::Cancel
+            } else {
+                ovo_ext::BeforeForkDecision::Allow {
+                    skip_conversation_restore: false,
+                }
+            }
+        }
+    }
+
+    impl ovo_ext::Extension for Gate {
+        fn id(&self) -> &'static str {
+            "gate"
+        }
+
+        fn register<'a>(
+            &'a self,
+            r: &'a mut ovo_ext::Registrar,
+        ) -> futures::future::BoxFuture<'a, Result<(), ovo_ext::ExtensionError>> {
+            r.on(ovo_ext::Handler::SessionBeforeSwitch(Box::new(|_| {
+                Box::pin(std::future::ready(Ok(ovo_ext::TransitionGate::Cancel)))
+            })));
+            let gate = self.clone();
+            r.on(ovo_ext::Handler::SessionBeforeFork(Box::new(move |_| {
+                Box::pin(std::future::ready(Ok(gate.fork_decision())))
+            })));
+            Box::pin(std::future::ready(Ok(())))
+        }
+    }
+
+    async fn check_vetoes(
+        client: &mut tokio::io::DuplexStream,
+        rx: &mut mpsc::Receiver<Vec<u8>>,
+        observer: &mut ovo_ext::Observer,
+        target: &std::path::Path,
+    ) {
+        use futures::FutureExt as _;
+
+        for command in [
+            json!({"type":"clone"}),
+            json!({"type":"fork","entryId":"first"}),
+            json!({"type":"switch_session","sessionPath":target}),
+            json!({"type":"new_session"}),
+        ] {
+            request(client, command.clone()).await;
+            assert_eq!(
+                record(rx).await,
+                json!({"type":"response","command":command["type"],"success":true,"data":{"cancelled":true}})
+            );
+            assert!(observer.next().now_or_never().is_none());
+            request(client, json!({"type":"get_state"})).await;
+            assert_eq!(record(rx).await["data"]["sessionId"], "history");
+        }
+        assert!(!target.exists());
+    }
+
+    /// parity: EXT-EVENTS
+    #[tokio::test]
+    async fn extension_gate_clone() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use futures::FutureExt as _;
+        use ovo_ext::{ObserveItem, ObservedEvent, SessionShutdownReason};
+
+        let dir = tempfile::tempdir().expect("temp");
+        let file = dir.path().join("history.jsonl");
+        let header = json!({"type":"session","version":3,"id":"history","cwd":dir.path()});
+        let entry = json!({"type":"message","id":"first","parentId":null,"message":{"role":"user","content":"root","timestamp":0}});
+        let level = json!({"type":"thinking_level_change","id":"second","parentId":"first","thinkingLevel":"off"});
+        let history = format!("{header}\n{entry}\n{level}\n");
+        std::fs::write(&file, &history).expect("history");
+        let mut options = ovo_host::HostOptions::new(
+            dir.path().to_owned(),
+            ovo_config::AgentDir::new(dir.path().join("agent")),
+            Arc::new(ovo_session::SystemSources),
+        );
+        options.session.mode = ovo_host::SessionMode::Open(file.to_string_lossy().into_owned());
+        let veto = Arc::new(AtomicBool::new(true));
+        options.extensions.push(Arc::new(Gate(Arc::clone(&veto))));
+        let executor_thread = std::thread::current().id();
+        let initial = AtomicBool::new(true);
+        options.providers.push(Arc::new(move |_| {
+            (initial.swap(false, Ordering::SeqCst)
+                || std::thread::current().id() != executor_thread)
+                .then_some(())
+                .ok_or_else(|| "replacement factory blocked the RPC executor".into())
+        }));
+        let executor = Arc::new(LocalExecutor::new());
+        let runtime = ovo_host::start(options, Arc::<LocalExecutor>::clone(&executor), |_| {})
+            .await
+            .expect("host");
+        let mut observer = runtime.session().extensions().observe(8);
+        let (mut client, input) = tokio::io::duplex(512);
+        let (tx, mut rx) = mpsc::channel(2);
+        let server = Box::pin(run_rpc_mode(
+            std::future::ready(Startup::Session(runtime, CatalogRefresh::Offline)),
+            executor,
+            tokio::runtime::Handle::current(),
+            input,
+            Box::new(Output(tx)),
+            futures::stream::pending(),
+            |e| panic!("{e}"),
+        ));
+        let dialogue = async move {
+            let target = dir.path().join("unused.jsonl");
+            check_vetoes(&mut client, &mut rx, &mut observer, &target).await;
+            assert_eq!(std::fs::read_to_string(file).expect("history"), history);
+            veto.store(false, Ordering::SeqCst);
+            request(&mut client, json!({"type":"fork","entryId":"first"})).await;
+            assert_eq!(
+                record(&mut rx).await,
+                json!({"type":"response","command":"fork","success":true,"data":{"cancelled":false,"text":"root"}})
+            );
+            assert_eq!(
+                observer.next().await,
+                Some(ObserveItem::Event(ObservedEvent::SessionShutdown(
+                    SessionShutdownReason::Fork
+                )))
+            );
+            assert!(matches!(
+                observer.next().await,
+                Some(ObserveItem::Event(ObservedEvent::SessionStart(
+                    ovo_ext::SessionStartReason::Fork
+                )))
+            ));
+            assert!(matches!(
+                observer.next().await,
+                Some(ObserveItem::Event(ObservedEvent::ResourcesDiscover(_)))
+            ));
+            assert!(observer.next().now_or_never().is_none());
+            drop(client);
+            assert!(rx.recv().await.is_none());
+        };
+        let (code, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(server, dialogue)
+        })
+        .await
+        .expect("replacement stalled");
+        assert_eq!(code, 0);
     }
 
     /// parity: RPC-COMMANDS
@@ -681,6 +872,7 @@ mod tests {
         }
     }
 
+    /// parity: EXT-EVENTS
     #[tokio::test]
     async fn failed_factory_replies_once_and_stops_admission() {
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -705,6 +897,8 @@ mod tests {
         let runtime = ovo_host::start(options, Arc::<LocalExecutor>::clone(&executor), |_| {})
             .await
             .expect("host");
+        let runner = runtime.session().extensions();
+        let mut observer = runner.observe(2);
         let (mut client, input) = tokio::io::duplex(256);
         client
             .write_all(b"{\"type\":\"new_session\",\"id\":\"fail\"}\n{\"type\":\"get_state\"}\n")
@@ -731,6 +925,13 @@ mod tests {
             json!({"type":"response","id":"fail","command":"new_session","success":false,"error":"factory unavailable"})
         );
         assert!(rx.recv().await.is_none());
+        assert_eq!(
+            futures::FutureExt::now_or_never(observer.next()),
+            Some(Some(ovo_ext::ObserveItem::Event(
+                ovo_ext::ObservedEvent::SessionShutdown(ovo_ext::SessionShutdownReason::New)
+            )))
+        );
+        assert_eq!(futures::FutureExt::now_or_never(observer.next()), None);
     }
 
     #[tokio::test]
@@ -872,8 +1073,26 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp");
         let (runtime, executor) = in_memory(dir.path()).await;
         let session = Arc::clone(runtime.session());
-        assert!(session.steer("first".into(), vec![]).await.is_none());
-        assert!(session.follow_up("next".into(), vec![]).await.is_none());
+        assert!(matches!(
+            session
+                .steer(
+                    "first".into(),
+                    vec![],
+                    ovo_harness::InputSource::Interactive
+                )
+                .await,
+            Ok(ovo_harness::QueueOutcome::Queued {
+                expansion_error: None
+            })
+        ));
+        assert!(matches!(
+            session
+                .follow_up("next".into(), vec![], ovo_harness::InputSource::Interactive)
+                .await,
+            Ok(ovo_harness::QueueOutcome::Queued {
+                expansion_error: None
+            })
+        ));
         let (release, read) = super::common::block_writer(session).await;
         let (tx, mut rx) = mpsc::channel(2);
         let lines = b"{\"type\":\"get_state\",\"id\":\"a\"}\n{\"type\":\"unknown\",\"id\":\"z\"}\n";

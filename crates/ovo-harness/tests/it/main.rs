@@ -35,6 +35,7 @@ mod compaction_properties;
 mod compaction_vectors;
 mod credentials;
 mod export;
+mod extensions;
 mod lifecycle_vectors;
 mod queue_vectors;
 mod reload;

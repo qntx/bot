@@ -202,10 +202,20 @@ fn enabled(name: &str, fields: &mut HashMap<String, Field>) -> Result<bool, Comm
 }
 
 #[derive(Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "lowercase")]
-enum PromptDisposition {
+pub(crate) enum PromptDisposition {
     Started,
     Queued,
+    Handled,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum QueuedInputDisposition {
+    Queued,
+    Handled,
 }
 
 #[derive(Serialize)]
@@ -287,6 +297,7 @@ impl From<PromptError> for CommandError {
             PromptError::Cancelled | PromptError::AlreadyRunning | PromptError::Compacting => {
                 error.to_string()
             }
+            PromptError::Extension(message) => message,
             PromptError::AuthProbe(_) => "Authentication check failed".into(),
             PromptError::NoAuth { .. } => "No API key configured for the selected provider".into(),
             PromptError::NoModel { .. } => "No model selected".into(),
@@ -699,6 +710,7 @@ impl Replies {
         let diagnostics = self.clone();
         let mut options = PromptOptions::default();
         options.images = input.images;
+        options.source = ovo_harness::InputSource::Rpc;
         options.streaming_behavior = behavior;
         options.on_expansion_error = Some(Box::new(move |error| {
             Box::pin(async move { diagnostics.expansion(error).await })
@@ -717,6 +729,7 @@ impl Replies {
         let mut prompt = std::pin::pin!(async {
             let outcome = session.prompt(input.message, options).await?;
             match outcome {
+                PromptOutcome::Handled => Ok(PromptDisposition::Handled),
                 PromptOutcome::Queued { .. } => Ok(PromptDisposition::Queued),
                 PromptOutcome::Started(mut run) => {
                     while run.next().await.is_some() {}
@@ -775,30 +788,28 @@ pub(crate) struct Replacement {
 
 impl ReplacementCommand {
     async fn execute(self, runtime: &mut AgentSessionRuntime) -> Result<RpcData, CommandError> {
-        let text = match self {
+        let outcome = match self {
             Self::New(parent) => {
                 runtime
                     .new_session(parent.as_deref().filter(|s| !s.is_empty()))
-                    .await?;
-                None
-            }
-            Self::Switch(path) => {
-                runtime.switch_session(&path, None).await?;
-                None
-            }
-            Self::Fork(entry) => runtime.fork(&entry, ForkPosition::Before).await?,
-            Self::Clone => {
-                let leaf = runtime
-                    .session()
-                    .read_session(|manager| manager.session().leaf_id().map(str::to_owned))
                     .await?
-                    .ok_or(CommandError::NoLeaf)?;
-                runtime.fork(&leaf, ForkPosition::At).await?
+            }
+            Self::Switch(path) => runtime.switch_session(&path, None).await?,
+            Self::Clone => match runtime.clone_session().await {
+                Err(RuntimeError::InvalidForkEntry) => return Err(CommandError::NoLeaf),
+                result => result?,
+            },
+            Self::Fork(entry) => {
+                let fork = runtime.fork(&entry, ForkPosition::Before).await?;
+                return Ok(RpcData::Replaced {
+                    cancelled: fork.is_cancelled(),
+                    text: fork.into_applied().flatten(),
+                });
             }
         };
         Ok(RpcData::Replaced {
-            cancelled: false,
-            text,
+            cancelled: outcome.is_cancelled(),
+            text: None,
         })
     }
 }
@@ -948,12 +959,20 @@ impl Request {
             }
             RpcCommand::Steer(input) => {
                 replies
-                    .queue(session.steer(input.message, input.images))
+                    .queue(session.steer(
+                        input.message,
+                        input.images,
+                        ovo_harness::InputSource::Rpc,
+                    ))
                     .await
             }
             RpcCommand::FollowUp(input) => {
                 replies
-                    .queue(session.follow_up(input.message, input.images))
+                    .queue(session.follow_up(
+                        input.message,
+                        input.images,
+                        ovo_harness::InputSource::Rpc,
+                    ))
                     .await
             }
             RpcCommand::ClearQueue
@@ -1029,17 +1048,24 @@ impl Setting {
 impl Replies {
     async fn queue(
         &mut self,
-        enqueue: impl Future<Output = Option<ExpansionError>>,
+        enqueue: impl Future<Output = Result<ovo_harness::QueueOutcome, PromptError>>,
     ) -> Result<Option<EncodedData>, CommandError> {
-        let error = tokio::select! {
+        let outcome = tokio::select! {
             biased;
             _ = self.closing.changed() => return Err(CommandError::Cancelled),
-            error = enqueue => error,
+            outcome = enqueue => outcome?,
         };
-        if let Some(error) = error {
-            self.expansion(error).await;
+        match outcome {
+            ovo_harness::QueueOutcome::Handled => {
+                Ok(Some(disposition(QueuedInputDisposition::Handled)?))
+            }
+            ovo_harness::QueueOutcome::Queued { expansion_error } => {
+                if let Some(error) = expansion_error {
+                    self.expansion(error).await;
+                }
+                Ok(Some(disposition(QueuedInputDisposition::Queued)?))
+            }
         }
-        Ok(Some(disposition(PromptDisposition::Queued)?))
     }
 }
 

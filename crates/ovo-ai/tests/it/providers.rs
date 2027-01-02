@@ -1003,7 +1003,7 @@ async fn federation_hook_beta_defaults() {
         options.on_payload = Some(Arc::new(move |params, _| {
             let mut next = params.clone();
             next["betas"] = betas.clone();
-            Box::pin(async move { Some(next) })
+            Box::pin(async move { Ok(Some(next)) })
         }));
         let reply = models
             .stream(&model, &anthropic_federation_context(), Some(options))
@@ -2409,7 +2409,7 @@ fn gate_payload(
         started.notify_one();
         Box::pin(async move {
             resume.notified().await;
-            None
+            Ok(None)
         })
     }));
     (entered, release)
@@ -2560,7 +2560,7 @@ async fn federation_token_is_renewed_before_delayed_dispatch() {
     options.on_payload = Some(Arc::new(|_payload, _model| {
         Box::pin(async {
             advance_federation_time(2).await;
-            None
+            Ok(None)
         })
     }));
     let message = models
@@ -2635,7 +2635,7 @@ async fn check_federation_retry(lifetime: f64, delay: &'static str) {
     options.on_payload = Some(Arc::new(|payload, _| {
         let mut next = payload.clone();
         next["betas"] = json!(["hook-beta"]);
-        Box::pin(async move { Some(next) })
+        Box::pin(async move { Ok(Some(next)) })
     }));
     let message = models
         .stream(&model, &anthropic_federation_context(), Some(options))
@@ -3632,7 +3632,7 @@ async fn models_transform_headers_receive_model_headers() {
                 .lock()
                 .unwrap_or_else(|e| panic!("transform recording: {e}"))
                 .push(input.clone());
-            input
+            Ok(input)
         })
     });
     let mut options = StreamOptions::default();
@@ -4503,7 +4503,7 @@ async fn bedrock_auth_precedence() {
                         .any(|key| key.eq_ignore_ascii_case("x-api-key")),
                     "transform sees the model headers"
                 );
-                Box::pin(async { Map::new() })
+                Box::pin(async { Ok(Map::new()) })
             }));
         }
         let result = models

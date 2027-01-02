@@ -62,13 +62,30 @@ pub trait AgentHooks: Send + Sync {
         Box::pin(async move { messages.iter().filter_map(AgentMessage::to_llm).collect() })
     }
 
-    /// Optionally replace the context before conversion. `None` means not configured.
+    /// Optionally replace the context before conversion. `Ok(None)` means not configured.
     fn transform_context<'a>(
         &'a self,
         _messages: &'a [AgentMessage],
         _signal: &'a CancellationToken,
-    ) -> BoxFuture<'a, Option<Vec<AgentMessage>>> {
-        Box::pin(async { None })
+    ) -> BoxFuture<'a, Result<Option<Vec<AgentMessage>>, RunFailure>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Normalize an incoming message at delivery, before its start event and finalizer.
+    fn prepare_delivery(&self, message: AgentMessage) -> AgentMessage {
+        message
+    }
+
+    /// Return the unstarted suffix of the most recently claimed batch on failure.
+    fn restore_undelivered(&self, _messages: Vec<AgentMessage>) {}
+
+    /// Optionally rewrite a completed message before `message_end` is emitted.
+    fn finalize_message<'a>(
+        &'a self,
+        _message: &'a AgentMessage,
+        _signal: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Option<AgentMessage>, RunFailure>> {
+        Box::pin(async { Ok(None) })
     }
 
     /// Resolve a provider API key. `None` and empty strings fall back to the configured key.

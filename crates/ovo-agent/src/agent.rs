@@ -369,10 +369,18 @@ fn default_model() -> Model {
     }
 }
 
+#[derive(Clone, Copy)]
+enum BatchSource {
+    Prompt,
+    InitialSteering,
+    Steering,
+    FollowUp,
+}
+
 struct HooksWrapper {
     user: Arc<dyn AgentHooks>,
     inner: Arc<Mutex<AgentInner>>,
-    skip_initial_steering: Mutex<bool>,
+    source: Mutex<BatchSource>,
 }
 
 impl AgentHooks for HooksWrapper {
@@ -383,23 +391,50 @@ impl AgentHooks for HooksWrapper {
         &'a self,
         messages: &'a [AgentMessage],
         signal: &'a CancellationToken,
-    ) -> BoxFuture<'a, Option<Vec<AgentMessage>>> {
+    ) -> BoxFuture<'a, Result<Option<Vec<AgentMessage>>, RunFailure>> {
         self.user.transform_context(messages, signal)
+    }
+    fn finalize_message<'a>(
+        &'a self,
+        message: &'a AgentMessage,
+        signal: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Option<AgentMessage>, RunFailure>> {
+        self.user.finalize_message(message, signal)
     }
     fn get_api_key<'a>(&'a self, provider: &'a str) -> BoxFuture<'a, Option<String>> {
         self.user.get_api_key(provider)
     }
+    fn prepare_delivery(&self, message: AgentMessage) -> AgentMessage {
+        self.user.prepare_delivery(message)
+    }
+    fn restore_undelivered(&self, messages: Vec<AgentMessage>) {
+        let source = *self
+            .source
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match source {
+            BatchSource::Prompt => {}
+            BatchSource::InitialSteering | BatchSource::Steering => {
+                inner.steering_queue.requeue_front(messages);
+            }
+            BatchSource::FollowUp => inner.follow_up_queue.requeue_front(messages),
+        }
+    }
     fn get_steering_messages(&self) -> BoxFuture<'_, Vec<AgentMessage>> {
         Box::pin(async {
-            {
-                let mut skip = self
-                    .skip_initial_steering
+            let previous = std::mem::replace(
+                &mut *self
+                    .source
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if *skip {
-                    *skip = false;
-                    return Vec::new();
-                }
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+                BatchSource::Steering,
+            );
+            if matches!(previous, BatchSource::InitialSteering) {
+                return Vec::new();
             }
             self.inner
                 .lock()
@@ -410,6 +445,10 @@ impl AgentHooks for HooksWrapper {
     }
     fn get_follow_up_messages(&self) -> BoxFuture<'_, Vec<AgentMessage>> {
         Box::pin(async {
+            *self
+                .source
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = BatchSource::FollowUp;
             self.inner
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -835,7 +874,7 @@ impl Agent {
     /// # Errors
     /// Returns [`PromptError::AlreadyRunning`] when another run is active.
     pub fn prompt(&self, messages: Vec<AgentMessage>) -> Result<RunHandle, PromptError> {
-        self.start_prompt(messages, false)
+        self.start_prompt(messages, BatchSource::Prompt)
     }
 
     /// Start a prompt from text and optional images.
@@ -888,7 +927,9 @@ impl Agent {
                 let steering = inner.steering_queue.drain();
                 if !steering.is_empty() {
                     drop(inner);
-                    if let Ok(handle) = self.start_prompt(steering.clone(), true) {
+                    if let Ok(handle) =
+                        self.start_prompt(steering.clone(), BatchSource::InitialSteering)
+                    {
                         return Ok(handle);
                     }
                     self.inner
@@ -901,7 +942,8 @@ impl Agent {
                 let followups = inner.follow_up_queue.drain();
                 if !followups.is_empty() {
                     drop(inner);
-                    if let Ok(handle) = self.start_prompt(followups.clone(), false) {
+                    if let Ok(handle) = self.start_prompt(followups.clone(), BatchSource::FollowUp)
+                    {
                         return Ok(handle);
                     }
                     self.inner
@@ -944,7 +986,7 @@ impl Agent {
     fn start_prompt(
         &self,
         messages: Vec<AgentMessage>,
-        skip_initial_steering: bool,
+        source: BatchSource,
     ) -> Result<RunHandle, PromptError> {
         let PreparedRun {
             context,
@@ -952,7 +994,7 @@ impl Agent {
             token,
             completion,
             registration,
-        } = self.prepare_run(skip_initial_steering)?;
+        } = self.prepare_run(source)?;
         let stream = agent_loop(
             messages,
             context,
@@ -973,7 +1015,7 @@ impl Agent {
             completion,
             registration,
         } = self
-            .prepare_run(false)
+            .prepare_run(BatchSource::Prompt)
             .map_err(|_| AgentContinueError::AlreadyRunning)?;
         let stream = match agent_loop_continue(context, config, token, Arc::clone(&self.stream_fn))
         {
@@ -1003,7 +1045,7 @@ impl Agent {
         thinking_level: ModelThinkingLevel,
         session_id: Option<String>,
         tool_execution: ToolExecutionMode,
-        skip_initial_steering: bool,
+        source: BatchSource,
     ) -> AgentLoopConfig {
         let mut stream_options = self.stream_options.clone();
         stream_options.reasoning = thinking_level.thinking();
@@ -1015,7 +1057,7 @@ impl Agent {
             hooks: Arc::new(HooksWrapper {
                 user: Arc::clone(&self.hooks),
                 inner: Arc::clone(&self.inner),
-                skip_initial_steering: Mutex::new(skip_initial_steering),
+                source: Mutex::new(source),
             }),
         }
     }
@@ -1053,7 +1095,7 @@ struct PreparedRun {
 }
 
 impl Agent {
-    fn prepare_run(&self, skip_initial_steering: bool) -> Result<PreparedRun, PromptError> {
+    fn prepare_run(&self, source: BatchSource) -> Result<PreparedRun, PromptError> {
         let mut inner = self
             .inner
             .lock()
@@ -1069,7 +1111,7 @@ impl Agent {
             inner.thinking_level,
             inner.session_id.clone(),
             inner.tool_execution,
-            skip_initial_steering,
+            source,
         );
         let token = CancellationToken::new();
         let completion = Arc::new(RunCompletion::new());

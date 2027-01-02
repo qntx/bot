@@ -301,7 +301,9 @@ async fn scenario_runtime_fork(root: &Path) {
         .runtime
         .fork(&second_user, ForkPosition::Before)
         .await
-        .expect("fork");
+        .expect("fork")
+        .into_applied()
+        .expect("applied");
     assert_eq!(
         selected.as_deref(),
         Some("second question"),
@@ -338,7 +340,9 @@ async fn scenario_runtime_clone(root: &Path) {
         .runtime
         .fork(&leaf, ForkPosition::At)
         .await
-        .expect("clone");
+        .expect("clone")
+        .into_applied()
+        .expect("applied");
     assert_eq!(selected, None, "a clone has no selected text");
     run.faux.set_responses(vec![text_response("Clone answer.")]);
     prompt_to_end(&Arc::clone(run.runtime.session()), "clone question").await;

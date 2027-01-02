@@ -382,6 +382,30 @@ impl TrustStore {
             write_document(&self.path, &data, lock)
         })
     }
+
+    /// Saves `decision` for `cwd` only if no ancestor or exact decision exists yet.
+    /// Returns `Ok(true)` when saved, `Ok(false)` when an existing decision was kept.
+    ///
+    /// # Errors
+    ///
+    /// Returns lock, I/O, or malformed store errors.
+    pub fn set_if_undecided(&self, cwd: &Path, decision: bool) -> Result<bool, TrustError> {
+        self.locked(|lock| {
+            let mut data = read_document(&self.path)?;
+            if nearest_entry(&data, cwd).is_some() {
+                return Ok(false);
+            }
+            apply_update(
+                &mut data,
+                &TrustUpdate {
+                    path: cwd.to_path_buf(),
+                    decision: Some(decision),
+                },
+            );
+            write_document(&self.path, &data, lock)?;
+            Ok(true)
+        })
+    }
 }
 
 /// Whether `cwd` has project-local resources that require a trust decision.
@@ -582,5 +606,16 @@ mod tests {
         drop(guard);
         store.set(&cwd, Some(true)).unwrap();
         assert_eq!(store.get(&cwd).unwrap(), Some(true));
+    }
+
+    #[test]
+    fn set_if_undecided_writes_once_and_preserves_existing() {
+        let (_temp, agent) = fixture();
+        let store = TrustStore::new(&agent);
+        let cwd = PathBuf::from("/tmp/project-once");
+        assert!(store.set_if_undecided(&cwd, false).unwrap());
+        assert_eq!(store.get(&cwd).unwrap(), Some(false));
+        assert!(!store.set_if_undecided(&cwd, true).unwrap());
+        assert_eq!(store.get(&cwd).unwrap(), Some(false));
     }
 }

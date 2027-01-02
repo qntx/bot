@@ -86,6 +86,7 @@ path              = "tests/export.rs"
 required-features = ["test-faux"]
 
 [dev-dependencies]
+ovo-ext    = { path = "../ovo-ext", version = "=0.10.0" }
 tokio-util = { workspace = true }
 tokio      = { workspace = true, features = ["process", "io-util", "time", "macros"] }
 base64     = { workspace = true }

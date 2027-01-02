@@ -127,10 +127,10 @@ fn payload_hook(case: &Value, seen: Arc<Mutex<Vec<Value>>>) -> ovo_ai::options::
             seen.push(params.clone());
         }
         if let Some(replace) = replace.clone() {
-            return Box::pin(async move { Some(replace) });
+            return Box::pin(async move { Ok(Some(replace)) });
         }
         let Some(patch) = patch.clone() else {
-            return Box::pin(async move { None });
+            return Box::pin(async move { Ok(None) });
         };
         let deletes: Vec<String> = patch
             .get("delete")
@@ -152,7 +152,7 @@ fn payload_hook(case: &Value, seen: Arc<Mutex<Vec<Value>>>) -> ovo_ai::options::
         for (key, value) in &set {
             next.insert(key.clone(), value.clone());
         }
-        Box::pin(async move { Some(Value::Object(next)) })
+        Box::pin(async move { Ok(Some(Value::Object(next))) })
     })
 }
 
@@ -300,7 +300,7 @@ async fn bedrock_invalid_image_base64_error_is_typed() {
     let flag = Arc::clone(&hook_ran);
     options.base.on_payload = Some(Arc::new(move |_, _| {
         flag.store(true, std::sync::atomic::Ordering::Relaxed);
-        Box::pin(async move { None })
+        Box::pin(async move { Ok(None) })
     }));
     let error = prepare_payload(&model, &transcript, &options, &MapEnv::default(), false)
         .await
@@ -339,7 +339,7 @@ async fn bedrock_hook_blob_strings_are_canonicalized_or_rejected() {
         let mut options = BedrockOptions::default();
         options.base.on_payload = Some(Arc::new(move |_, _| {
             let replacement = serde_json::json!({ "modelId": model_id, "messages": [block] });
-            Box::pin(async move { Some(replacement) })
+            Box::pin(async move { Ok(Some(replacement)) })
         }));
         let payload = prepare_payload(&model, &transcript, &options, &MapEnv::default(), false)
             .await
@@ -360,7 +360,7 @@ async fn bedrock_hook_blob_strings_are_canonicalized_or_rejected() {
         let mut options = BedrockOptions::default();
         options.base.on_payload = Some(Arc::new(move |_, _| {
             let replacement = serde_json::json!({ "modelId": model_id, "messages": [block] });
-            Box::pin(async move { Some(replacement) })
+            Box::pin(async move { Ok(Some(replacement)) })
         }));
         let error = prepare_payload(&model, &transcript, &options, &MapEnv::default(), false)
             .await
@@ -388,7 +388,7 @@ async fn bedrock_rejects_hook_metadata_null_values_without_leaking_keys() {
             "requestMetadata".to_owned(),
             serde_json::json!({"team": null}),
         );
-        Box::pin(async move { Some(Value::Object(next)) })
+        Box::pin(async move { Ok(Some(Value::Object(next))) })
     }));
     let error = prepare_payload(&model, &transcript, &options, &MapEnv::default(), false)
         .await
@@ -422,7 +422,7 @@ async fn bedrock_required_members() {
         let accepted = replacement.clone();
         accept_options.base.on_payload = Some(Arc::new(move |_, _| {
             let accepted = accepted.clone();
-            Box::pin(async move { Some(accepted) })
+            Box::pin(async move { Ok(Some(accepted)) })
         }));
         prepare_payload(
             &model,
@@ -440,7 +440,7 @@ async fn bedrock_required_members() {
                 let mut hook_options = bedrock_options(&case["options"]);
                 hook_options.base.on_payload = Some(Arc::new(move |_, _| {
                     let mutated = mutated.clone();
-                    Box::pin(async move { Some(mutated) })
+                    Box::pin(async move { Ok(Some(mutated)) })
                 }));
                 let outcome = prepare_payload(
                     &model,
@@ -528,7 +528,7 @@ async fn bedrock_root_type_overflow_never_copies_model_id_into_body() {
     options.base.on_payload = Some(Arc::new(|params, _| {
         let mut next = params.as_object().cloned().unwrap_or_default();
         next.insert("__type".to_owned(), Value::from("hook.type"));
-        Box::pin(async move { Some(Value::Object(next)) })
+        Box::pin(async move { Ok(Some(Value::Object(next))) })
     }));
     let payload = prepare_payload(&model, &transcript, &options, &MapEnv::default(), false)
         .await
@@ -640,7 +640,7 @@ async fn bedrock_rejects_hook_metadata_limits_without_leaking_keys() {
         options.base.on_payload = Some(Arc::new(move |params, _| {
             let mut next = params.as_object().cloned().unwrap_or_default();
             next.insert("requestMetadata".to_owned(), metadata.clone());
-            Box::pin(async move { Some(Value::Object(next)) })
+            Box::pin(async move { Ok(Some(Value::Object(next))) })
         }));
         let error = prepare_payload(&model, &transcript, &options, &MapEnv::default(), false)
             .await
@@ -674,7 +674,7 @@ async fn bedrock_rejects_malformed_hook_payload() {
     let model_id = model.id.clone();
     options.base.on_payload = Some(Arc::new(move |_, _| {
         let replacement = serde_json::json!({"modelId": model_id, "messages": "not-an-array"});
-        Box::pin(async move { Some(replacement) })
+        Box::pin(async move { Ok(Some(replacement)) })
     }));
     let error = prepare_payload(&model, &transcript, &options, &MapEnv::default(), false)
         .await
@@ -713,7 +713,7 @@ async fn bedrock_validates_caller_metadata_before_hook_replacement() {
     options.base.on_payload = Some(Arc::new(|params, _| {
         let mut next = params.as_object().cloned().unwrap_or_default();
         next.shift_remove("requestMetadata");
-        Box::pin(async move { Some(Value::Object(next)) })
+        Box::pin(async move { Ok(Some(Value::Object(next))) })
     }));
     let error = prepare_payload(&model, &transcript, &options, &MapEnv::default(), false)
         .await

@@ -17,6 +17,7 @@ ovo-agent   = { path = "../ovo-agent", version = "=0.10.0", default-features = f
 ovo-session = { path = "../ovo-session", version = "=0.10.0", default-features = false }
 ovo-tools   = { path = "../ovo-tools", version = "=0.10.0", default-features = false }
 ovo-config  = { path = "../ovo-config", version = "=0.10.0", default-features = false }
+ovo-ext     = { path = "../ovo-ext", version = "=0.10.0" }
 globset     = { workspace = true }
 ignore      = { workspace = true }
 yaml-rust2  = { workspace = true }
