@@ -101,7 +101,18 @@ pub(crate) async fn run() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if args.help {
-        stdout_write(&crate::help::help_text());
+        let extensions = match linked_extensions() {
+            Ok(extensions) => extensions,
+            Err(error) => {
+                stderr_line(&format!("Error: {error}"));
+                return ExitCode::from(1);
+            }
+        };
+        let runner = ovo_ext::Runner::load_with_disabled(extensions, &[]).await;
+        for diagnostic in runner.diagnostics() {
+            stderr_line(&format!("Warning: {diagnostic}"));
+        }
+        stdout_write(&crate::help::help_text(runner.flags()));
         return ExitCode::SUCCESS;
     }
     if let Some(input) = &args.export {
@@ -351,6 +362,22 @@ async fn prepare_prompts(
     Ok(prompts)
 }
 
+async fn validate_terminal_flags(unknown_flags: &[ovo_ext::PendingFlag]) -> Result<bool, RunError> {
+    if unknown_flags.is_empty() {
+        return Ok(true);
+    }
+    let extensions = linked_extensions().map_err(fatal)?;
+    let mut runner = ovo_ext::Runner::load_with_disabled(extensions, &[]).await;
+    if let Err(errors) = runner.resolve_flags(unknown_flags) {
+        for diagnostic in runner.diagnostics() {
+            stderr_line(&format!("Warning: {diagnostic}"));
+        }
+        print_host_error(&ovo_host::HostError::ExtensionFlags(errors));
+        return Ok(false);
+    }
+    Ok(true)
+}
+
 async fn run_session(
     args: &Args,
     agent: &ovo_config::AgentDir,
@@ -369,6 +396,9 @@ async fn run_session(
             terminal,
             std::io::stdout().is_terminal(),
         ) {
+            if !validate_terminal_flags(&args.unknown_flags).await? {
+                return Ok(ExitCode::from(1));
+            }
             stderr_line(INTERACTIVE_MESSAGE);
             return Ok(ExitCode::from(1));
         }
@@ -382,7 +412,10 @@ async fn run_session(
     #[cfg(not(feature = "test-faux"))]
     let frozen_ms: Option<i64> = None;
     let executor = Arc::new(ovo_tools::LocalExecutor::new());
-    let host = host_options(args, cwd, agent, build_sources(frozen_ms), frozen_ms);
+    let extensions = linked_extensions().map_err(fatal)?;
+    let mut host = host_options(args, cwd, agent, build_sources(frozen_ms), frozen_ms);
+    host.extensions = extensions;
+    host.extension_flags.clone_from(&args.unknown_flags);
     let host_executor: Arc<dyn ovo_tools::Executor> =
         Arc::<ovo_tools::LocalExecutor>::clone(&executor);
     #[cfg(unix)]
@@ -552,13 +585,35 @@ fn build_sources(frozen_ms: Option<i64>) -> Arc<dyn ovo_session::Sources> {
 /// Print the typed startup failure once. Missing session cwds keep
 /// upstream's bare text; every other host error carries the fatal prefix.
 fn print_host_error(error: &ovo_host::HostError) {
-    if matches!(
+    if let ovo_host::HostError::ExtensionFlags(errors) = error {
+        for err in errors {
+            stderr_line(&format!("Error: {err}"));
+        }
+    } else if matches!(
         error,
         ovo_host::HostError::MissingSessionCwd(_) | ovo_host::HostError::SessionSelection(_)
     ) {
         stderr_line(&error.to_string());
     } else {
         stderr_line(&format!("Error: {error}"));
+    }
+}
+
+#[cfg_attr(
+    not(feature = "test-faux"),
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "the test-faux build loads linked test extensions fallibly from the environment"
+    )
+)]
+fn linked_extensions() -> Result<Vec<Arc<dyn ovo_ext::Extension>>, String> {
+    #[cfg(feature = "test-faux")]
+    {
+        crate::test_faux::extensions_from_env()
+    }
+    #[cfg(not(feature = "test-faux"))]
+    {
+        Ok(Vec::new())
     }
 }
 
@@ -589,6 +644,11 @@ fn host_options(
         options.command_runner = Arc::new(ovo_ai::auth::resolve::ProcessCommandRunner::scoped());
     }
     options.trust_override = args.project_trust_override;
+    options.mode = match args.mode {
+        Some(Mode::Rpc) => ovo_host::Mode::Rpc,
+        Some(Mode::Json) => ovo_host::Mode::Json,
+        Some(Mode::Text) | None => ovo_host::Mode::Print,
+    };
     options.session.directory.clone_from(&args.session_dir);
     options.session.mode = if args.no_session {
         ovo_host::SessionMode::InMemory

@@ -469,7 +469,10 @@ fn ambient_auth() -> ProviderAuth {
     }
 }
 
-fn selection_provider(id: &str, checks: Vec<Result<Option<String>, String>>) -> Arc<dyn Provider> {
+pub(super) fn selection_provider(
+    id: &str,
+    checks: Vec<Result<Option<String>, String>>,
+) -> Arc<dyn Provider> {
     let mut auth = ambient_auth();
     let checks = Mutex::new(checks.into_iter());
     auth.api_key.as_mut().expect("api key").check = Some(Arc::new(move |_| {

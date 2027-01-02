@@ -580,6 +580,7 @@ impl HostSessionFactory {
                 resource_loader,
                 agent,
                 extensions: self.extensions.clone(),
+                project_trusted: session_trusted,
             },
             early,
         )
@@ -607,6 +608,7 @@ struct RuntimeParts<'a> {
     resource_loader: ovo_harness::resources::ResourceLoader,
     agent: &'a ovo_config::AgentDir,
     extensions: ovo_ext::RunnerBinding,
+    project_trusted: bool,
 }
 
 fn create_session_error(error: ovo_harness::CreateError) -> HostError {
@@ -641,6 +643,7 @@ async fn build_session(
         resource_loader,
         agent,
         extensions,
+        project_trusted,
     } = parts;
     let tools = parse_tools_option(host_options.tools.entries.clone(), host_options.tools.none)?;
     let startup = tokio::runtime::Handle::try_current()
@@ -676,6 +679,8 @@ async fn build_session(
     }
     options.resource_loader = resource_loader;
     options.extensions = extensions;
+    options.mode = host_options.mode;
+    options.project_trusted = project_trusted;
 
     AgentSession::new(options, manager)
         .await
@@ -732,13 +737,19 @@ async fn start_inner(
         .iter()
         .map(String::as_str)
         .collect();
-    let extensions =
+    let mut extensions =
         ovo_ext::Runner::load_with_disabled(options.extensions.clone(), &disabled).await;
     let mut startup_diagnostics: Vec<Diagnostic> = extensions
         .diagnostics()
         .iter()
         .map(|error| Diagnostic::warning(error.to_string()))
         .collect();
+    if let Err(errors) = extensions.resolve_flags(&options.extension_flags) {
+        for diagnostic in startup_diagnostics {
+            report(diagnostic);
+        }
+        return Err(HostError::ExtensionFlags(errors));
+    }
 
     let bootstrap =
         ovo_config::SettingsManager::load(&options.agent_dir, &options.working_dir, false);

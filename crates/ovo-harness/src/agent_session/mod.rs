@@ -6,6 +6,7 @@
 
 pub mod bash;
 pub mod compaction;
+pub mod context;
 pub mod events;
 pub(crate) mod extensions;
 pub mod queue;
@@ -126,6 +127,10 @@ pub struct AgentSessionOptions {
     pub resource_loader: crate::resources::ResourceLoader,
     /// In-process extension runner shared across the session runtime.
     pub extensions: ovo_ext::RunnerBinding,
+    /// Host interaction mode exposed to extension contexts.
+    pub mode: ovo_ext::Mode,
+    /// Whether project-scoped resources are trusted.
+    pub project_trusted: bool,
 }
 
 impl std::fmt::Debug for AgentSessionOptions {
@@ -174,6 +179,8 @@ impl AgentSessionOptions {
             identity: None,
             resource_loader: crate::resources::ResourceLoader::default(),
             extensions: ovo_ext::Runner::empty().into(),
+            mode: ovo_ext::Mode::default(),
+            project_trusted: false,
         }
     }
 }
@@ -1014,6 +1021,10 @@ pub struct AgentSession {
     session_file: Option<PathBuf>,
     model_fallback_message: Option<String>,
     scoped_models: Vec<crate::model::ScopedModel>,
+    mode: ovo_ext::Mode,
+    project_trusted: bool,
+    context_gate: ovo_ext::ContextGate,
+    self_weak: OnceLock<Weak<Self>>,
 }
 
 struct RunPromptOverride {
@@ -1818,6 +1829,10 @@ impl AgentSession {
             session_file: snapshot.session_file,
             model_fallback_message: fallback,
             scoped_models: options.scoped_models,
+            mode: options.mode,
+            project_trusted: options.project_trusted,
+            context_gate: ovo_ext::ContextGate::new(),
+            self_weak: OnceLock::new(),
         })
     }
 
@@ -2214,6 +2229,33 @@ impl AgentSession {
         Ok(Some((expanded, expansion_error)))
     }
 
+    async fn try_extension_command(
+        &self,
+        text: &str,
+    ) -> Result<Option<PromptOutcome>, PromptError> {
+        // Wait for any in-flight reload publication so command matching sees
+        // fresh registrations, then drop `activity` before invoking so the
+        // command may reload or navigate the session tree without deadlocking.
+        drop(self.activity().await);
+        let Some((name, args)) = self.match_extension_command(text) else {
+            return Ok(None);
+        };
+        if self.shared.lock().closing() {
+            return Err(PromptError::Persist(crate::writer::WriteError::Closed));
+        }
+        let Some(session) = self.self_weak.get().and_then(Weak::upgrade) else {
+            return Err(PromptError::Extension(
+                ovo_ext::ExtensionError::Unsupported.to_string(),
+            ));
+        };
+        let ctx = session.command_context();
+        self.extensions()
+            .invoke_command(&name, args, ctx)
+            .await
+            .map_err(|error| PromptError::Extension(error.to_string()))?;
+        Ok(Some(PromptOutcome::Handled))
+    }
+
     /// Start one prompt, or queue it into the active run when
     /// `options.streaming_behavior` says where it goes (agent-session.ts
     /// `prompt`, L2224-L2353).
@@ -2231,6 +2273,11 @@ impl AgentSession {
         text: String,
         mut options: PromptOptions,
     ) -> Result<PromptOutcome, PromptError> {
+        let command = self.try_extension_command(&text).await?;
+        if let Some(handled) = command {
+            return Ok(handled);
+        }
+
         let activity = self.activity().await;
         let preflight = PromptPreflight::begin(&self.shared)?;
 
@@ -2831,6 +2878,7 @@ impl AgentSession {
             return;
         }
         state.admission = Admission::Closed;
+        self.context_gate.retire();
         state.queue_token.cancel();
         if let reload::Generation::Staging(token) = &state.generation {
             token.cancel();

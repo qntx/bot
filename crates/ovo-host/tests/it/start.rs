@@ -944,6 +944,7 @@ async fn mcp_stdio_sandbox() {
     }
 }
 
+/// parity: EXT-CONTEXT
 #[tokio::test]
 async fn sandbox_session_policy() {
     let (_temp, work, agent) = fixture();
@@ -1007,6 +1008,14 @@ async fn sandbox_session_policy() {
             error,
             ovo_tools::UserBashError::Exec(ovo_tools::ExecError::SandboxUnavailable)
         ));
+        assert!(backend.requests.lock().expect("requests").is_empty());
+        let ext_err = refused
+            .session()
+            .extension_context()
+            .exec(ovo_ext::ExecRequest::new("echo"))
+            .await
+            .expect_err("extension exec blocked by unavailable sandbox");
+        assert_eq!(ext_err, ovo_ext::ExtensionError::SandboxDenied);
         assert!(backend.requests.lock().expect("requests").is_empty());
         refused.dispose().await;
     }

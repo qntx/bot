@@ -3,9 +3,31 @@
 
 use ovo_config::{APP_NAME, ENV_AGENT_DIR, ENV_SESSION_DIR};
 
-/// The full `--help` text.
+/// The full `--help` text, including winning extension CLI flags when present.
 #[must_use]
-pub(crate) fn help_text() -> String {
+pub(crate) fn help_text(extension_flags: &[ovo_ext::Contribution<ovo_ext::Flag>]) -> String {
+    let extension_flags_text = if extension_flags.is_empty() {
+        String::new()
+    } else {
+        let mut section = String::from("\nExtension CLI Flags:\n");
+        for flag in extension_flags {
+            let value = match flag.value.kind {
+                ovo_ext::FlagKind::String(_) => " <value>",
+                ovo_ext::FlagKind::Boolean(_) => "",
+            };
+            let label = format!("  --{}{value}", flag.name);
+            let pad = 30usize.saturating_sub(label.len()).max(1);
+            let default_desc = format!("Registered by {}", flag.owner);
+            let description = flag.value.description.as_deref().unwrap_or(&default_desc);
+            section.push_str(&label);
+            for _ in 0..pad {
+                section.push(' ');
+            }
+            section.push_str(description);
+            section.push('\n');
+        }
+        section
+    };
     format!(
         "{APP_NAME} - AI coding assistant with read, bash, edit, write tools\n\
          \n\
@@ -45,6 +67,7 @@ pub(crate) fn help_text() -> String {
          \x20 --                             End option parsing; treat remaining arguments as messages/files\n\
          \x20 --help, -h                     Show this help\n\
          \x20 --version, -v                  Show version number\n\
+         {extension_flags_text}\
          \n\
          Commands:\n\
          \x20 sessions list [--all] [--session-dir <dir>]   List sessions (tab-separated: path, modified, count, [cwd,] title)\n\
