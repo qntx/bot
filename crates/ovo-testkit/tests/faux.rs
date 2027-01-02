@@ -2069,7 +2069,7 @@ async fn deferred_terminal_duration_is_cached_when_message_is_timestamped_during
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(wall_ms());
             tokio::time::sleep(Duration::from_millis(5)).await;
-            headers
+            Ok(headers)
         })
     }));
     let (first, second) =
@@ -2466,7 +2466,7 @@ async fn deferred_factory_owns_inputs_once() {
         let mut options = deferred_submission_options();
         options.base.signal = Some(CancellationToken::new());
         options.base.on_response = Some(Arc::new(|_, _| Box::pin(async {})));
-        options.base.on_payload = Some(Arc::new(|_, _| Box::pin(async { None })));
+        options.base.on_payload = Some(Arc::new(|_, _| Box::pin(async { Ok(None) })));
         options.base.on_provider_stream_event = Some(Arc::new(|_, _| Box::pin(async {})));
         let payload = options.base.on_payload.clone().expect("payload");
         let event = options
@@ -2658,7 +2658,7 @@ async fn deferred_terminal_timing_is_final() {
         started.notify_one();
         Box::pin(async move {
             resume.notified().await;
-            headers
+            Ok(headers)
         })
     }));
     let earlier = models.stream_deferred(model, &handle, Some(options));
@@ -2774,7 +2774,7 @@ async fn ordinary_duration_includes_header_setup() {
         let resume = Arc::clone(&resume);
         Box::pin(async move {
             resume.notified().await;
-            headers
+            Ok(headers)
         })
     }));
     let stream = models.stream_simple(faux.get_model(), &user_context("ordinary"), Some(options));

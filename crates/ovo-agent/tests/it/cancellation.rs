@@ -330,14 +330,15 @@ impl ovo_agent::AgentHooks for BlockingHook {
         &'a self,
         _messages: &'a [AgentMessage],
         signal: &'a CancellationToken,
-    ) -> futures::future::BoxFuture<'a, Option<Vec<AgentMessage>>> {
+    ) -> futures::future::BoxFuture<'a, Result<Option<Vec<AgentMessage>>, ovo_agent::RunFailure>>
+    {
         Box::pin(async move {
             if matches!(self.stage, BlockingStage::TransformContext) {
                 self.entered.notify_one();
                 *self.seen_signal.lock().expect("hook signal") = Some(signal.clone());
                 signal.cancelled().await;
             }
-            None
+            Ok(None)
         })
     }
 

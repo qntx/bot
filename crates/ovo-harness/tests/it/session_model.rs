@@ -182,9 +182,20 @@ async fn summary_pressure(navigate: bool, drain_first: bool) {
     );
     for index in 0..257 {
         assert!(
-            bounded(&session, session.steer(index.to_string(), Vec::new()))
-                .await
-                .is_none(),
+            matches!(
+                bounded(
+                    &session,
+                    session.steer(
+                        index.to_string(),
+                        Vec::new(),
+                        ovo_harness::InputSource::Interactive
+                    )
+                )
+                .await,
+                Ok(ovo_harness::QueueOutcome::Queued {
+                    expansion_error: None
+                })
+            ),
             "steer expansion failed"
         );
     }
@@ -389,6 +400,86 @@ fn session_orders() {
         .expect("command order and gap");
 }
 
+/// parity: EXT-COMPOSE
+#[tokio::test]
+async fn extension_shell_reload_orders() {
+    for shell_first in [true, false] {
+        let temp = tempfile::tempdir().expect("temp");
+        let cwd = temp.path();
+        let store = ovo_session::SessionStore::new(cwd.join("agent"), super::sources());
+        let executor = Arc::new(Gate::default());
+        executor.release.cancel();
+        let workers = Arc::new(Workers::default());
+        let mut options = scripted_options(
+            cwd,
+            super::models_with(&provider()),
+            executor.clone(),
+            workers.clone(),
+            super::sources(),
+        );
+        let entered = Arc::new(Notify::new());
+        let signal = Arc::clone(&entered);
+        let release = CancellationToken::new();
+        let wait = release.clone();
+        let runner = ovo_ext::Runner::load(vec![super::extensions::ext("veto", move |r| {
+            r.on(ovo_ext::Handler::UserBash(Box::new(|_| {
+                Box::pin(async { Err(ovo_ext::ExtensionError::Veto) })
+            })));
+            let signal = Arc::clone(&signal);
+            let wait = wait.clone();
+            r.on(ovo_ext::Handler::SessionShutdown(Arc::new(move |_| {
+                signal.notify_one();
+                let wait = wait.clone();
+                Box::pin(async move {
+                    wait.cancelled().await;
+                    Ok(())
+                })
+            })));
+            Ok(())
+        })])
+        .await;
+        options.extensions = runner.into();
+        let session = Arc::new(
+            AgentSession::new(options, seeded_manager(&store, cwd))
+                .await
+                .expect("session"),
+        );
+        let mut shell = Box::pin(session.execute_bash(
+            "echo unexpected".into(),
+            ovo_harness::BashExecutionOptions::default(),
+        ));
+        if shell_first {
+            let held = workers.hold_after(0);
+            assert!(shell.as_mut().now_or_never().is_none());
+            assert!(session.is_bash_running());
+            release.cancel();
+            let reload = session.reload().await;
+            held.release();
+            let result = shell.await;
+            assert_eq!(executor.starts.load(Ordering::SeqCst), 0, "veto bypassed");
+            assert!(result.is_err(), "admitted command lost its veto");
+            assert!(reload.is_err(), "reload retired a worker's gate");
+        } else {
+            let mut reload = Box::pin(session.reload());
+            tokio::select! { () = entered.notified() => (), _ = &mut reload => panic!("reload did not pause") }
+            assert!(
+                matches!(
+                    shell.await,
+                    Err(ovo_tools::UserBashError::Exec(
+                        ovo_tools::ExecError::Aborted
+                    ))
+                ),
+                "shell admitted while reloading"
+            );
+            release.cancel();
+            reload.await.expect("reload");
+            assert_eq!(executor.starts.load(Ordering::SeqCst), 0);
+        }
+        workers.join().await;
+        session.close().await;
+    }
+}
+
 struct Shell;
 
 impl Executor for Shell {
@@ -463,8 +554,9 @@ async fn grep_dispatch(cancel: bool, reload: bool) {
         super::sources(),
     )
     .await;
+    let session = Arc::new(session);
     if reload {
-        session.reload().expect("reload");
+        session.reload().await.expect("reload");
     }
     // The only blocking thread holds the metadata read behind this gate.
     let pause = Pause::default();
@@ -1100,8 +1192,9 @@ async fn execute_bash_after_close_does_not_record_or_poison() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn compaction_end_is_last_during_shell_output() {
     tokio::time::timeout(Duration::from_secs(10), async {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let cwd = temp.path();
         for offset in (1..=256).cycle().take(1024) {
-            let temp = tempfile::tempdir().expect("tempdir");
             let faux = provider();
             let entered = Arc::new(Notify::new());
             faux.set_responses(vec![waiting_step(
@@ -1112,16 +1205,25 @@ async fn compaction_end_is_last_during_shell_output() {
                 entered.clone(),
             )]);
             let workers = Arc::new(Workers::default());
-            let session = Arc::new(
-                scripted(
-                    temp.path(),
-                    super::models_with(&faux),
-                    Arc::new(Shell),
-                    workers.clone(),
-                    super::sources(),
-                )
-                .await,
+            // Exercise the real writer and routes without creating and flushing
+            // a separate on-disk history for every cancellation offset.
+            let sources = super::sources();
+            let history = ovo_session::Session::new(
+                &cwd.to_string_lossy(),
+                ovo_session::NewSessionOptions::default(),
+                sources.clone(),
+            )
+            .expect("session");
+            let mut manager = ovo_session::SessionManager::in_memory(history);
+            super::seed_history(&mut manager);
+            let options = scripted_options(
+                cwd,
+                super::models_with(&faux),
+                Arc::new(Shell),
+                workers.clone(),
+                sources,
             );
+            let session = Arc::new(AgentSession::new(options, manager).await.expect("runtime"));
             let mut run = session.compact(None).await;
             entered.notified().await;
             let writer = session.clone();
@@ -1189,15 +1291,37 @@ async fn full_commands(close: bool) {
     }
     assert!(fast.next().now_or_never().is_none(), "expected full route");
     assert!(
-        bounded(&session, session.steer("first".to_owned(), vec![]))
-            .await
-            .is_none(),
+        matches!(
+            bounded(
+                &session,
+                session.steer(
+                    "first".to_owned(),
+                    vec![],
+                    ovo_harness::InputSource::Interactive
+                )
+            )
+            .await,
+            Ok(ovo_harness::QueueOutcome::Queued {
+                expansion_error: None
+            })
+        ),
         "steer"
     );
     assert!(
-        bounded(&session, session.follow_up("second".to_owned(), vec![]))
-            .await
-            .is_none(),
+        matches!(
+            bounded(
+                &session,
+                session.follow_up(
+                    "second".to_owned(),
+                    vec![],
+                    ovo_harness::InputSource::Interactive
+                )
+            )
+            .await,
+            Ok(ovo_harness::QueueOutcome::Queued {
+                expansion_error: None
+            })
+        ),
         "follow up"
     );
     let cleared = bounded(&session, session.clear_queue()).await;
@@ -1313,7 +1437,7 @@ impl Executor for Gate {
     }
 }
 
-fn tools(turn: usize, count: usize) -> ovo_ai::types::message::AssistantMessage {
+pub(super) fn tools(turn: usize, count: usize) -> ovo_ai::types::message::AssistantMessage {
     let blocks = (0..count)
         .map(|index| {
             let mut args = serde_json::Map::new();
@@ -4065,11 +4189,27 @@ const QUEUES: [Command; 2] = [Command::Steer, Command::FollowUp];
 
 async fn direct(session: &AgentSession, command: Command, text: String, images: Vec<ImageContent>) {
     let result = match command {
-        Command::Steer => session.steer(text, images).await,
-        Command::FollowUp => session.follow_up(text, images).await,
+        Command::Steer => {
+            session
+                .steer(text, images, ovo_harness::InputSource::Interactive)
+                .await
+        }
+        Command::FollowUp => {
+            session
+                .follow_up(text, images, ovo_harness::InputSource::Interactive)
+                .await
+        }
         _ => panic!("queue command"),
     };
-    assert!(result.is_none(), "queue expansion");
+    assert!(
+        matches!(
+            result,
+            Ok(ovo_harness::QueueOutcome::Queued {
+                expansion_error: None
+            })
+        ),
+        "queue expansion"
+    );
 }
 
 fn streaming(command: Command) -> PromptOptions {
@@ -4304,6 +4444,109 @@ async fn queue_trace(cut: Cut, order: &[Command], gap: usize, cancel: Option<Com
 
 const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
+fn limited_model(faux: &ovo_testkit::faux::FauxProvider) -> ovo_ai::types::model::Model {
+    let mut limited = faux.get_model().clone();
+    limited.id = "limited".into();
+    limited.input_limits = Some(
+        serde_json::from_value(serde_json::json!({
+            "images": {"resize": {"maxBytes": 8}}
+        }))
+        .expect("image limits"),
+    );
+    limited
+}
+
+/// parity: EXT-COMPOSE
+#[test]
+fn extension_queue_selection() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .enable_time()
+        .build()
+        .expect("runtime");
+    for retire in [true, false] {
+        runtime.block_on(queue_during_selection(retire));
+    }
+}
+
+async fn queue_during_selection(retire: bool) {
+    use ovo_harness::resources::{ResourceLoader, ResourceOptions};
+    use ovo_harness::{InputSource, PromptError, QueueOutcome, WriteError};
+
+    let temp = tempfile::tempdir().expect("temp");
+    let cwd = temp.path();
+    let agent = cwd.join("agent");
+    let skill = agent.join("skills/demo/SKILL.md");
+    std::fs::create_dir_all(skill.parent().expect("skill")).expect("directory");
+    std::fs::write(skill, "---\nname: demo\ndescription: Demo.\n---\nBody").expect("skill");
+    let sources = Arc::new(TestSources::default());
+    let store = ovo_session::SessionStore::new(&agent, sources.clone());
+    let faux = provider();
+    let mut options = scripted_options(
+        cwd,
+        super::models_with(&faux),
+        Arc::new(Shell),
+        Arc::new(Workers::default()),
+        sources,
+    );
+    options.model = Some(limited_model(&faux));
+    options.resource_loader = ResourceLoader::load(
+        ResourceOptions::new(cwd, &agent, cwd, false),
+        &options.settings,
+    );
+    let session = AgentSession::new(options, seeded_manager(&store, cwd))
+        .await
+        .expect("session");
+    let (open, gate) = oneshot::channel();
+    let blocker = tokio::task::spawn_blocking(move || gate.blocking_recv());
+    let mut steer = Box::pin(session.steer("/skill:demo".into(), vec![], InputSource::Rpc));
+    let mut follow = Box::pin(session.follow_up("/skill:demo".into(), vec![], InputSource::Rpc));
+    assert!(
+        futures::poll!(&mut steer).is_pending(),
+        "steer skipped skill read"
+    );
+    assert!(
+        futures::poll!(&mut follow).is_pending(),
+        "follow-up skipped skill read"
+    );
+    open.send(()).expect("release");
+    blocker.await.expect("worker").expect("gate");
+    if retire {
+        session.close().await;
+    } else {
+        session.set_model("faux", "faux-1").await.expect("switch");
+    }
+    for (result, queue) in [
+        (steer.await, session.steering_messages()),
+        (follow.await, session.follow_up_messages()),
+    ] {
+        if retire {
+            assert!(
+                matches!(result, Err(PromptError::Persist(WriteError::Closed))),
+                "{result:?}"
+            );
+            assert_eq!(queue, Vec::<String>::new(), "retired input enqueued");
+        } else {
+            assert!(
+                matches!(
+                    result,
+                    Ok(QueueOutcome::Queued {
+                        expansion_error: None
+                    })
+                ),
+                "{result:?}"
+            );
+            assert!(
+                matches!(queue.as_slice(), [body] if body.contains("Body")),
+                "skill not expanded: {queue:?}"
+            );
+        }
+    }
+    if !retire {
+        session.close().await;
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn prompt_images_follow_selection_through_start_acknowledgement() {
     for switch_at_ack in [false, true] {
@@ -4321,15 +4564,7 @@ async fn prompt_images_follow_selection_through_start_acknowledgement() {
             workers.clone(),
             sources,
         );
-        let mut limited = faux.get_model().clone();
-        limited.id = "limited".into();
-        limited.input_limits = Some(
-            serde_json::from_value(serde_json::json!({
-                "images": {"resize": {"maxBytes": 8}}
-            }))
-            .expect("image limits"),
-        );
-        options.model = Some(limited);
+        options.model = Some(limited_model(&faux));
         let session = Arc::new(AgentSession::new(options, manager).await.expect("session"));
         let mut prompt = PromptOptions::default();
         prompt.images.push(image(PNG));

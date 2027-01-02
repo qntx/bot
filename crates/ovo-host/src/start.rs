@@ -20,17 +20,20 @@ use ovo_session::{SessionManager, SessionStore};
 use ovo_tools::{ExecError, ExecEvent, ExecRequest, ExecRun, Executor, SandboxPolicy};
 
 use crate::settings::project_trust;
-use crate::{
-    HostError, HostOptions, custom_session_dir, home_dir, load_startup_settings, package_dir,
-};
+use crate::{HostError, HostOptions, custom_session_dir, home_dir, package_dir};
 
 type Report = Arc<dyn Fn(Diagnostic) + Send + Sync>;
 
-struct TokioSpawn;
+struct TokioSpawn {
+    startup: tokio::runtime::Handle,
+}
 
 impl ovo_agent::Spawn for TokioSpawn {
     fn spawn(&self, task: BoxFuture<'static, ()>) {
-        tokio::spawn(task);
+        // An active caller may have moved the session to another runtime.
+        // Drop guards outside block_on may have no current handle.
+        let current = tokio::runtime::Handle::try_current();
+        current.as_ref().unwrap_or(&self.startup).spawn(task);
     }
 }
 
@@ -286,6 +289,7 @@ fn sandbox_policy(cwd: &Path) -> std::io::Result<SandboxPolicy> {
 struct HostSessionFactory {
     options: HostOptions,
     executor: Arc<dyn Executor>,
+    extensions: ovo_ext::RunnerBinding,
     startup: std::sync::Mutex<Option<StartupDiagnostics>>,
     process_trusted: bool,
     policy: ovo_config::settings::DefaultProjectTrust,
@@ -333,6 +337,44 @@ impl SessionFactory for HostSessionFactory {
     }
 }
 
+async fn resolve_trusted(
+    cwd: &Path,
+    agent_dir: &ovo_config::AgentDir,
+    trust_override: Option<bool>,
+    policy: ovo_config::settings::DefaultProjectTrust,
+    extensions: &ovo_ext::Runner,
+) -> Result<(bool, Option<Diagnostic>), HostError> {
+    let trust_store = ovo_config::TrustStore::new(agent_dir);
+    let home = home_dir();
+    if trust_override.is_none()
+        && ovo_config::trust::has_trust_requiring_project_resources(cwd, &home)
+    {
+        match extensions
+            .project_trust(&ovo_ext::ProjectTrustEvent {
+                cwd: cwd.to_path_buf(),
+            })
+            .await
+        {
+            Ok(ovo_ext::TrustDecision::Yes { remember }) => {
+                if remember {
+                    trust_store.set_if_undecided(cwd, true)?;
+                }
+                return Ok((true, None));
+            }
+            Ok(ovo_ext::TrustDecision::No { remember }) => {
+                if remember {
+                    trust_store.set_if_undecided(cwd, false)?;
+                }
+                return Ok((false, None));
+            }
+            Ok(ovo_ext::TrustDecision::Undecided) => {}
+            Err(error) => return Ok((false, Some(Diagnostic::warning(error.to_string())))),
+        }
+    }
+    let trusted = project_trust(cwd, trust_override, &trust_store, policy)?;
+    Ok((trusted, None))
+}
+
 impl HostSessionFactory {
     async fn build(
         &self,
@@ -341,20 +383,24 @@ impl HostSessionFactory {
     ) -> Result<CreatedSession, HostError> {
         let selection = &self.options.model;
         let agent = &self.options.agent_dir;
-        let trust_store = ovo_config::TrustStore::new(agent);
 
-        let session_trusted = if request.cwd == self.options.working_dir {
-            self.process_trusted
+        let (session_trusted, trust_diagnostic) = if request.cwd == self.options.working_dir {
+            (self.process_trusted, None)
         } else {
-            project_trust(
+            resolve_trusted(
                 &request.cwd,
+                agent,
                 self.options.trust_override,
-                &trust_store,
                 self.policy,
-            )?
+                &self.extensions.current(),
+            )
+            .await?
         };
         let mut settings = ovo_config::SettingsManager::load(agent, &request.cwd, session_trusted);
         let mut diagnostics = collect_settings_diagnostics(&mut settings);
+        if let Some(diagnostic) = trust_diagnostic {
+            diagnostics.push(diagnostic);
+        }
 
         let resource_selection = &self.options.resources;
         let mut resource_options = ovo_harness::resources::ResourceOptions::new(
@@ -439,6 +485,7 @@ impl HostSessionFactory {
                 runtime_credentials: &runtime_credentials,
                 resource_loader,
                 agent,
+                extensions: self.extensions.clone(),
             },
             early,
         )
@@ -465,6 +512,7 @@ struct RuntimeParts<'a> {
     runtime_credentials: &'a Arc<ovo_ai::auth::store::RuntimeCredentials>,
     resource_loader: ovo_harness::resources::ResourceLoader,
     agent: &'a ovo_config::AgentDir,
+    extensions: ovo_ext::RunnerBinding,
 }
 
 fn create_session_error(error: ovo_harness::CreateError) -> HostError {
@@ -498,14 +546,17 @@ async fn build_session(
         runtime_credentials,
         resource_loader,
         agent,
+        extensions,
     } = parts;
     let tools = parse_tools_option(host_options.tools.entries.clone(), host_options.tools.none)?;
+    let startup = tokio::runtime::Handle::try_current()
+        .map_err(|error| HostError::CreateSession(error.to_string()))?;
     let mut options = AgentSessionOptions::new(
         session_cwd,
         Arc::clone(&models),
         settings,
         executor,
-        Arc::new(TokioSpawn),
+        Arc::new(TokioSpawn { startup }),
         Arc::clone(sources),
         package_dir(),
     );
@@ -530,6 +581,7 @@ async fn build_session(
         early.push(Diagnostic::warning(warning.clone()));
     }
     options.resource_loader = resource_loader;
+    options.extensions = extensions;
 
     AgentSession::new(options, manager)
         .await
@@ -550,6 +602,10 @@ fn runtime_start_error(error: ovo_harness::RuntimeError) -> HostError {
 /// Start one session runtime from typed host options. Startup diagnostics go
 /// to `report` in CLI order. After a replacement the binding consumes
 /// [`AgentSessionRuntime::take_unreported_diagnostics`].
+///
+/// An idle session can move to another Tokio runtime. New operations spawn
+/// on the runtime polling them. Cancelling a pending start still schedules
+/// cleanup on the runtime that started the listeners; keep it running.
 ///
 /// # Errors
 /// Returns a typed [`HostError`] for trust, session selection, model, tool,
@@ -577,14 +633,36 @@ async fn start_inner(
     let store = SessionStore::new(options.agent_dir.path(), Arc::clone(&options.sources));
     let cwd_string = options.working_dir.to_string_lossy().into_owned();
 
-    let startup = load_startup_settings(
-        &options.agent_dir,
+    let disabled: Vec<&str> = options
+        .disabled_extensions
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let extensions =
+        ovo_ext::Runner::load_with_disabled(options.extensions.clone(), &disabled).await;
+    let mut startup_diagnostics: Vec<Diagnostic> = extensions
+        .diagnostics()
+        .iter()
+        .map(|error| Diagnostic::warning(error.to_string()))
+        .collect();
+
+    let bootstrap =
+        ovo_config::SettingsManager::load(&options.agent_dir, &options.working_dir, false);
+    let policy = bootstrap.default_project_trust();
+    let (trusted, trust_diagnostic) = resolve_trusted(
         &options.working_dir,
+        &options.agent_dir,
         options.trust_override,
-    )?;
-    let trusted = startup.trusted;
-    let policy = startup.policy;
-    let mut startup_settings = startup.settings;
+        policy,
+        &extensions,
+    )
+    .await?;
+    if let Some(diagnostic) = trust_diagnostic {
+        startup_diagnostics.push(diagnostic);
+    }
+    let mut startup_settings =
+        ovo_config::SettingsManager::load(&options.agent_dir, &options.working_dir, trusted);
+    startup_diagnostics.extend(collect_settings_diagnostics(&mut startup_settings));
 
     let session_dir = custom_session_dir(
         options.session.directory.as_deref(),
@@ -615,9 +693,10 @@ async fn start_inner(
         policy,
         options,
         executor,
+        extensions: extensions.into(),
         startup: std::sync::Mutex::new(Some(StartupDiagnostics {
             report: Arc::clone(&report),
-            settings: collect_settings_diagnostics(&mut startup_settings),
+            settings: startup_diagnostics,
         })),
     });
     let request = SessionRequest::new(cwd, manager);

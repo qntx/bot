@@ -297,7 +297,8 @@ impl OpenAiCodexResponsesApi {
                 cancellable(hook(&body, model), signal).await?
             } else {
                 hook(&body, model).await
-            };
+            }
+            .map_err(|error| error.to_string())?;
             if let Some(next) = next {
                 body = next;
             }

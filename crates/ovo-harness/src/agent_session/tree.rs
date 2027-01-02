@@ -67,6 +67,9 @@ impl TreeNavigation {
 #[derive(Clone, Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum NavigateTreeError {
+    /// The extension gate failed rather than vetoing the navigation.
+    #[error("tree extension failed")]
+    Extension(#[from] ovo_ext::ExtensionError),
     /// A run is active or a prompt is in preflight.
     #[error("Wait for the current response to finish before navigating the session tree.")]
     Streaming,
@@ -342,7 +345,7 @@ impl NavigationContext {
 enum NavigationSummary {
     None,
     Aborted,
-    Summary(Box<(String, Option<ovo_ai::types::usage::Usage>, Value)>),
+    Summary(Box<(String, Option<ovo_ai::types::usage::Usage>, Value, bool)>),
 }
 
 async fn summarize_navigation(
@@ -381,21 +384,75 @@ async fn summarize_navigation(
         summary,
         result.usage,
         details_value(result.read_files, result.modified_files),
+        false,
     ))))
 }
 
 async fn mutate_navigation(
-    context: NavigationContext,
+    mut context: NavigationContext,
+    old_leaf: Option<String>,
 ) -> Result<TreeNavigation, NavigateTreeError> {
-    let summary_entry = match summarize_navigation(&context).await? {
+    let gate = context
+        .shared
+        .extensions
+        .current()
+        .before_tree(&ovo_ext::SessionBeforeTreeEvent {
+            target_id: context.target_id.clone(),
+            old_leaf_id: old_leaf.clone(),
+            user_wants_summary: context.options.summarize,
+            custom_instructions: context.options.custom_instructions.clone(),
+            replace_instructions: context.options.replace_instructions,
+            label: context.options.label.clone(),
+        })
+        .await;
+    let nav_summary = match gate? {
+        ovo_ext::TreeDecision::Cancel => {
+            return Ok(TreeNavigation {
+                editor_text: None,
+                cancelled: true,
+                aborted: false,
+                summary_entry: None,
+            });
+        }
+        ovo_ext::TreeDecision::Replace { summary, label } => {
+            if let Some(label) = label {
+                context.options.label = Some(label);
+            }
+            NavigationSummary::Summary(Box::new((
+                summary.summary,
+                None,
+                summary.details.unwrap_or_else(|| details_value(None, None)),
+                true,
+            )))
+        }
+        ovo_ext::TreeDecision::Continue {
+            custom_instructions,
+            replace_instructions,
+            label,
+        } => {
+            if let Some(custom) = custom_instructions {
+                context.options.custom_instructions = Some(custom);
+            }
+            if let Some(replace) = replace_instructions {
+                context.options.replace_instructions = replace;
+            }
+            if let Some(label) = label {
+                context.options.label = Some(label);
+            }
+            summarize_navigation(&context).await?
+        }
+    };
+    let mut from_extension = false;
+    let summary_entry = match nav_summary {
         NavigationSummary::Aborted => return Ok(TreeNavigation::cancelled()),
         NavigationSummary::Summary(summary) => {
-            let (summary, usage, details) = *summary;
+            let (summary, usage, details, from_hook) = *summary;
+            from_extension = from_hook;
             let entry = NewEntry::BranchSummary {
                 branch_from_id: context.new_leaf.clone(),
                 summary,
                 details: Some(details),
-                from_hook: Some(false),
+                from_hook: Some(from_hook),
                 usage,
             };
             let Some(reply) = context.admit(|| context.shared.append(AppendSource::Session, entry))
@@ -427,7 +484,16 @@ async fn mutate_navigation(
     let label = label_navigation(&context, summary_entry.as_ref()).await;
     let refresh = refresh_after_navigation(&context).await;
     label?;
-    refresh?;
+    let new_leaf_id = refresh?;
+    context
+        .shared
+        .extensions
+        .current()
+        .publish_observed(&ovo_ext::ObservedEvent::SessionTree {
+            new_leaf_id,
+            old_leaf_id: old_leaf,
+            from_extension,
+        });
     Ok(TreeNavigation {
         editor_text: context.editor_text,
         cancelled: false,
@@ -468,7 +534,9 @@ async fn label_navigation(
     Ok(())
 }
 
-async fn refresh_after_navigation(context: &NavigationContext) -> Result<(), NavigateTreeError> {
+async fn refresh_after_navigation(
+    context: &NavigationContext,
+) -> Result<Option<String>, NavigateTreeError> {
     let Some(messages) = context.shared.writer.projection_messages().await else {
         return Err(NavigateTreeError::Persist(WriteError::Closed));
     };
@@ -476,8 +544,12 @@ async fn refresh_after_navigation(context: &NavigationContext) -> Result<(), Nav
     let Some(branch_entries) = context.shared.writer.branch_entries().await else {
         return Err(NavigateTreeError::Persist(WriteError::Closed));
     };
+    let leaf = branch_entries
+        .last()
+        .and_then(|entry| entry.get("id")?.as_str())
+        .map(str::to_owned);
     let Some(names) = restored_tool_names(&branch_entries, &[]) else {
-        return Ok(());
+        return Ok(leaf);
     };
     let current = context
         .active_tools
@@ -498,7 +570,7 @@ async fn refresh_after_navigation(context: &NavigationContext) -> Result<(), Nav
         .active_tools
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = active_names;
-    Ok(())
+    Ok(leaf)
 }
 
 /// The tree-navigation occupancy. Dropping it clears the cancellation token and
@@ -528,7 +600,7 @@ impl Drop for NavigationOccupancy {
 }
 
 struct Rename {
-    shared: Arc<Shared>,
+    activity: Arc<super::reload::Activity>,
     name: String,
 }
 
@@ -537,9 +609,15 @@ impl crate::writer::AppendEntry for Rename {
 
     fn append_to(self, manager: &mut SessionManager) -> Result<(), WriteError> {
         manager.append(NewEntry::SessionInfo { name: self.name })?;
-        self.shared.emit(&SessionEvent::SessionInfoChanged {
-            name: manager.session().session_name(),
-        });
+        let name = manager.session().session_name();
+        let mut state = self.activity.0.lock();
+        if !state.closing() {
+            state.push(
+                &SessionEvent::SessionInfoChanged { name },
+                std::iter::empty(),
+            );
+        }
+        drop(state);
         Ok(())
     }
 }
@@ -561,7 +639,7 @@ impl AgentSession {
         target_id: &str,
         options: NavigateTreeOptions,
     ) -> NavigationRun {
-        let activity = self.activity_lock.read().await;
+        let activity = self.activity().await;
         let (mut run, events, outcome) = NavigationRun::channel();
         let (settled_sender, settled) = Settled::new();
         let token = CancellationToken::new();
@@ -656,7 +734,7 @@ impl AgentSession {
         };
         run.guard = Some(super::RunGuard::new(self, settled));
         self.spawner.spawn(Box::pin(async move {
-            let result = mutate_navigation(context).await;
+            let result = mutate_navigation(context, old_leaf).await;
             drop(occupancy);
             #[expect(
                 clippy::let_underscore_must_use,
@@ -687,15 +765,26 @@ impl AgentSession {
     /// # Errors
     /// Returns the session persistence failure.
     pub async fn set_session_name(&self, name: &str) -> Result<(), WriteError> {
-        self.shared
-            .append(
+        // The writer owns the pin through publication, independent of the receipt.
+        // Keep a local reference until unlock in case enqueue itself fails.
+        let activity = Arc::new(self.activity().await);
+        let reply = {
+            let state = self.shared.lock();
+            if state.closing() {
+                return Err(WriteError::Closed);
+            }
+            let write = self.shared.append(
                 AppendSource::Session,
                 Rename {
-                    shared: Arc::clone(&self.shared),
+                    activity: Arc::clone(&activity),
                     name: name.to_owned(),
                 },
-            )
-            .await
+            );
+            drop(state);
+            write
+        };
+        drop(activity);
+        reply.await
     }
 
     /// Current sanitized session name.

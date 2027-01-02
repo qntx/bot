@@ -33,6 +33,7 @@ tokio-util        = { workspace = true }
 libc = { workspace = true }
 
 [dev-dependencies]
+ovo-ext     = { path = "../ovo-ext", version = "=0.10.0" }
 ovo-host    = { path = "../ovo-host", version = "=0.10.0" }
 tokio       = { workspace = true, features = ["test-util"] }
 ovo-testkit = { path = "../ovo-testkit", version = "=0.10.0" }
