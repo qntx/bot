@@ -613,25 +613,131 @@ async fn oauth_chatgpt_openrouter() {
     assert_openrouter_flow().await;
 }
 
-async fn assert_chatgpt_and_classifier_filter() {
+fn chatgpt_callback_interaction(port: u16) -> Arc<ScriptedInteraction> {
+    let redirect = format!("http://127.0.0.1:{port}/auth/callback");
+    ScriptedInteraction::with_event_hook(
+        vec![],
+        Arc::new(move |event| {
+            if let AuthEvent::AuthUrl { url, .. } = event {
+                let state = query_param(url, "state").unwrap_or_else(|| panic!("missing state"));
+                let redirect = redirect.clone();
+                tokio::spawn(async move {
+                    let target =
+                        format!("{redirect}?code=gpt-code&state={state}&client_id=issued-123");
+                    drop(reqwest::get(target).await);
+                });
+            }
+        }),
+    )
+}
+
+fn chatgpt_valid_login_options() -> LoginOptions {
+    let mut opts = LoginOptions::default();
+    opts.get_device_id = Some(Arc::new(|| {
+        Ok(String::from("550E8400-E29B-41D4-A716-446655440000"))
+    }));
+    opts
+}
+
+async fn assert_chatgpt_rejects_missing_direct_scope(
+    models: &Arc<ovo_ai::models::Models>,
+    store: &Arc<InMemoryCredentialStore>,
+    port: u16,
+) {
+    let seeded = Credential::OAuth(OAuthCredential {
+        access: SecretString::from(String::from("seeded-access")),
+        refresh: SecretString::from(String::from("seeded-refresh")),
+        expires: 999_999.0,
+        extra: serde_json::Map::new(),
+        key_order: Vec::new(),
+    });
+    let seed_copy = seeded.clone();
+    store
+        .modify(
+            "openai",
+            Box::new(move |_| Box::pin(async move { Ok(Some(seed_copy)) })),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("seed openai: {e}"));
+    for case in ["missing scope", "missing direct scope"] {
+        let Err(err) = models
+            .login(
+                "openai",
+                AuthType::OAuth,
+                chatgpt_callback_interaction(port),
+                chatgpt_valid_login_options(),
+            )
+            .await
+        else {
+            panic!("chatgpt login with {case} must fail");
+        };
+        assert_eq!(err.code, ModelsErrorCode::Oauth, "error code for {case}");
+        assert_eq!(
+            store
+                .read("openai")
+                .await
+                .unwrap_or_else(|e| panic!("read: {e}")),
+            Some(seeded.clone()),
+            "chatgpt login with {case} must preserve seeded credential"
+        );
+    }
+}
+
+async fn start_chatgpt_token_mock(direct_scope: &str) -> MockServer {
     let mock = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/token"))
         .respond_with(SequenceResponder::new(vec![
             ResponseTemplate::new(200).set_body_json(json!({
-                "access_token": "chatgpt-access",
-                "refresh_token": "chatgpt-refresh",
+                "access_token": "chatgpt-bad-no-scope",
+                "refresh_token": "chatgpt-bad-refresh",
                 "expires_in": 3600,
                 "id_token": "header.payload.sig"
             })),
             ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "chatgpt-bad-missing-direct",
+                "refresh_token": "chatgpt-bad-refresh",
+                "expires_in": 3600,
+                "id_token": "header.payload.sig",
+                "scope": "openid profile email"
+            })),
+            ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "chatgpt-access",
+                "refresh_token": "chatgpt-refresh",
+                "expires_in": 3600,
+                "id_token": "header.payload.sig",
+                "scope": direct_scope
+            })),
+            ResponseTemplate::new(200).set_body_json(json!({
                 "access_token": "chatgpt-access-2",
                 "refresh_token": "chatgpt-refresh-2",
-                "expires_in": 3600
+                "expires_in": 3600,
+                "scope": direct_scope
+            })),
+            ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "chatgpt-access-bad-refresh",
+                "refresh_token": "chatgpt-refresh-bad-refresh",
+                "expires_in": 3600,
+                "scope": "openid profile email"
             })),
         ]))
         .mount(&mock)
         .await;
+    mock
+}
+
+async fn assert_chatgpt_and_classifier_filter() {
+    let direct_scope =
+        "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
+    let expected_scopes = json!([
+        "openid",
+        "profile",
+        "email",
+        "offline_access",
+        "resource.invoke",
+        "chatgpt.tokens.use.direct"
+    ]);
+    let mock = start_chatgpt_token_mock(direct_scope).await;
 
     let port = free_port();
     let endpoints = ChatGptEndpoints {
@@ -669,27 +775,15 @@ async fn assert_chatgpt_and_classifier_filter() {
         "failed chatgpt login must commit zero writes"
     );
 
-    let mut valid_opts = LoginOptions::default();
-    valid_opts.get_device_id = Some(Arc::new(|| {
-        Ok(String::from("550E8400-E29B-41D4-A716-446655440000"))
-    }));
-    let redirect = format!("http://127.0.0.1:{port}/auth/callback");
-    let interaction = ScriptedInteraction::with_event_hook(
-        vec![],
-        Arc::new(move |event| {
-            if let AuthEvent::AuthUrl { url, .. } = event {
-                let state = query_param(url, "state").unwrap_or_else(|| panic!("missing state"));
-                let redirect = redirect.clone();
-                tokio::spawn(async move {
-                    let target =
-                        format!("{redirect}?code=gpt-code&state={state}&client_id=issued-123");
-                    drop(reqwest::get(target).await);
-                });
-            }
-        }),
-    );
+    assert_chatgpt_rejects_missing_direct_scope(&models, &store, port).await;
+
     let saved = models
-        .login("openai", AuthType::OAuth, interaction, valid_opts)
+        .login(
+            "openai",
+            AuthType::OAuth,
+            chatgpt_callback_interaction(port),
+            chatgpt_valid_login_options(),
+        )
         .await
         .unwrap_or_else(|e| panic!("chatgpt login: {e}"));
     let Credential::OAuth(cred) = saved else {
@@ -699,6 +793,11 @@ async fn assert_chatgpt_and_classifier_filter() {
         cred.extra.get("clientId").and_then(Value::as_str),
         Some("issued-123"),
         "chatgpt stores issued clientId"
+    );
+    assert_eq!(
+        cred.extra.get("scopes"),
+        Some(&expected_scopes),
+        "chatgpt login stores parsed scopes"
     );
     let refreshed = (oauth.refresh)(cred, CancellationToken::new())
         .await
@@ -712,6 +811,20 @@ async fn assert_chatgpt_and_classifier_filter() {
         refreshed.extra.get("clientId").and_then(Value::as_str),
         Some("issued-123"),
         "chatgpt refresh preserves clientId"
+    );
+    assert_eq!(
+        refreshed.extra.get("scopes"),
+        Some(&expected_scopes),
+        "chatgpt refresh preserves parsed scopes"
+    );
+    let Err(refresh_err) = (oauth.refresh)(refreshed.clone(), CancellationToken::new()).await
+    else {
+        panic!("chatgpt refresh without direct scope must fail");
+    };
+    assert_eq!(
+        refresh_err.code,
+        ModelsErrorCode::Oauth,
+        "chatgpt refresh scope failure code"
     );
 
     assert_openai_classifier_filter(refreshed);
@@ -806,6 +919,387 @@ async fn assert_openrouter_flow() {
         or_cred,
         "openrouter refresh is a no-op"
     );
+}
+
+struct DeferredPromptInteraction {
+    signal: CancellationToken,
+    release_prompt: Arc<tokio::sync::Notify>,
+    prompt_result: String,
+    on_event: EventHook,
+}
+
+impl AuthInteraction for DeferredPromptInteraction {
+    fn signal(&self) -> CancellationToken {
+        self.signal.clone()
+    }
+    fn prompt(&self, _prompt: AuthPrompt) -> BoxFuture<'_, Result<String, ModelsError>> {
+        let release = Arc::clone(&self.release_prompt);
+        let result = self.prompt_result.clone();
+        Box::pin(async move {
+            release.notified().await;
+            Ok(result)
+        })
+    }
+    fn notify(&self, event: AuthEvent) {
+        (self.on_event)(&event);
+    }
+}
+
+/// parity: AI-AUTH-OAUTH
+#[tokio::test]
+async fn oauth_claimed_callback_survives_empty_manual_prompt() {
+    let listener = TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap_or_else(|e| panic!("bind token server: {e}"));
+    let token_port = listener
+        .local_addr()
+        .unwrap_or_else(|e| panic!("token addr: {e}"))
+        .port();
+    let exchange_started = Arc::new(tokio::sync::Notify::new());
+    let exchange_release = Arc::new(tokio::sync::Notify::new());
+    let started_tx = Arc::clone(&exchange_started);
+    let release_rx = Arc::clone(&exchange_release);
+    let server_task = tokio::spawn(async move {
+        let (mut stream, _) = listener
+            .accept()
+            .await
+            .unwrap_or_else(|e| panic!("accept token: {e}"));
+        let mut buf = [0_u8; 4096];
+        drop(stream.read(&mut buf).await);
+        started_tx.notify_one();
+        release_rx.notified().await;
+        let body = r#"{"key":"sk-or-claimed"}"#;
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        drop(stream.write_all(resp.as_bytes()).await);
+        drop(stream.flush().await);
+    });
+
+    let or_oauth = openrouter_oauth_with_endpoints(
+        &http(),
+        OpenRouterEndpoints {
+            authorize_url: format!("http://127.0.0.1:{token_port}/auth"),
+            token_url: format!("http://127.0.0.1:{token_port}/keys"),
+            callback_host: String::from("127.0.0.1"),
+        },
+        None,
+    );
+    let (or_models, _) = register_oauth_provider("openrouter", or_oauth);
+    let release_prompt = Arc::new(tokio::sync::Notify::new());
+    let browser_task = Arc::new(Mutex::new(None::<tokio::task::JoinHandle<u16>>));
+    let task_sink = Arc::clone(&browser_task);
+    let interaction = Arc::new(DeferredPromptInteraction {
+        signal: CancellationToken::new(),
+        release_prompt: Arc::clone(&release_prompt),
+        prompt_result: String::new(),
+        on_event: Arc::new(move |event| {
+            if let AuthEvent::AuthUrl { url, .. } = event {
+                let callback_url =
+                    query_param(url, "callback_url").unwrap_or_else(|| panic!("callback_url"));
+                let handle = tokio::spawn(async move {
+                    let resp = reqwest::get(format!("{callback_url}?code=claimed-code"))
+                        .await
+                        .unwrap_or_else(|e| panic!("browser callback request: {e}"));
+                    resp.status().as_u16()
+                });
+                *task_sink
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handle);
+            }
+        }),
+    });
+    let login_task = tokio::spawn(async move {
+        or_models
+            .login(
+                "openrouter",
+                AuthType::OAuth,
+                interaction,
+                LoginOptions::default(),
+            )
+            .await
+    });
+    exchange_started.notified().await;
+    release_prompt.notify_one();
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    exchange_release.notify_one();
+    let saved = login_task
+        .await
+        .unwrap_or_else(|e| panic!("join: {e}"))
+        .unwrap_or_else(|e| panic!("claimed callback must win over empty manual input: {e}"));
+    drop(server_task);
+    let Credential::OAuth(cred) = saved else {
+        panic!("expected oauth");
+    };
+    assert_eq!(
+        cred.access.expose_secret(),
+        "sk-or-claimed",
+        "claimed callback key must be returned"
+    );
+    let browser_handle = browser_task
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+        .unwrap_or_else(|| panic!("browser callback task was never spawned"));
+    let status = browser_handle
+        .await
+        .unwrap_or_else(|e| panic!("browser callback join: {e}"));
+    assert_eq!(status, 200, "browser callback must receive 200 OK");
+}
+
+/// parity: AI-AUTH-OAUTH
+#[tokio::test]
+async fn oauth_callback_cancel_rejects_late_callback() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let call_counter = Arc::clone(&calls);
+    let server = CallbackServer::start(CallbackServerOptions {
+        provider_name: String::from("OpenRouter"),
+        host: String::from("127.0.0.1"),
+        port: 0,
+        redirect_host: None,
+        path: String::from("/oauth/callback"),
+        state: None,
+        require_client_id: false,
+        timeout: Some(Duration::from_secs(10)),
+        signal: CancellationToken::new(),
+        complete: Arc::new(move |params: CallbackParams| {
+            call_counter.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move { Ok(params.code) })
+        }),
+    })
+    .await
+    .unwrap_or_else(|e| panic!("start callback server: {e}"));
+    let port = url::Url::parse(server.redirect_uri())
+        .unwrap_or_else(|e| panic!("url: {e}"))
+        .port()
+        .unwrap_or_else(|| panic!("port"));
+    server.cancel().await;
+    let late = send_raw_http(
+        port,
+        "GET /oauth/callback?code=late HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+    )
+    .await;
+    assert!(
+        late.starts_with("HTTP/1.1 409"),
+        "late callback after cancel must return 409: {late}"
+    );
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "cancelled callback must never invoke complete"
+    );
+    server.close().await;
+}
+
+/// parity: AI-AUTH-OAUTH
+#[tokio::test]
+async fn oauth_builtin_callback_host_env() {
+    if TcpListener::bind(("::1", 0)).await.is_ok() {
+        let mut opts = CreateModelsOptions::default();
+        opts.env = Some(Arc::new(MapEnv::new([(
+            String::from("PI_OAUTH_CALLBACK_HOST"),
+            String::from("::1"),
+        )])));
+        let models = builtin_models(opts, &http()).unwrap_or_else(|e| panic!("builtins: {e}"));
+        let signal = CancellationToken::new();
+        let cancel = signal.clone();
+        let captured = Arc::new(Mutex::new(None::<String>));
+        let sink = Arc::clone(&captured);
+        let interaction = Arc::new(DeferredPromptWithMethod {
+            signal,
+            method: String::new(),
+            on_event: Arc::new(move |event| {
+                if let AuthEvent::AuthUrl { url, .. } = event {
+                    *sink
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                        query_param(url, "callback_url");
+                    cancel.cancel();
+                }
+            }),
+        });
+        drop(
+            models
+                .login(
+                    "openrouter",
+                    AuthType::OAuth,
+                    interaction,
+                    LoginOptions::default(),
+                )
+                .await,
+        );
+        let callback_url = captured
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        assert!(
+            callback_url
+                .as_deref()
+                .is_some_and(|u| u.starts_with("http://[::1]:")),
+            "openrouter must bind PI_OAUTH_CALLBACK_HOST=::1, got {callback_url:?}"
+        );
+    }
+
+    let unbindable_env = || -> Option<Arc<dyn ovo_ai::auth::env::Env>> {
+        Some(Arc::new(MapEnv::new([(
+            String::from("PI_OAUTH_CALLBACK_HOST"),
+            String::from("203.0.113.1"),
+        )])))
+    };
+    let mut opts = CreateModelsOptions::default();
+    opts.env = unbindable_env();
+    let models = builtin_models(opts, &http()).unwrap_or_else(|e| panic!("builtins: {e}"));
+
+    // OpenRouter must fail binding 203.0.113.1.
+    let Err(or_err) = models
+        .login(
+            "openrouter",
+            AuthType::OAuth,
+            ScriptedInteraction::new(vec![]),
+            LoginOptions::default(),
+        )
+        .await
+    else {
+        panic!("openrouter must fail to bind unbindable PI_OAUTH_CALLBACK_HOST");
+    };
+    assert!(
+        or_err
+            .to_string()
+            .contains("Failed to start OpenRouter callback server"),
+        "unexpected openrouter error: {or_err}"
+    );
+
+    // OpenAI ChatGPT must fail binding 203.0.113.1 (not report port in use).
+    let mut chatgpt_opts = LoginOptions::default();
+    chatgpt_opts.get_device_id = Some(Arc::new(|| {
+        Ok(String::from("550E8400-E29B-41D4-A716-446655440000"))
+    }));
+    let Err(gpt_err) = models
+        .login(
+            "openai",
+            AuthType::OAuth,
+            ScriptedInteraction::new(vec![]),
+            chatgpt_opts,
+        )
+        .await
+    else {
+        panic!("openai must fail to bind unbindable PI_OAUTH_CALLBACK_HOST");
+    };
+    assert!(
+        gpt_err
+            .to_string()
+            .contains("Failed to start ChatGPT callback server"),
+        "unexpected openai error: {gpt_err}"
+    );
+
+    assert_anthropic_and_codex_unbindable_host(&models).await;
+}
+
+async fn assert_anthropic_and_codex_unbindable_host(models: &Arc<ovo_ai::models::Models>) {
+    // Anthropic must fail binding 203.0.113.1 on both 53692 and ephemeral port 0.
+    let ant_signal = CancellationToken::new();
+    let ant_cancel = ant_signal.clone();
+    let ant_url = Arc::new(Mutex::new(None::<String>));
+    let ant_sink = Arc::clone(&ant_url);
+    let ant_interaction = Arc::new(DeferredPromptWithMethod {
+        signal: ant_signal,
+        method: String::from("browser"),
+        on_event: Arc::new(move |event| {
+            if let AuthEvent::AuthUrl { url, .. } = event {
+                *ant_sink
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    query_param(url, "redirect_uri");
+                ant_cancel.cancel();
+            }
+        }),
+    });
+    drop(
+        models
+            .login(
+                "anthropic",
+                AuthType::OAuth,
+                ant_interaction,
+                LoginOptions::default(),
+            )
+            .await,
+    );
+    assert_eq!(
+        ant_url
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_deref(),
+        Some("http://localhost:53692/callback"),
+        "anthropic must fall back to default redirect_uri when PI_OAUTH_CALLBACK_HOST cannot bind"
+    );
+
+    // Codex must not bind 127.0.0.1:1455 when PI_OAUTH_CALLBACK_HOST is unbindable.
+    if TcpListener::bind(("127.0.0.1", 1455)).await.is_ok() {
+        let codex_signal = CancellationToken::new();
+        let codex_cancel = codex_signal.clone();
+        let url_seen = Arc::new(tokio::sync::Notify::new());
+        let seen_tx = Arc::clone(&url_seen);
+        let codex_interaction = Arc::new(DeferredPromptWithMethod {
+            signal: codex_signal,
+            method: String::from("browser"),
+            on_event: Arc::new(move |event| {
+                if matches!(event, AuthEvent::AuthUrl { .. }) {
+                    seen_tx.notify_one();
+                }
+            }),
+        });
+        let login_task = tokio::spawn({
+            let models = Arc::clone(models);
+            async move {
+                models
+                    .login(
+                        "openai-codex",
+                        AuthType::OAuth,
+                        codex_interaction,
+                        LoginOptions::default(),
+                    )
+                    .await
+            }
+        });
+        url_seen.notified().await;
+        let bound_v4 = TcpListener::bind(("127.0.0.1", 1455)).await;
+        codex_cancel.cancel();
+        drop(login_task.await);
+        assert!(
+            bound_v4.is_ok(),
+            "openai-codex must not bind 127.0.0.1:1455 when PI_OAUTH_CALLBACK_HOST is unbindable"
+        );
+    }
+}
+
+struct DeferredPromptWithMethod {
+    signal: CancellationToken,
+    method: String,
+    on_event: EventHook,
+}
+
+impl AuthInteraction for DeferredPromptWithMethod {
+    fn signal(&self) -> CancellationToken {
+        self.signal.clone()
+    }
+    fn prompt(&self, prompt: AuthPrompt) -> BoxFuture<'_, Result<String, ModelsError>> {
+        if let AuthPromptKind::Select { .. } = prompt.kind {
+            let method = self.method.clone();
+            Box::pin(async move { Ok(method) })
+        } else {
+            let sig = prompt.signal.unwrap_or_else(|| self.signal.clone());
+            Box::pin(async move {
+                sig.cancelled().await;
+                Err(ModelsError::new(ModelsErrorCode::Auth, "cancelled"))
+            })
+        }
+    }
+    fn notify(&self, event: AuthEvent) {
+        (self.on_event)(&event);
+    }
 }
 
 #[tokio::test]

@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -90,12 +90,16 @@ type CallbackComplete<T> =
 type CallbackSender<T> = oneshot::Sender<Result<Option<T>, ModelsError>>;
 type CallbackReceiver<T> = oneshot::Receiver<Result<Option<T>, ModelsError>>;
 
+const CALLBACK_UNCLAIMED: u8 = 0;
+const CALLBACK_CLAIMED: u8 = 1;
+const CALLBACK_CANCELLED: u8 = 2;
+
 struct SharedState<T> {
     provider_name: String,
     path: String,
     expected_state: Option<String>,
     require_client_id: bool,
-    claimed: AtomicBool,
+    claim_state: AtomicU8,
     settled: AtomicBool,
     sender: Mutex<Option<CallbackSender<T>>>,
     complete: CallbackComplete<T>,
@@ -195,7 +199,7 @@ impl<T: Send + 'static> CallbackServer<T> {
             path: options.path,
             expected_state: options.state,
             require_client_id: options.require_client_id,
-            claimed: AtomicBool::new(false),
+            claim_state: AtomicU8::new(CALLBACK_UNCLAIMED),
             settled: AtomicBool::new(false),
             sender: Mutex::new(Some(tx)),
             complete: options.complete,
@@ -244,7 +248,17 @@ impl<T: Send + 'static> CallbackServer<T> {
 
     /// Cancel waiting if no valid callback has claimed completion yet.
     pub async fn cancel(&self) {
-        if !self.shared.claimed.load(Ordering::SeqCst) {
+        if self
+            .shared
+            .claim_state
+            .compare_exchange(
+                CALLBACK_UNCLAIMED,
+                CALLBACK_CANCELLED,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            )
+            .is_ok()
+        {
             self.shared.finish(Ok(None)).await;
         }
     }
@@ -430,7 +444,9 @@ fn validate_callback_request<T>(
     {
         return reject(400, "Bad Request", None, "State mismatch.");
     }
-    if shared.claimed.load(Ordering::SeqCst) || shared.settled.load(Ordering::SeqCst) {
+    if shared.claim_state.load(Ordering::SeqCst) != CALLBACK_UNCLAIMED
+        || shared.settled.load(Ordering::SeqCst)
+    {
         return reject(
             409,
             "Conflict",
@@ -475,7 +491,16 @@ fn validate_callback_request<T>(
     } else {
         None
     };
-    if shared.claimed.swap(true, Ordering::SeqCst) {
+    if shared
+        .claim_state
+        .compare_exchange(
+            CALLBACK_UNCLAIMED,
+            CALLBACK_CLAIMED,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        )
+        .is_err()
+    {
         return reject(
             409,
             "Conflict",
@@ -666,6 +691,11 @@ pub async fn wait_for_callback_or_manual_input<T: Send + 'static>(
         manual_res = &mut manual_fut => {
             manual_signal.cancel();
             callback.cancel().await;
+            if !interaction.signal().is_cancelled()
+                && let Some(value) = cb_fut.await?
+            {
+                return Ok(CallbackOrManual::Callback(value));
+            }
             let input = manual_res?;
             Ok(CallbackOrManual::Manual(input))
         }

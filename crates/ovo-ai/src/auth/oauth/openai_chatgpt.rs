@@ -183,33 +183,47 @@ fn parse_manual_callback(
     Ok((code, client_id))
 }
 
+fn require_token_string<'a>(
+    json: &'a Map<String, Value>,
+    field: &str,
+) -> Result<&'a str, crate::models_error::ModelsError> {
+    json.get(field)
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| oauth_error(format!("OpenAI OAuth token response has invalid {field}")))
+}
+
 fn credential_from_token(
     json: &Map<String, Value>,
     client_id: &str,
     existing: Option<&OAuthCredential>,
     clock: &AuthClock,
 ) -> Result<OAuthCredential, crate::models_error::ModelsError> {
-    let access = json
-        .get("access_token")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty());
-    let refresh = json
-        .get("refresh_token")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty());
-    let expires_in = json
+    let access = require_token_string(json, "access_token")?;
+    let refresh = require_token_string(json, "refresh_token")?;
+    let scope = require_token_string(json, "scope")?;
+    let Some(expires_in) = json
         .get("expires_in")
         .and_then(Value::as_f64)
-        .filter(|n| n.is_finite() && *n > 0.0);
-    let (Some(access), Some(refresh), Some(expires_in)) = (access, refresh, expires_in) else {
-        return Err(oauth_error("OpenAI OAuth token response missing fields"));
+        .filter(|n| n.is_finite() && *n > 0.0)
+    else {
+        return Err(oauth_error(
+            "OpenAI OAuth token response has invalid expires_in",
+        ));
     };
+    let scopes: Vec<&str> = scope.split_ascii_whitespace().collect();
+    if !scopes.contains(&DIRECT_TOKEN_SCOPE) {
+        return Err(oauth_error(format!(
+            "OpenAI OAuth grant did not include {DIRECT_TOKEN_SCOPE}"
+        )));
+    }
     let expires = expires_in.mul_add(1000.0, clock()) - EXPIRY_MARGIN_MS;
     if !expires.is_finite() {
         return Err(oauth_error("Invalid OpenAI OAuth token response"));
     }
     let mut extra = existing.map_or_else(Map::new, |c| c.extra.clone());
     extra.insert(String::from("clientId"), Value::from(client_id));
+    extra.insert(String::from("scopes"), Value::from(scopes));
     Ok(OAuthCredential {
         access: SecretString::from(access.to_owned()),
         refresh: SecretString::from(refresh.to_owned()),
@@ -272,7 +286,6 @@ async fn login_chatgpt(
         .append_pair("code_challenge_method", "S256")
         .append_pair("nonce", &nonce);
 
-    let _ = DIRECT_TOKEN_SCOPE;
     interaction.notify(AuthEvent::AuthUrl {
         url: auth_url.into(),
         instructions: Some(String::from(

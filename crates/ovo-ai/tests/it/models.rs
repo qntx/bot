@@ -6586,3 +6586,202 @@ async fn oauth_interaction() {
     models.logout("oauth-ok", None).await.unwrap();
     assert!(store.read("oauth-ok").await.unwrap().is_none());
 }
+
+struct GatedCommitStore {
+    inner: InMemoryCredentialStore,
+    gate_before_run: bool,
+    fail_write: bool,
+    reached: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+}
+
+impl CredentialStore for GatedCommitStore {
+    fn read<'a>(
+        &'a self,
+        provider_id: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>> {
+        self.inner.read(provider_id)
+    }
+    fn list(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<CredentialInfo>, AuthError>> + Send + '_>> {
+        self.inner.list()
+    }
+    fn mutate<'a>(
+        &'a self,
+        provider_id: &'a str,
+        mutation: ovo_ai::auth::store::CredentialMutation,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>> {
+        let provider = provider_id.to_owned();
+        Box::pin(async move {
+            if self.gate_before_run {
+                self.reached.notify_one();
+                self.release.notified().await;
+            }
+            let existing = self.inner.read(&provider).await?;
+            let next = mutation
+                .run(existing, |_| {
+                    Err(AuthError::Io(std::io::Error::other("unexpected rotation")))
+                })
+                .await?;
+            if !self.gate_before_run {
+                self.reached.notify_one();
+                self.release.notified().await;
+            }
+            if self.fail_write {
+                return Err(AuthError::Io(std::io::Error::other(
+                    "simulated disk failure",
+                )));
+            }
+            if let Some(value) = next.clone() {
+                self.inner
+                    .modify(
+                        &provider,
+                        Box::new(move |_| Box::pin(async move { Ok(Some(value)) })),
+                    )
+                    .await?;
+            }
+            Ok(next)
+        })
+    }
+    fn delete<'a>(
+        &'a self,
+        provider_id: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<(), AuthError>> + Send + 'a>> {
+        self.inner.delete(provider_id)
+    }
+}
+
+fn gated_oauth_models(
+    gate_before_run: bool,
+    fail_write: bool,
+) -> (
+    Arc<Models>,
+    Arc<GatedCommitStore>,
+    Arc<tokio::sync::Notify>,
+    Arc<tokio::sync::Notify>,
+) {
+    let reached = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let store = Arc::new(GatedCommitStore {
+        inner: InMemoryCredentialStore::new(),
+        gate_before_run,
+        fail_write,
+        reached: Arc::clone(&reached),
+        release: Arc::clone(&release),
+    });
+    let mut options = CreateModelsOptions::default();
+    let credentials: Arc<dyn CredentialStore> = Arc::<GatedCommitStore>::clone(&store);
+    options.credentials = Some(credentials);
+    let models = create_models(options);
+    oauth_provider_with_login(
+        "oauth-gated",
+        "Gated OAuth",
+        Arc::new(|_, _| {
+            Box::pin(async {
+                Ok(OAuthCredential {
+                    access: "single-use-access".into(),
+                    refresh: "single-use-refresh".into(),
+                    expires: 9_000_000_000_000.0,
+                    extra: Map::new(),
+                    key_order: Vec::new(),
+                })
+            })
+        }),
+    )
+    .set(&models);
+    (models, store, reached, release)
+}
+
+/// parity: AI-AUTH-OAUTH
+#[tokio::test]
+async fn oauth_commit_cancel_race() {
+    use ovo_ai::auth::types::LoginOptions;
+    use ovo_ai::models::AuthType;
+
+    // Case A: cancel after commit started waits for write and returns Ok.
+    let (models, store, reached, release) = gated_oauth_models(false, false);
+    let signal = CancellationToken::new();
+    let cancel = signal.clone();
+    let task = tokio::spawn(async move {
+        models
+            .login(
+                "oauth-gated",
+                AuthType::OAuth,
+                Arc::new(ScriptedCancelInteraction { signal }),
+                LoginOptions::default(),
+            )
+            .await
+    });
+    reached.notified().await;
+    cancel.cancel();
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    release.notify_one();
+    let saved = task
+        .await
+        .unwrap()
+        .expect("started commit must finish instead of aborting");
+    assert_eq!(saved.type_tag(), "oauth");
+    assert_eq!(
+        store.read("oauth-gated").await.unwrap(),
+        Some(saved),
+        "started commit must persist single-use credential"
+    );
+
+    // Case B: cancel after commit started surfaces write failure, not abort.
+    let (models_b, _store_b, reached_b, release_b) = gated_oauth_models(false, true);
+    let signal_b = CancellationToken::new();
+    let cancel_b = signal_b.clone();
+    let task_b = tokio::spawn(async move {
+        models_b
+            .login(
+                "oauth-gated",
+                AuthType::OAuth,
+                Arc::new(ScriptedCancelInteraction { signal: signal_b }),
+                LoginOptions::default(),
+            )
+            .await
+    });
+    reached_b.notified().await;
+    cancel_b.cancel();
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    release_b.notify_one();
+    let err_b = task_b.await.unwrap().expect_err("write failure must fail");
+    assert_eq!(err_b.code, ModelsErrorCode::Auth);
+    assert_eq!(
+        err_b.to_string(),
+        "Credential store modify failed for oauth-gated"
+    );
+
+    // Case C: cancel before ModifyFn runs aborts with zero writes.
+    let (models_c, store_c, reached_c, release_c) = gated_oauth_models(true, false);
+    let signal_c = CancellationToken::new();
+    let cancel_c = signal_c.clone();
+    let task_c = tokio::spawn(async move {
+        models_c
+            .login(
+                "oauth-gated",
+                AuthType::OAuth,
+                Arc::new(ScriptedCancelInteraction { signal: signal_c }),
+                LoginOptions::default(),
+            )
+            .await
+    });
+    reached_c.notified().await;
+    cancel_c.cancel();
+    let err_c = tokio::time::timeout(std::time::Duration::from_secs(2), task_c)
+        .await
+        .expect("cancel before commit starts must return promptly")
+        .unwrap()
+        .expect_err("pre-commit cancel must abort");
+    assert_eq!(err_c.to_string(), "This operation was aborted");
+    release_c.notify_one();
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    assert!(store_c.read("oauth-gated").await.unwrap().is_none());
+}

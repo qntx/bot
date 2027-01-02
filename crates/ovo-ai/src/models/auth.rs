@@ -444,35 +444,47 @@ impl Models {
         let provider = provider_id.to_owned();
         let to_store = credential.clone();
         let commit_signal = signal.clone();
-        let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let commit_state = Arc::new(std::sync::atomic::AtomicU8::new(COMMIT_WAITING));
         let mut task = tokio::spawn(run_commit_modify(
             store,
             provider,
             to_store,
             commit_signal,
-            Arc::clone(&started),
+            Arc::clone(&commit_state),
         ));
         let result = tokio::select! {
             biased;
-            () = signal.cancelled(), if !started.load(std::sync::atomic::Ordering::SeqCst) => {
-                task.abort();
-                if started.load(std::sync::atomic::Ordering::SeqCst) {
-                    task.await
-                } else {
+            () = signal.cancelled() => {
+                if commit_state
+                    .compare_exchange(
+                        COMMIT_WAITING,
+                        COMMIT_CANCELLED,
+                        std::sync::atomic::Ordering::SeqCst,
+                        std::sync::atomic::Ordering::SeqCst,
+                    )
+                    .is_ok()
+                {
+                    task.abort();
                     return Err(ModelsError::new(
                         ModelsErrorCode::Auth,
                         "This operation was aborted",
                     ));
                 }
+                task.await
             }
             result = &mut task => result,
         };
         match result {
             Ok(Ok(_)) => Ok(credential),
-            Ok(Err(_)) | Err(_) if signal.is_cancelled() => Err(ModelsError::new(
-                ModelsErrorCode::Auth,
-                "This operation was aborted",
-            )),
+            Ok(Err(_)) | Err(_)
+                if commit_state.load(std::sync::atomic::Ordering::SeqCst) != COMMIT_STARTED
+                    && signal.is_cancelled() =>
+            {
+                Err(ModelsError::new(
+                    ModelsErrorCode::Auth,
+                    "This operation was aborted",
+                ))
+            }
             Ok(Err(_)) | Err(_) => Err(ModelsError::credential_write_failed(provider_id)),
         }
     }
@@ -642,23 +654,35 @@ impl Models {
     }
 }
 
+const COMMIT_WAITING: u8 = 0;
+const COMMIT_CANCELLED: u8 = 1;
+const COMMIT_STARTED: u8 = 2;
+
 async fn run_commit_modify(
     store: Arc<dyn crate::auth::store::CredentialStore>,
     provider: String,
     to_store: Credential,
     commit_signal: CancellationToken,
-    started_flag: Arc<std::sync::atomic::AtomicBool>,
+    commit_state: Arc<std::sync::atomic::AtomicU8>,
 ) -> Result<Option<Credential>, crate::auth::types::AuthError> {
     store
         .modify(
             &provider,
             Box::new(move |_existing| {
-                let flag = Arc::clone(&started_flag);
+                let state = Arc::clone(&commit_state);
                 let sig = commit_signal.clone();
                 let val = to_store;
                 Box::pin(async move {
-                    flag.store(true, std::sync::atomic::Ordering::SeqCst);
-                    if sig.is_cancelled() {
+                    if sig.is_cancelled()
+                        || state
+                            .compare_exchange(
+                                COMMIT_WAITING,
+                                COMMIT_STARTED,
+                                std::sync::atomic::Ordering::SeqCst,
+                                std::sync::atomic::Ordering::SeqCst,
+                            )
+                            .is_err()
+                    {
                         return Err(crate::auth::types::AuthError::models(
                             ModelsErrorCode::Auth,
                             "This operation was aborted",

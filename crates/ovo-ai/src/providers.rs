@@ -122,11 +122,11 @@ pub fn builtin_providers(
         moonshotai(http)?,
         moonshotai_cn(http)?,
         nvidia(http)?,
-        openai_with_clock(http, clock)?,
-        openai_codex(http, clock)?,
+        openai_with_env(http, clock, Some(Arc::clone(env)))?,
+        openai_codex_with_env(http, clock, Some(Arc::clone(env)))?,
         opencode(http)?,
         opencode_go(http)?,
-        openrouter(http)?,
+        openrouter_with_env(http, Some(Arc::clone(env)))?,
         qwen_token_plan(http)?,
         qwen_token_plan_cn(http)?,
         qwen_token_plan_individual(http)?,
@@ -295,6 +295,7 @@ fn anthropic_inner(
 ) -> Result<SpecProvider, ModelsError> {
     let api_key = ApiKeyAuth::custom("Anthropic API key", Arc::new(resolve_anthropic_auth));
     let mut api = AnthropicMessagesApi::with_settings(Arc::clone(http), settings);
+    let oauth_env = injection.map(|(env, _)| Arc::clone(env));
     if let Some((env, file_read)) = injection {
         api = api.with_federation(Arc::clone(env), Arc::clone(file_read));
     }
@@ -303,7 +304,14 @@ fn anthropic_inner(
         "Anthropic",
         Some("https://api.anthropic.com"),
         api_key,
-        Some(crate::auth::oauth::anthropic_oauth(http, clock)),
+        Some(
+            crate::auth::oauth::anthropic::anthropic_oauth_with_endpoints(
+                http,
+                clock,
+                crate::auth::oauth::anthropic::AnthropicEndpoints::default(),
+                oauth_env,
+            ),
+        ),
         ApiDispatch::Single(Arc::new(api)),
     )
 }
@@ -500,12 +508,13 @@ pub fn groq(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
 /// # Errors
 /// As [`builtin_providers`].
 pub fn openai(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
-    openai_with_clock(http, &system_clock())
+    openai_with_env(http, &system_clock(), None)
 }
 
-fn openai_with_clock(
+fn openai_with_env(
     http: &Arc<HttpClient>,
     clock: &AuthClock,
+    env: Option<Arc<dyn Env>>,
 ) -> Result<SpecProvider, ModelsError> {
     create_provider(ProviderSpec {
         id: String::from("openai"),
@@ -517,7 +526,14 @@ fn openai_with_clock(
                 "OpenAI API key",
                 &["OPENAI_API_KEY"],
             )),
-            oauth: Some(crate::auth::oauth::openai_chatgpt_oauth(http, clock)),
+            oauth: Some(
+                crate::auth::oauth::openai_chatgpt::openai_chatgpt_oauth_with_endpoints(
+                    http,
+                    clock,
+                    crate::auth::oauth::openai_chatgpt::ChatGptEndpoints::default(),
+                    env,
+                ),
+            ),
         },
         models: crate::catalog::models("openai", ModelType::Chat)?,
         api: Some(responses(http)),
@@ -548,6 +564,14 @@ pub fn openai_codex(
     http: &Arc<HttpClient>,
     clock: &AuthClock,
 ) -> Result<SpecProvider, ModelsError> {
+    openai_codex_with_env(http, clock, None)
+}
+
+fn openai_codex_with_env(
+    http: &Arc<HttpClient>,
+    clock: &AuthClock,
+    env: Option<Arc<dyn Env>>,
+) -> Result<SpecProvider, ModelsError> {
     create_provider(ProviderSpec {
         id: String::from("openai-codex"),
         name: Some(String::from("OpenAI Codex")),
@@ -555,7 +579,14 @@ pub fn openai_codex(
         headers: None,
         auth: ProviderAuth {
             api_key: None,
-            oauth: Some(crate::auth::resolve::openai_codex_oauth(http, clock)),
+            oauth: Some(
+                crate::auth::oauth::openai_codex::openai_codex_oauth_with_endpoints(
+                    http,
+                    clock,
+                    crate::auth::oauth::openai_codex::CodexEndpoints::default(),
+                    env,
+                ),
+            ),
         },
         models: crate::catalog::models("openai-codex", ModelType::Chat)?,
         api: Some(ApiDispatch::Single(Arc::new(OpenAiCodexResponsesApi::new(
@@ -575,12 +606,25 @@ pub fn openai_codex(
 /// # Errors
 /// As [`builtin_providers`].
 pub fn openrouter(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
+    openrouter_with_env(http, None)
+}
+
+fn openrouter_with_env(
+    http: &Arc<HttpClient>,
+    env: Option<Arc<dyn Env>>,
+) -> Result<SpecProvider, ModelsError> {
     provider_with_oauth(
         "openrouter",
         "OpenRouter",
         Some("https://openrouter.ai/api/v1"),
         ApiKeyAuth::env_api_key("OpenRouter API key", &["OPENROUTER_API_KEY"]),
-        Some(crate::auth::oauth::openrouter_oauth(http)),
+        Some(
+            crate::auth::oauth::openrouter::openrouter_oauth_with_endpoints(
+                http,
+                crate::auth::oauth::openrouter::OpenRouterEndpoints::default(),
+                env,
+            ),
+        ),
         by_api([
             ("anthropic-messages", anthropic_messages_api(http)),
             ("openai-completions", completions_api(http)),
