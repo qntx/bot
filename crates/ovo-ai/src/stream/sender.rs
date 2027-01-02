@@ -187,6 +187,11 @@ impl AssistantStreamSender {
     }
 
     #[cfg(feature = "http")]
+    pub(crate) fn bind_credentials(&mut self, redactor: CredentialRedactor) {
+        self.publication = CredentialPublication::provider(redactor);
+    }
+
+    #[cfg(feature = "http")]
     pub(crate) const fn publication(&self) -> &CredentialPublication {
         &self.publication
     }

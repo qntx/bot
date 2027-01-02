@@ -21,6 +21,7 @@
     reason = "integration test files are test modules"
 )]
 
+mod agent_proxy;
 mod ai_utils;
 mod anthropic;
 #[cfg(feature = "http")]

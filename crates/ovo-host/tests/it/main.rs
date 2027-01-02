@@ -6,5 +6,6 @@
     reason = "integration tests orchestrate fixed-shape host startup inputs"
 )]
 
+mod agent_proxy;
 mod catalog;
 mod start;
