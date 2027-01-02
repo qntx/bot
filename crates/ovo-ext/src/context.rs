@@ -15,7 +15,7 @@ use ovo_ai::types::model::ModelThinkingLevel;
 use serde_json::Value;
 use tokio::sync::watch;
 
-use crate::{CustomMessageDraft, ExtensionError, FlagValue, ToolDefinition};
+use crate::{CustomMessageDraft, ExtensionError, ExtensionUi, FlagValue, NoopUi, ToolDefinition};
 
 /// Host mode exposed to extension contexts.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -321,6 +321,11 @@ pub trait HostContext: Send + Sync {
         images: Vec<ImageContent>,
         options: SendUserOptions,
     ) -> BoxFuture<'_, Result<(), ExtensionError>>;
+
+    /// Interactive UI handle bound to this session (returns [`NoopUi`] in non-interactive modes).
+    fn ui(&self) -> Arc<dyn ExtensionUi> {
+        Arc::new(NoopUi)
+    }
 }
 
 /// Host backing for slash-command-only actions on [`CommandContext`].
@@ -578,6 +583,21 @@ impl ExtensionContext {
         self.host
             .send_user_message(text.into(), images, options)
             .await
+    }
+
+    /// Return the UI handle bound to this context (`NoopUi` when stale or non-interactive).
+    #[must_use]
+    pub fn ui(&self) -> Arc<dyn ExtensionUi> {
+        if !self.gate.is_live() {
+            return Arc::new(NoopUi);
+        }
+        self.host.ui()
+    }
+
+    /// Whether an interactive UI is available on this context.
+    #[must_use]
+    pub fn has_ui(&self) -> bool {
+        self.gate.is_live() && self.host.ui().has_ui()
     }
 }
 

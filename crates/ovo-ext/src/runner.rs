@@ -20,7 +20,7 @@ use crate::registrar::Registrations;
 use crate::{
     Command, Contribution, Extension, ExtensionError, ExtensionKind, Flag, FlagError, FlagKind,
     FlagValue, PendingFlag, PendingFlagValue, Registrar, Renderer, ToolCallDecision, ToolCallEvent,
-    ToolDefinition, ToolResultEdit, ToolResultEvent,
+    ToolDefinition, ToolResultEdit, ToolResultEvent, TrustUi, UiPromptKind,
 };
 
 /// Why `session_start` fired.
@@ -346,6 +346,16 @@ pub enum ObservedEvent {
         /// Wire thinking level name.
         level: String,
     },
+    /// First interactive UI prompt opened (depth `0 -> 1`).
+    UiPromptStart {
+        /// Kind of the opening dialog.
+        kind: UiPromptKind,
+    },
+    /// Last interactive UI prompt closed (depth `1 -> 0`).
+    UiPromptEnd {
+        /// Kind of the closing dialog.
+        kind: UiPromptKind,
+    },
 }
 
 impl ObservedEvent {
@@ -515,10 +525,21 @@ impl Observer {
 }
 
 /// Payload for `project_trust`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 pub struct ProjectTrustEvent {
     /// Working directory being evaluated.
     pub cwd: PathBuf,
+    /// Restricted UI surface for optional trust confirmation.
+    pub ui: Arc<dyn TrustUi>,
+}
+
+impl fmt::Debug for ProjectTrustEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProjectTrustEvent")
+            .field("cwd", &self.cwd)
+            .field("has_ui", &self.ui.has_ui())
+            .finish()
+    }
 }
 
 /// Decision returned by a `project_trust` handler.

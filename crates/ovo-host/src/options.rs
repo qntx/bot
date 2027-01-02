@@ -142,6 +142,8 @@ pub struct HostOptions {
     pub extension_flags: Vec<ovo_ext::PendingFlag>,
     /// Host interaction mode exposed to extension contexts.
     pub mode: ovo_ext::Mode,
+    /// Interactive UI bridge (forced to [`ovo_ext::NoopUi`] in `Print`/`Json` modes).
+    pub ui: Arc<dyn ovo_ext::ExtensionUi>,
 }
 
 impl HostOptions {
@@ -168,6 +170,7 @@ impl HostOptions {
             disabled_extensions: Vec::new(),
             extension_flags: Vec::new(),
             mode: ovo_ext::Mode::default(),
+            ui: Arc::new(ovo_ext::NoopUi),
         }
     }
 }

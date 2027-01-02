@@ -422,12 +422,21 @@ impl SessionFactory for HostSessionFactory {
     }
 }
 
+fn effective_ui(options: &HostOptions) -> Arc<dyn ovo_ext::ExtensionUi> {
+    if matches!(options.mode, ovo_ext::Mode::Print | ovo_ext::Mode::Json) {
+        Arc::new(ovo_ext::NoopUi)
+    } else {
+        Arc::clone(&options.ui)
+    }
+}
+
 async fn resolve_trusted(
     cwd: &Path,
     agent_dir: &ovo_config::AgentDir,
     trust_override: Option<bool>,
     policy: ovo_config::settings::DefaultProjectTrust,
     extensions: &ovo_ext::Runner,
+    ui: Arc<dyn ovo_ext::TrustUi>,
 ) -> Result<(bool, Option<Diagnostic>), HostError> {
     let trust_store = ovo_config::TrustStore::new(agent_dir);
     let home = home_dir();
@@ -437,6 +446,7 @@ async fn resolve_trusted(
         match extensions
             .project_trust(&ovo_ext::ProjectTrustEvent {
                 cwd: cwd.to_path_buf(),
+                ui,
             })
             .await
         {
@@ -478,6 +488,7 @@ impl HostSessionFactory {
                 self.options.trust_override,
                 self.policy,
                 &self.extensions.current(),
+                effective_ui(&self.options),
             )
             .await?
         };
@@ -675,6 +686,7 @@ async fn build_session(
     options.resource_loader = resource_loader;
     options.extensions = extensions;
     options.mode = host_options.mode;
+    options.ui = effective_ui(host_options);
     options.project_trusted = project_trusted;
 
     AgentSession::new(options, manager)
@@ -755,6 +767,7 @@ async fn start_inner(
         options.trust_override,
         policy,
         &extensions,
+        effective_ui(&options),
     )
     .await?;
     if let Some(diagnostic) = trust_diagnostic {

@@ -5133,3 +5133,215 @@ impl ovo_ext::ExtensionTool for NoopExtTool {
         }))
     }
 }
+
+/// parity: EXT-UI
+#[tokio::test]
+async fn extension_ui_modes() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use ovo_ext::{
+        ConfirmRequest, EditorRequest, ExtensionUi, InputRequest, Mode, NotifyKind, ObserveItem,
+        ObservedEvent, SelectRequest, TrustUi, UiPromptKind, WidgetPlacement,
+    };
+    use tokio::sync::Notify;
+
+    struct RecordingUi {
+        calls: AtomicUsize,
+        gate: Arc<Notify>,
+    }
+
+    impl TrustUi for RecordingUi {
+        fn has_ui(&self) -> bool {
+            true
+        }
+
+        fn confirm(&self, _req: ConfirmRequest) -> BoxFuture<'_, Option<bool>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let gate = Arc::clone(&self.gate);
+            Box::pin(async move {
+                gate.notified().await;
+                Some(true)
+            })
+        }
+
+        fn notify(&self, _message: String, _kind: NotifyKind) {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    impl ExtensionUi for RecordingUi {
+        fn select(&self, _req: SelectRequest) -> BoxFuture<'_, Option<String>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let gate = Arc::clone(&self.gate);
+            Box::pin(async move {
+                gate.notified().await;
+                Some("chosen".to_owned())
+            })
+        }
+
+        fn input(&self, _req: InputRequest) -> BoxFuture<'_, Option<String>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Some("typed".to_owned()) })
+        }
+
+        fn editor(&self, _req: EditorRequest) -> BoxFuture<'_, Option<String>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Some("edited".to_owned()) })
+        }
+
+        fn set_status(&self, _key: String, _text: Option<String>) {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn set_widget(
+            &self,
+            _key: String,
+            _lines: Option<Vec<String>>,
+            _placement: Option<WidgetPlacement>,
+        ) {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn set_title(&self, _title: String) {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn set_editor_text(&self, _text: String) {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let make_session = |mode: Mode, live: Arc<RecordingUi>| async move {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let faux = super::provider();
+        let runner = Runner::empty();
+        let store = SessionStore::new(temp.path().join("agent"), super::sources());
+        let manager = store
+            .create(&temp.path().to_string_lossy(), CreateOptions::default())
+            .expect("session");
+        let mut options = AgentSessionOptions::new(
+            temp.path().to_path_buf(),
+            super::models_with(&faux),
+            ovo_config::SettingsManager::in_memory(serde_json::Map::new()),
+            Arc::new(LocalExecutor::new()),
+            Arc::new(super::TokioSpawn),
+            super::sources(),
+            temp.path().to_path_buf(),
+        );
+        options.home = temp.path().join("home");
+        options.mode = mode;
+        options.ui = live;
+        options.extensions = runner.into();
+        let session = Arc::new(
+            ovo_harness::AgentSession::new(options, manager)
+                .await
+                .expect("session"),
+        );
+        (temp, session)
+    };
+
+    // 1. Print and Json modes force has_ui=false and zero underlying UI calls.
+    for mode in [Mode::Print, Mode::Json] {
+        let live = Arc::new(RecordingUi {
+            calls: AtomicUsize::new(0),
+            gate: Arc::new(Notify::new()),
+        });
+        let (_temp, session) = make_session(mode, Arc::clone(&live)).await;
+        let ctx = session.command_context();
+        assert!(!ctx.has_ui());
+        let ui = ctx.ui();
+        assert!(!ui.has_ui());
+        assert_eq!(
+            ui.confirm(ConfirmRequest {
+                title: "t".to_owned(),
+                message: "m".to_owned(),
+                timeout: None,
+            })
+            .await,
+            None
+        );
+        assert_eq!(
+            ui.select(SelectRequest {
+                title: "t".to_owned(),
+                options: vec!["a".to_owned()],
+                timeout: None,
+            })
+            .await,
+            None
+        );
+        assert_eq!(
+            ui.input(InputRequest {
+                title: "t".to_owned(),
+                placeholder: None,
+                timeout: None,
+            })
+            .await,
+            None
+        );
+        assert_eq!(
+            ui.editor(EditorRequest {
+                title: "t".to_owned(),
+                prefill: None,
+            })
+            .await,
+            None
+        );
+        ui.notify("hi".to_owned(), NotifyKind::Info);
+        ui.set_status("k".to_owned(), Some("v".to_owned()));
+        ui.set_widget("k".to_owned(), Some(vec!["w".to_owned()]), None);
+        ui.set_title("title".to_owned());
+        ui.set_editor_text("draft".to_owned());
+        assert_eq!(live.calls.load(Ordering::SeqCst), 0);
+        session.close().await;
+    }
+
+    // 2. Overlapping dialogs emit exactly one UiPromptStart and one UiPromptEnd at depth 0,
+    //    even when the inner dialog is dropped/cancelled before the outer finishes.
+    let outer_gate = Arc::new(Notify::new());
+    let live = Arc::new(RecordingUi {
+        calls: AtomicUsize::new(0),
+        gate: Arc::clone(&outer_gate),
+    });
+    let (_temp, session) = make_session(Mode::Rpc, Arc::clone(&live)).await;
+    let mut observer = session.extensions().observe(16);
+    let ctx = session.command_context();
+    assert!(ctx.has_ui());
+    let ui = ctx.ui();
+
+    let mut outer = ui.confirm(ConfirmRequest {
+        title: "outer".to_owned(),
+        message: "m".to_owned(),
+        timeout: None,
+    });
+    let waker = futures::task::noop_waker();
+    let mut cx = std::task::Context::from_waker(&waker);
+    assert!(outer.as_mut().poll(&mut cx).is_pending());
+    {
+        let mut inner = ui.select(SelectRequest {
+            title: "inner".to_owned(),
+            options: vec!["a".to_owned()],
+            timeout: None,
+        });
+        assert!(inner.as_mut().poll(&mut cx).is_pending());
+        // Cancel inner while outer remains open -> depth stays 1, no UiPromptEnd yet.
+    }
+    assert_eq!(
+        observer.next().await,
+        Some(ObserveItem::Event(ObservedEvent::UiPromptStart {
+            kind: UiPromptKind::Confirm,
+        }))
+    );
+    outer_gate.notify_waiters();
+    assert_eq!(outer.await, Some(true));
+    assert_eq!(
+        observer.next().await,
+        Some(ObserveItem::Event(ObservedEvent::UiPromptEnd {
+            kind: UiPromptKind::Confirm,
+        }))
+    );
+    session.close().await;
+    drop(ui);
+    drop(ctx);
+    drop(session);
+    assert_eq!(observer.next().await, None);
+}

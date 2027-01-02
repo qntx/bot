@@ -6,6 +6,7 @@ mod context;
 mod registrar;
 mod runner;
 mod tools;
+mod ui;
 
 pub use context::{
     CommandContext, CommandForkPosition, CommandHost, ContextGate, ContextSnapshot, Delivery,
@@ -32,6 +33,10 @@ pub use tools::{
     ExecuteToolOptions, ExtensionTool, ExtensionToolContext, LoadoutTool, LoadoutUpdate,
     NestedToolHost, PrepareLoadoutFn, ToolAnnotations, ToolCallDecision, ToolCallEvent,
     ToolDefinition, ToolExposure, ToolNamespace, ToolResultEdit, ToolResultEvent,
+};
+pub use ui::{
+    ConfirmRequest, DialogAnswer, EditorRequest, ExtensionUi, InputRequest, NoopUi, NotifyKind,
+    PromptDepthUi, SelectRequest, TrustUi, UiPromptKind, WidgetPlacement,
 };
 
 /// A statically linked factory. Start background work only on session start.

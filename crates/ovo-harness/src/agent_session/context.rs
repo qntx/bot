@@ -435,6 +435,13 @@ impl HostContext for SessionHostContext {
             }
         })
     }
+
+    fn ui(&self) -> Arc<dyn ovo_ext::ExtensionUi> {
+        let Ok(session) = self.live_session() else {
+            return Arc::new(ovo_ext::NoopUi);
+        };
+        Arc::clone(&session.ui)
+    }
 }
 
 struct SessionCommandHost {

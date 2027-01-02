@@ -131,6 +131,8 @@ pub struct AgentSessionOptions {
     pub extensions: ovo_ext::RunnerBinding,
     /// Host interaction mode exposed to extension contexts.
     pub mode: ovo_ext::Mode,
+    /// Interactive UI bridge (ignored and forced to [`ovo_ext::NoopUi`] in `Print`/`Json` modes).
+    pub ui: Arc<dyn ovo_ext::ExtensionUi>,
     /// Whether project-scoped resources are trusted.
     pub project_trusted: bool,
 }
@@ -182,6 +184,7 @@ impl AgentSessionOptions {
             resource_loader: crate::resources::ResourceLoader::default(),
             extensions: ovo_ext::Runner::empty().into(),
             mode: ovo_ext::Mode::default(),
+            ui: Arc::new(ovo_ext::NoopUi),
             project_trusted: false,
         }
     }
@@ -1041,6 +1044,7 @@ pub struct AgentSession {
     model_fallback_message: Option<String>,
     scoped_models: Vec<crate::model::ScopedModel>,
     mode: ovo_ext::Mode,
+    ui: Arc<dyn ovo_ext::ExtensionUi>,
     project_trusted: bool,
     context_gate: ovo_ext::ContextGate,
     self_weak: Arc<OnceLock<Weak<Self>>>,
@@ -1976,6 +1980,14 @@ impl AgentSession {
             model_fallback_message: fallback,
             scoped_models: options.scoped_models,
             mode: options.mode,
+            ui: if matches!(options.mode, ovo_ext::Mode::Print | ovo_ext::Mode::Json) {
+                Arc::new(ovo_ext::NoopUi)
+            } else {
+                Arc::new(ovo_ext::PromptDepthUi::new(
+                    options.ui,
+                    options.extensions.clone(),
+                ))
+            },
             project_trusted: options.project_trusted,
             context_gate,
             self_weak,
