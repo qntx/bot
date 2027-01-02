@@ -5,26 +5,39 @@ use ovo_ai::provider::BoxFuture;
 mod context;
 mod registrar;
 mod runner;
+mod tools;
+mod ui;
 
 pub use context::{
-    CommandContext, CommandForkPosition, CommandHost, ContextGate, ContextSnapshot, ExecRequest,
-    ExecResult, ExtensionContext, HostContext, Mode, NavigateOptions, NavigateResult,
-    TransitionResult,
+    CommandContext, CommandForkPosition, CommandHost, ContextGate, ContextSnapshot, Delivery,
+    ExecRequest, ExecResult, ExtensionContext, HostContext, Mode, NavigateOptions, NavigateResult,
+    SendOptions, SendUserOptions, TransitionResult,
 };
 pub use registrar::{
     Command, CommandHandler, Contribution, Flag, FlagError, FlagKind, FlagValue, PendingFlag,
     PendingFlagValue, Registrar, Renderer, View,
 };
 pub use runner::{
-    BashDecision, BashOperations, BeforeAgentStartEvent, BeforeAgentStartResult,
-    BeforeForkDecision, Bus, CompactDecision, CompactGateReason, CompactOverride,
+    AgentBeforeSettleEvent, BashDecision, BashOperations, BeforeAgentStartEvent,
+    BeforeAgentStartResult, BeforeForkDecision, BoundaryContext, BoundaryDraft, BoundaryOutcome,
+    BoundaryResult, BoundaryState, Bus, CompactDecision, CompactGateReason, CompactOverride,
     CustomMessageDraft, ExtensionEvent, ForkGatePosition, Handler, InputAction, InputEvent,
     InputSource, ObserveItem, ObservedEvent, Observer, ProjectTrustEvent, PromptEdits,
     ResourcesDiscoverEvent, ResourcesDiscoverReason, ResourcesDiscovery, Runner, RunnerBinding,
     SessionBeforeCompactEvent, SessionBeforeForkEvent, SessionBeforeSwitchEvent,
     SessionBeforeTreeEvent, SessionShutdownEvent, SessionShutdownReason, SessionStartEvent,
     SessionStartReason, ShellDispatch, ShellOutput, Subscription, SwitchReason, TransitionGate,
-    TreeDecision, TreeSummaryOverride, TrustDecision, UserBashEvent,
+    TreeDecision, TreeSummaryOverride, TrustDecision, TurnEndEvent, UserBashEvent,
+};
+pub use tools::{
+    ExecuteToolOptions, ExtensionTool, ExtensionToolContext, LoadoutTool, LoadoutUpdate,
+    NestedToolHost, PrepareLoadoutFn, ToolAnnotations, ToolCallDecision, ToolCallEvent,
+    ToolDefinition, ToolExposure, ToolNamespace, ToolResultEdit, ToolResultEvent,
+    ToolUpdateCallback,
+};
+pub use ui::{
+    ConfirmRequest, DialogAnswer, EditorRequest, ExtensionUi, InputRequest, NoopUi, NotifyKind,
+    PromptDepthUi, SelectRequest, TrustUi, UiPromptKind, WidgetPlacement,
 };
 
 /// A statically linked factory. Start background work only on session start.

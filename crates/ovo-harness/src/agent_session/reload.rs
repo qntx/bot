@@ -261,14 +261,25 @@ impl AgentSession {
     fn rebuild_runtime(&self, added_defaults: &[String]) -> Result<(), ReloadError> {
         let shell = self.shell_environment();
         let settings = self.shared.settings();
-        let (registry, new_shell) = create_tool_registry(
-            &self.cwd,
-            &self.executor,
-            Some(&shell.temp_dir),
-            shell.bin_dir.as_ref(),
-            &settings,
-            &self.home,
-        )?;
+        let dynamic = self
+            .dynamic_tools
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let extensions = self.extensions();
+        let (registry, new_shell) = create_tool_registry(&super::RegistryInputs {
+            cwd: &self.cwd,
+            executor: &self.executor,
+            shell_temp_dir: Some(&shell.temp_dir),
+            shell_bin_dir: shell.bin_dir.as_ref(),
+            settings: &settings,
+            home: &self.home,
+            extensions: &extensions,
+            dynamic_tools: &dynamic,
+            self_weak: &self.self_weak,
+            context_gate: &self.context_gate,
+            nested: &self.nested,
+        })?;
         drop(settings);
         // `_buildRuntime` replaces the registry wholesale. Navigation and
         // later activation read the replacement, and the user shell keeps
@@ -285,7 +296,7 @@ impl AgentSession {
         let current = self.active_tool_names();
         let mut next = current.clone();
         for name in added_defaults {
-            if !next.contains(name) {
+            if registry.is_activated_on_registration(name) && !next.contains(name) {
                 next.push(name.clone());
             }
         }
@@ -304,11 +315,20 @@ impl AgentSession {
             .iter()
             .map(|tool| tool.tool().name.clone())
             .collect::<Vec<_>>();
-        self.agent.set_tools(loadout);
+        let declared = registry.apply_prepare_loadout(loadout);
+        let declared_names = declared
+            .iter()
+            .map(|tool| tool.tool().name.clone())
+            .collect::<Vec<_>>();
+        self.agent.set_tools(declared);
         self.active_tools
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone_from(&active_names);
+        self.declared_tools
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone_from(&declared_names);
 
         // The loader lock releases at the end of the statement, before the
         // system base publishes under its own lock.
@@ -316,7 +336,7 @@ impl AgentSession {
             &self.cwd,
             &self.package_dir,
             &registry,
-            active_names,
+            declared_names,
             self.resource_loader
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)

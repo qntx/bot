@@ -5,9 +5,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
 
-use ovo_agent::{AgentMessage, AgentTool};
+use ovo_agent::AgentMessage;
 use ovo_ai::provider::BoxFuture;
 use ovo_ai::types::content::ImageContent;
+use ovo_ai::types::message::{AssistantMessage, ToolResultMessage};
+use ovo_ai::types::usage::Usage;
 use ovo_session::SessionHeader;
 use serde_json::{Map, Value};
 use tokio::sync::{Notify, watch};
@@ -17,7 +19,8 @@ use tokio::time::{self, Instant};
 use crate::registrar::Registrations;
 use crate::{
     Command, Contribution, Extension, ExtensionError, ExtensionKind, Flag, FlagError, FlagKind,
-    FlagValue, PendingFlag, PendingFlagValue, Registrar, Renderer,
+    FlagValue, PendingFlag, PendingFlagValue, Registrar, Renderer, ToolCallDecision, ToolCallEvent,
+    ToolDefinition, ToolResultEdit, ToolResultEvent, TrustUi, UiPromptKind,
 };
 
 /// Why `session_start` fired.
@@ -287,6 +290,8 @@ pub enum ObservedEvent {
         tool_call_id: String,
         /// Tool name.
         tool_name: String,
+        /// Parent tool call id when invoked from another tool.
+        parent_tool_call_id: Option<String>,
     },
     /// Streaming tool progress (coalesced when observers fall behind).
     ToolExecutionUpdate,
@@ -298,6 +303,8 @@ pub enum ObservedEvent {
         tool_name: String,
         /// Whether execution failed.
         is_error: bool,
+        /// Parent tool call id when invoked from another tool.
+        parent_tool_call_id: Option<String>,
     },
     /// Compaction completed.
     SessionCompact {
@@ -338,6 +345,16 @@ pub enum ObservedEvent {
     ThinkingLevelSelect {
         /// Wire thinking level name.
         level: String,
+    },
+    /// First interactive UI prompt opened (depth `0 -> 1`).
+    UiPromptStart {
+        /// Kind of the opening dialog.
+        kind: UiPromptKind,
+    },
+    /// Last interactive UI prompt closed (depth `1 -> 0`).
+    UiPromptEnd {
+        /// Kind of the closing dialog.
+        kind: UiPromptKind,
     },
 }
 
@@ -508,10 +525,21 @@ impl Observer {
 }
 
 /// Payload for `project_trust`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 pub struct ProjectTrustEvent {
     /// Working directory being evaluated.
     pub cwd: PathBuf,
+    /// Restricted UI surface for optional trust confirmation.
+    pub ui: Arc<dyn TrustUi>,
+}
+
+impl fmt::Debug for ProjectTrustEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProjectTrustEvent")
+            .field("cwd", &self.cwd)
+            .field("has_ui", &self.ui.has_ui())
+            .finish()
+    }
 }
 
 /// Decision returned by a `project_trust` handler.
@@ -653,6 +681,106 @@ pub struct CustomMessageDraft {
     pub details: Option<Value>,
 }
 
+/// Draft entry staged by `turn_end` or `agent_before_settle` boundary handlers.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BoundaryDraft {
+    /// Extension state entry, invisible to LLM context.
+    Custom {
+        /// Extension-defined type discriminator.
+        custom_type: String,
+        /// Optional structured data.
+        data: Option<Value>,
+    },
+    /// Extension message entry, visible in LLM context.
+    CustomMessage(CustomMessageDraft),
+    /// Append-only edit or omission of an existing context entry.
+    ContextEdit {
+        /// Target entry id on the active branch.
+        target_id: String,
+        /// Replacement content, or `None` to omit from context.
+        replacement: Option<Value>,
+    },
+    /// Compaction boundary entry.
+    Compaction {
+        /// Summary text.
+        summary: String,
+        /// First kept entry id on the active branch.
+        first_kept_entry_id: String,
+        /// Optional extension-specific details.
+        details: Option<Value>,
+        /// Optional summarization usage.
+        usage: Option<Usage>,
+    },
+}
+
+/// Outcome reported to `turn_end` and `agent_before_settle` handlers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BoundaryOutcome {
+    /// Turn or run completed normally.
+    Completed,
+    /// Turn or run was aborted.
+    Aborted,
+    /// Turn or run ended with an error.
+    Error,
+}
+
+/// In-memory projection preview supplied to boundary handlers.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BoundaryContext {
+    /// Projected entry records visible to the model.
+    pub context_entries: Vec<Map<String, Value>>,
+    /// Projected agent messages.
+    pub context_messages: Vec<AgentMessage>,
+    /// Messages currently queued for delivery.
+    pub pending_messages: Vec<AgentMessage>,
+    /// Whether the previewed context can continue another turn.
+    pub can_continue: bool,
+}
+
+/// Accumulated state passed across sequential boundary handlers.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BoundaryState {
+    /// Staged drafts accumulated so far.
+    pub entries: Vec<BoundaryDraft>,
+    /// Whether a continuation turn has been requested.
+    pub continue_run: bool,
+    /// Previewed context after applying `entries`.
+    pub context: BoundaryContext,
+}
+
+/// Optional edits returned by a boundary handler.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BoundaryResult {
+    /// Replacement staged drafts, if updated.
+    pub entries: Option<Vec<BoundaryDraft>>,
+    /// Replacement continuation request, if updated.
+    pub continue_run: Option<bool>,
+}
+
+/// Payload for `turn_end`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TurnEndEvent {
+    /// Zero-based turn index within the current run.
+    pub turn_index: usize,
+    /// Assistant message ending the turn.
+    pub message: AssistantMessage,
+    /// Tool results produced during the turn.
+    pub tool_results: Vec<ToolResultMessage>,
+    /// Persisted entry id of the assistant message, when known.
+    pub message_entry_id: Option<String>,
+    /// Persisted entry ids of tool results, when known.
+    pub tool_result_entry_ids: Vec<String>,
+    /// Outcome classification of the turn.
+    pub outcome: BoundaryOutcome,
+}
+
+/// Payload for `agent_before_settle`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AgentBeforeSettleEvent {
+    /// Outcome classification of the run.
+    pub outcome: BoundaryOutcome,
+}
+
 /// Payload for `before_agent_start`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BeforeAgentStartEvent {
@@ -732,6 +860,18 @@ type HeadersHandler =
     dyn Fn(Map<String, Value>) -> Response<'static, Map<String, Value>> + Send + Sync;
 type PayloadHandler = dyn Fn(&Value) -> Response<'_, Option<Value>> + Send + Sync;
 type MessageEndHandler = dyn Fn(&AgentMessage) -> Response<'_, Option<AgentMessage>> + Send + Sync;
+type ToolCallHandler = dyn Fn(&ToolCallEvent) -> Response<'_, ToolCallDecision> + Send + Sync;
+type ToolResultHandler =
+    dyn Fn(&ToolResultEvent) -> Response<'_, Option<ToolResultEdit>> + Send + Sync;
+type TurnEndHandler = dyn for<'a> Fn(&'a TurnEndEvent, &'a BoundaryState) -> Response<'a, Option<BoundaryResult>>
+    + Send
+    + Sync;
+type AgentBeforeSettleHandler = dyn for<'a> Fn(
+        &'a AgentBeforeSettleEvent,
+        &'a BoundaryState,
+    ) -> Response<'a, Option<BoundaryResult>>
+    + Send
+    + Sync;
 type BusHandler = dyn Fn(&Value) -> Response<'_, ()> + Send + Sync;
 
 /// Callbacks are awaited sequentially. They must yield cooperatively.
@@ -766,6 +906,14 @@ pub enum Handler {
     BeforeProviderRequest(Box<PayloadHandler>),
     /// Rewrite a finished message while preserving its role.
     MessageEnd(Box<MessageEndHandler>),
+    /// Inspect, mutate arguments, or block a tool call before execution.
+    ToolCall(Box<ToolCallHandler>),
+    /// Rewrite a settled tool result field-wise.
+    ToolResult(Box<ToolResultHandler>),
+    /// Preview and stage atomic boundary drafts when a turn ends.
+    TurnEnd(Box<TurnEndHandler>),
+    /// Preview and stage atomic boundary drafts before a run settles.
+    AgentBeforeSettle(Box<AgentBeforeSettleHandler>),
     /// Receive messages only on this channel.
     Bus(String, Box<BusHandler>),
 }
@@ -788,6 +936,10 @@ impl fmt::Debug for Handler {
             Self::BeforeProviderHeaders(_) => "BeforeProviderHeaders",
             Self::BeforeProviderRequest(_) => "BeforeProviderRequest",
             Self::MessageEnd(_) => "MessageEnd",
+            Self::ToolCall(_) => "ToolCall",
+            Self::ToolResult(_) => "ToolResult",
+            Self::TurnEnd(_) => "TurnEnd",
+            Self::AgentBeforeSettle(_) => "AgentBeforeSettle",
             Self::Bus(..) => "Bus",
         })
     }
@@ -1549,8 +1701,188 @@ impl Runner {
 
     /// Winning tools in load order.
     #[must_use]
-    pub fn tools(&self) -> &[Contribution<Arc<dyn AgentTool>>] {
+    pub fn tools(&self) -> &[Contribution<ToolDefinition>] {
         &self.registrations.tools
+    }
+
+    /// Run `tool_call` handlers sequentially. First `Block` wins; handler
+    /// errors and timeouts fail closed.
+    ///
+    /// # Errors
+    /// Returns the first handler error or timeout.
+    pub async fn before_tool_call(
+        &self,
+        mut event: ToolCallEvent,
+    ) -> Result<ToolCallDecision, ExtensionError> {
+        let mut mutated = false;
+        for listener in self.snapshot() {
+            let Handler::ToolCall(handler) = &listener.handler else {
+                continue;
+            };
+            match timed(&listener.owner, "tool_call", || handler(&event)).await? {
+                ToolCallDecision::Allow => {}
+                ToolCallDecision::Mutate(next) => {
+                    event.input = next;
+                    mutated = true;
+                }
+                ToolCallDecision::Block { reason, terminate } => {
+                    return Ok(ToolCallDecision::Block { reason, terminate });
+                }
+            }
+        }
+        if mutated {
+            Ok(ToolCallDecision::Mutate(event.input))
+        } else {
+            Ok(ToolCallDecision::Allow)
+        }
+    }
+
+    /// Run `tool_result` handlers sequentially, merging field-wise edits.
+    /// Replacing `content` without specifying `structured_content` clears
+    /// stale `structured_content`. Errors are isolated into
+    /// [`Self::notification_errors`].
+    pub async fn after_tool_call(&self, mut event: ToolResultEvent) -> Option<ToolResultEdit> {
+        let mut merged = ToolResultEdit::default();
+        let mut changed = false;
+        for listener in self.snapshot() {
+            let Handler::ToolResult(handler) = &listener.handler else {
+                continue;
+            };
+            let edit = match timed(&listener.owner, "tool_result", || handler(&event)).await {
+                Ok(Some(edit)) => edit,
+                Ok(None) => continue,
+                Err(error) => {
+                    self.errors.send_replace(Some(error));
+                    continue;
+                }
+            };
+            changed = true;
+            let keep_existing_structured = edit.content.is_none();
+            let fallback_structured = keep_existing_structured
+                .then(|| event.structured_content.clone())
+                .flatten();
+            let next_structured = edit.structured_content.or(fallback_structured);
+            if let Some(content) = edit.content {
+                event.content.clone_from(&content);
+                merged.content = Some(content);
+            }
+            if let Some(details) = edit.details {
+                event.details = Some(details.clone());
+                merged.details = Some(details);
+            }
+            if let Some(is_error) = edit.is_error {
+                event.is_error = is_error;
+                merged.is_error = Some(is_error);
+            }
+            if let Some(usage) = edit.usage {
+                event.usage = Some(usage);
+                merged.usage = Some(usage);
+            }
+            if let Some(terminate) = edit.terminate {
+                event.terminate = Some(terminate);
+                merged.terminate = Some(terminate);
+            }
+            event.structured_content.clone_from(&next_structured);
+            merged.structured_content = next_structured;
+        }
+        changed.then_some(merged)
+    }
+
+    /// Whether any active listener handles `turn_end`.
+    #[must_use]
+    pub fn has_turn_end_handlers(&self) -> bool {
+        self.snapshot()
+            .iter()
+            .any(|l| matches!(l.handler, Handler::TurnEnd(_)))
+    }
+
+    /// Whether any active listener handles `agent_before_settle`.
+    #[must_use]
+    pub fn has_agent_before_settle_handlers(&self) -> bool {
+        self.snapshot()
+            .iter()
+            .any(|l| matches!(l.handler, Handler::AgentBeforeSettle(_)))
+    }
+
+    async fn run_boundary<E: Sync>(
+        &self,
+        event_name: &'static str,
+        event: &E,
+        preview: impl Fn(&[BoundaryDraft]) -> Result<BoundaryContext, ExtensionError> + Sync,
+        match_handler: impl Fn(
+            &Handler,
+        ) -> Option<
+            &(
+                 dyn for<'a> Fn(&'a E, &'a BoundaryState) -> Response<'a, Option<BoundaryResult>>
+                     + Send
+                     + Sync
+             ),
+        >,
+    ) -> Result<BoundaryState, ExtensionError> {
+        let mut state = BoundaryState {
+            entries: Vec::new(),
+            continue_run: false,
+            context: preview(&[])?,
+        };
+        for listener in self.snapshot() {
+            let Some(handler) = match_handler(&listener.handler) else {
+                continue;
+            };
+            let Some(result) =
+                timed(&listener.owner, event_name, || handler(event, &state)).await?
+            else {
+                continue;
+            };
+            if let Some(entries) = result.entries {
+                let context =
+                    preview(&entries).map_err(|error| error.at(&listener.owner, event_name))?;
+                state.entries = entries;
+                state.context = context;
+            }
+            if let Some(continue_run) = result.continue_run {
+                state.continue_run = continue_run;
+            }
+        }
+        Ok(state)
+    }
+
+    /// Dispatch `turn_end` boundary handlers with in-memory previewing.
+    /// Any invalid draft, error, or timeout fails closed.
+    ///
+    /// # Errors
+    /// Returns the first handler error, preview validation error, or timeout.
+    pub async fn turn_end(
+        &self,
+        event: &TurnEndEvent,
+        preview: impl Fn(&[BoundaryDraft]) -> Result<BoundaryContext, ExtensionError> + Sync,
+    ) -> Result<BoundaryState, ExtensionError> {
+        self.run_boundary("turn_end", event, preview, |handler| match handler {
+            Handler::TurnEnd(cb) => Some(cb.as_ref()),
+            _ => None,
+        })
+        .await
+    }
+
+    /// Dispatch `agent_before_settle` boundary handlers with in-memory previewing.
+    /// Any invalid draft, error, or timeout fails closed.
+    ///
+    /// # Errors
+    /// Returns the first handler error, preview validation error, or timeout.
+    pub async fn agent_before_settle(
+        &self,
+        event: &AgentBeforeSettleEvent,
+        preview: impl Fn(&[BoundaryDraft]) -> Result<BoundaryContext, ExtensionError> + Sync,
+    ) -> Result<BoundaryState, ExtensionError> {
+        self.run_boundary(
+            "agent_before_settle",
+            event,
+            preview,
+            |handler| match handler {
+                Handler::AgentBeforeSettle(cb) => Some(cb.as_ref()),
+                _ => None,
+            },
+        )
+        .await
     }
 
     /// Commands keyed by resolved invocation name.

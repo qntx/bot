@@ -431,12 +431,21 @@ impl SessionFactory for HostSessionFactory {
     }
 }
 
+fn effective_ui(options: &HostOptions) -> Arc<dyn ovo_ext::ExtensionUi> {
+    if matches!(options.mode, ovo_ext::Mode::Print | ovo_ext::Mode::Json) {
+        Arc::new(ovo_ext::NoopUi)
+    } else {
+        Arc::clone(&options.ui)
+    }
+}
+
 async fn resolve_trusted(
     cwd: &Path,
     agent_dir: &ovo_config::AgentDir,
     trust_override: Option<bool>,
     policy: ovo_config::settings::DefaultProjectTrust,
     extensions: &ovo_ext::Runner,
+    ui: Arc<dyn ovo_ext::TrustUi>,
 ) -> Result<(bool, Option<Diagnostic>), HostError> {
     let trust_store = ovo_config::TrustStore::new(agent_dir);
     let home = home_dir();
@@ -446,6 +455,7 @@ async fn resolve_trusted(
         match extensions
             .project_trust(&ovo_ext::ProjectTrustEvent {
                 cwd: cwd.to_path_buf(),
+                ui,
             })
             .await
         {
@@ -487,6 +497,7 @@ impl HostSessionFactory {
                 self.options.trust_override,
                 self.policy,
                 &self.extensions.current(),
+                effective_ui(&self.options),
             )
             .await?
         };
@@ -645,7 +656,11 @@ async fn build_session(
         extensions,
         project_trusted,
     } = parts;
-    let tools = parse_tools_option(host_options.tools.entries.clone(), host_options.tools.none)?;
+    let tools = parse_tools_option(
+        host_options.tools.entries.clone(),
+        host_options.tools.none,
+        host_options.tools.no_builtin,
+    )?;
     let startup = tokio::runtime::Handle::try_current()
         .map_err(|error| HostError::CreateSession(error.to_string()))?;
     let mut options = AgentSessionOptions::new(
@@ -680,6 +695,7 @@ async fn build_session(
     options.resource_loader = resource_loader;
     options.extensions = extensions;
     options.mode = host_options.mode;
+    options.ui = effective_ui(host_options);
     options.project_trusted = project_trusted;
 
     AgentSession::new(options, manager)
@@ -760,6 +776,7 @@ async fn start_inner(
         options.trust_override,
         policy,
         &extensions,
+        effective_ui(&options),
     )
     .await?;
     if let Some(diagnostic) = trust_diagnostic {
@@ -769,19 +786,31 @@ async fn start_inner(
         ovo_config::SettingsManager::load(&options.agent_dir, &options.working_dir, trusted);
     startup_diagnostics.extend(collect_settings_diagnostics(&mut startup_settings));
 
+    let normalized_name = if let Some(raw) = &options.session.name {
+        let trimmed = ovo_ai::text::js_trim(raw);
+        if trimmed.is_empty() {
+            return Err(HostError::SessionFlag(
+                "--name requires a non-empty value".to_owned(),
+            ));
+        }
+        Some(trimmed.to_owned())
+    } else {
+        None
+    };
+
     let session_dir = custom_session_dir(
         options.session.directory.as_deref(),
         &startup_settings,
         &options.working_dir,
-    )
-    .or_else(|| store.default_session_dir(&cwd_string).ok());
-    let manager = crate::sessions::select_session(
+    );
+    let (mut manager, selection_diagnostics) = crate::sessions::select_session(
         &options.session,
         &store,
         &cwd_string,
         session_dir.as_deref(),
         &options.sources,
     )?;
+    startup_diagnostics.extend(selection_diagnostics);
     let session_cwd = manager.session().cwd();
     let cwd = if session_cwd == cwd_string {
         options.working_dir.clone()
@@ -791,6 +820,11 @@ async fn start_inner(
 
     if let Err(missing) = ovo_session::assert_session_cwd_exists(&manager, &cwd_string) {
         return Err(missing.into());
+    }
+    if let Some(name) = normalized_name {
+        manager
+            .append(ovo_session::NewEntry::SessionInfo { name })
+            .map_err(|error| HostError::CreateSession(error.to_string()))?;
     }
 
     let factory = Arc::new(HostSessionFactory {

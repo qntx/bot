@@ -87,6 +87,9 @@ pub enum SessionEvent {
         tool_name: String,
         /// Raw call arguments.
         args: Value,
+        /// Parent tool call identifier for nested calls.
+        #[serde(rename = "parentToolCallId", skip_serializing_if = "Option::is_none")]
+        parent_tool_call_id: Option<String>,
     },
     /// A tool reported a partial result.
     #[serde(rename = "tool_execution_update")]
@@ -102,6 +105,9 @@ pub enum SessionEvent {
         /// Partial result.
         #[serde(rename = "partialResult")]
         partial_result: AgentToolResult,
+        /// Parent tool call identifier for nested calls.
+        #[serde(rename = "parentToolCallId", skip_serializing_if = "Option::is_none")]
+        parent_tool_call_id: Option<String>,
     },
     /// A tool call finished.
     #[serde(rename = "tool_execution_end")]
@@ -120,6 +126,9 @@ pub enum SessionEvent {
         /// Execution duration in milliseconds.
         #[serde(rename = "durationMs", skip_serializing_if = "Option::is_none")]
         duration_ms: Option<u64>,
+        /// Parent tool call identifier for nested calls.
+        #[serde(rename = "parentToolCallId", skip_serializing_if = "Option::is_none")]
+        parent_tool_call_id: Option<String>,
     },
     /// Automatic retry is about to sleep.
     #[serde(rename = "auto_retry_start")]
@@ -278,21 +287,25 @@ impl SessionEvent {
                 tool_call_id,
                 tool_name,
                 args,
+                parent_tool_call_id,
             } => Self::ToolExecutionStart {
                 tool_call_id,
                 tool_name,
                 args,
+                parent_tool_call_id,
             },
             AgentEvent::ToolExecutionUpdate {
                 tool_call_id,
                 tool_name,
                 args,
                 partial_result,
+                parent_tool_call_id,
             } => Self::ToolExecutionUpdate {
                 tool_call_id,
                 tool_name,
                 args,
                 partial_result,
+                parent_tool_call_id,
             },
             AgentEvent::ToolExecutionEnd {
                 tool_call_id,
@@ -300,12 +313,14 @@ impl SessionEvent {
                 result,
                 is_error,
                 duration_ms,
+                parent_tool_call_id,
             } => Self::ToolExecutionEnd {
                 tool_call_id,
                 tool_name,
                 result,
                 is_error,
                 duration_ms,
+                parent_tool_call_id,
             },
             _ => return None,
         })

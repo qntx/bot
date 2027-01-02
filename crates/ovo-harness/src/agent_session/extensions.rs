@@ -160,21 +160,25 @@ pub(super) fn observe_session_event(runner: &Runner, event: &SessionEvent) {
         SessionEvent::ToolExecutionStart {
             tool_call_id,
             tool_name,
+            parent_tool_call_id,
             ..
         } => ObservedEvent::ToolExecutionStart {
             tool_call_id: tool_call_id.clone(),
             tool_name: tool_name.clone(),
+            parent_tool_call_id: parent_tool_call_id.clone(),
         },
         SessionEvent::ToolExecutionUpdate { .. } => ObservedEvent::ToolExecutionUpdate,
         SessionEvent::ToolExecutionEnd {
             tool_call_id,
             tool_name,
             is_error,
+            parent_tool_call_id,
             ..
         } => ObservedEvent::ToolExecutionEnd {
             tool_call_id: tool_call_id.clone(),
             tool_name: tool_name.clone(),
             is_error: *is_error,
+            parent_tool_call_id: parent_tool_call_id.clone(),
         },
         SessionEvent::SessionInfoChanged { name } => {
             ObservedEvent::SessionInfoChanged { name: name.clone() }

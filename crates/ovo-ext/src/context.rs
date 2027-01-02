@@ -10,11 +10,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use ovo_ai::provider::BoxFuture;
+use ovo_ai::types::content::ImageContent;
 use ovo_ai::types::model::ModelThinkingLevel;
 use serde_json::Value;
 use tokio::sync::watch;
 
-use crate::{ExtensionError, FlagValue};
+use crate::{CustomMessageDraft, ExtensionError, ExtensionUi, FlagValue, NoopUi, ToolDefinition};
 
 /// Host mode exposed to extension contexts.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -214,6 +215,35 @@ impl ContextGate {
     }
 }
 
+/// Delivery lane for extension-originated messages.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Delivery {
+    /// Interrupt after the current turn's tool calls.
+    Steer,
+    /// Run after the current work settles.
+    FollowUp,
+    /// Defer until the next real prompt run starts.
+    NextTurn,
+}
+
+/// Options for [`ExtensionContext::send_message`].
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SendOptions {
+    /// Whether to start or queue a turn for this message.
+    pub trigger_turn: bool,
+    /// Optional delivery mode when streaming or deferring to the next turn.
+    pub deliver_as: Option<Delivery>,
+}
+
+/// Options for [`ExtensionContext::send_user_message`].
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SendUserOptions {
+    /// Delivery mode when a run is already active.
+    pub deliver_as: Option<Delivery>,
+    /// Whether to dispatch extension commands and expand templates. Defaults to `false`.
+    pub expand_templates: bool,
+}
+
 /// Host backing for [`ExtensionContext`].
 pub trait HostContext: Send + Sync {
     /// Return a public snapshot of the live session.
@@ -263,6 +293,39 @@ pub trait HostContext: Send + Sync {
 
     /// Read a resolved extension flag value.
     fn flag(&self, name: String) -> BoxFuture<'_, Result<Option<FlagValue>, ExtensionError>>;
+
+    /// Atomically replace the dynamic tool set contributed by `owner`.
+    fn replace_tools(
+        &self,
+        owner: String,
+        tools: Vec<ToolDefinition>,
+    ) -> BoxFuture<'_, Result<(), ExtensionError>>;
+
+    /// Replace the active tool names (unknown and hidden tools are ignored).
+    fn set_active_tools(&self, names: Vec<String>) -> BoxFuture<'_, Result<(), ExtensionError>>;
+
+    /// Return all registered tool names in registry order.
+    fn all_tools(&self) -> BoxFuture<'_, Result<Vec<String>, ExtensionError>>;
+
+    /// Deliver a custom extension message.
+    fn send_message(
+        &self,
+        message: CustomMessageDraft,
+        options: SendOptions,
+    ) -> BoxFuture<'_, Result<(), ExtensionError>>;
+
+    /// Deliver a user message through the session prompt pipeline.
+    fn send_user_message(
+        &self,
+        text: String,
+        images: Vec<ImageContent>,
+        options: SendUserOptions,
+    ) -> BoxFuture<'_, Result<(), ExtensionError>>;
+
+    /// Interactive UI handle bound to this session (returns [`NoopUi`] in non-interactive modes).
+    fn ui(&self) -> Arc<dyn ExtensionUi> {
+        Arc::new(NoopUi)
+    }
 }
 
 /// Host backing for slash-command-only actions on [`CommandContext`].
@@ -447,6 +510,94 @@ impl ExtensionContext {
     pub async fn flag(&self, name: impl Into<String>) -> Result<Option<FlagValue>, ExtensionError> {
         self.gate.check()?;
         self.host.flag(name.into()).await
+    }
+
+    /// Replace all dynamic tools contributed by `owner`.
+    ///
+    /// # Errors
+    /// Returns [`ExtensionError::StaleContext`] once retired, or
+    /// [`ExtensionError::InvalidSchema`] if any tool lacks a root object schema.
+    pub async fn replace_tools(
+        &self,
+        owner: impl Into<String>,
+        tools: Vec<ToolDefinition>,
+    ) -> Result<(), ExtensionError> {
+        self.gate.check()?;
+        for definition in &tools {
+            if definition
+                .tool
+                .tool()
+                .parameters
+                .get("type")
+                .and_then(Value::as_str)
+                != Some("object")
+            {
+                return Err(ExtensionError::InvalidSchema);
+            }
+        }
+        self.host.replace_tools(owner.into(), tools).await
+    }
+
+    /// Replace the active tool names; unknown and hidden names are ignored.
+    ///
+    /// # Errors
+    /// Returns [`ExtensionError::StaleContext`] once the session is retired.
+    pub async fn set_active_tools(&self, names: Vec<String>) -> Result<(), ExtensionError> {
+        self.gate.check()?;
+        self.host.set_active_tools(names).await
+    }
+
+    /// Return all registered tool names in registry order.
+    ///
+    /// # Errors
+    /// Returns [`ExtensionError::StaleContext`] once the session is retired.
+    pub async fn all_tools(&self) -> Result<Vec<String>, ExtensionError> {
+        self.gate.check()?;
+        self.host.all_tools().await
+    }
+
+    /// Deliver a custom extension message.
+    ///
+    /// # Errors
+    /// Returns [`ExtensionError::StaleContext`] once retired or [`ExtensionError::Failed`] on failure.
+    pub async fn send_message(
+        &self,
+        message: CustomMessageDraft,
+        options: SendOptions,
+    ) -> Result<(), ExtensionError> {
+        self.gate.check()?;
+        self.host.send_message(message, options).await
+    }
+
+    /// Deliver a user message through the session prompt pipeline.
+    ///
+    /// # Errors
+    /// Returns [`ExtensionError::StaleContext`] once retired or [`ExtensionError::Failed`] on failure.
+    pub async fn send_user_message(
+        &self,
+        text: impl Into<String>,
+        images: Vec<ImageContent>,
+        options: SendUserOptions,
+    ) -> Result<(), ExtensionError> {
+        self.gate.check()?;
+        self.host
+            .send_user_message(text.into(), images, options)
+            .await
+    }
+
+    /// Return the UI handle bound to this context (`NoopUi` when stale or non-interactive).
+    #[must_use]
+    pub fn ui(&self) -> Arc<dyn ExtensionUi> {
+        if !self.gate.is_live() {
+            return Arc::new(NoopUi);
+        }
+        self.host.ui()
+    }
+
+    /// Whether an interactive UI is available on this context.
+    #[must_use]
+    pub fn has_ui(&self) -> bool {
+        self.gate.is_live() && self.host.ui().has_ui()
     }
 }
 

@@ -3268,6 +3268,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.27",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]

@@ -173,6 +173,7 @@ pub(crate) fn create_error_tool_result(message: impl Into<String>) -> AgentToolR
         usage: None,
         is_error: None,
         terminate: None,
+        nested_calls: None,
     }
 }
 

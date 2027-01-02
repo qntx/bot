@@ -301,7 +301,7 @@ fn invalid_key_option_omits_value() {
 #[test]
 fn rejected_upstream_flags_name_the_flag() {
     for (argv, token) in [
-        (vec!["--session-id", "abc", "-p", "q"], "--session-id"),
+        (vec!["--theme", "dark", "-p", "q"], "--theme"),
         (vec!["-ne", "-p", "q"], "-ne"),
         (vec!["-r"], "-r"),
         (vec!["--bogus"], "--bogus"),
@@ -679,7 +679,7 @@ fn no_session_writes_nothing() {
         "",
     );
     assert_eq!(code, 0, "{stderr}");
-    assert_eq!(stdout, "ok\n");
+    assert_eq!(stdout, "ok\n", "stdout mismatch");
     assert!(root.session_files().is_empty(), "no-session wrote a file");
     assert!(!root.path().join("agent/sessions").exists());
 }
@@ -767,7 +767,7 @@ fn thinking_off_writes_exactly_one_off_entry() {
         "",
     );
     assert_eq!(code, 0, "{stderr}");
-    assert_eq!(stdout, "ok\n");
+    assert_eq!(stdout, "ok\n", "stdout mismatch");
     let files = root.session_files();
     assert_eq!(files.len(), 1);
     let text = std::fs::read_to_string(&files[0]).expect("session file");
@@ -1477,7 +1477,7 @@ fn extension_flags() {
         Some(&faux),
     );
     assert_eq!(code, 0, "{stderr}");
-    assert_eq!(stdout, "ok\n");
+    assert_eq!(stdout, "ok\n", "stdout mismatch");
     assert_eq!(
         read_ext_log(&ext_log),
         vec![serde_json::json!({
@@ -1714,4 +1714,354 @@ async fn catalog_offline() {
         std::fs::read(agent.join("models-store.json")).expect("after"),
         before
     );
+}
+
+/// parity: HARNESS-ARGS
+#[test]
+fn cli_session_and_builtin_tool_args() {
+    let root = Root::new();
+    let other_dir = root.path().join("other-project");
+    std::fs::create_dir_all(&other_dir).expect("other-project");
+    let script_content = script("ok");
+    let script_path = root.write_script(&script_content);
+    let log_path = root.path().join("faux.log");
+
+    assert_exact_session_id_and_name(&root, &script_content);
+    assert_session_arg_conflicts(&root, &script_content);
+    assert_cross_project_fork(&root, &other_dir, &script_content, &script_path);
+    assert_no_builtin_tools_keeps_extension_tool(&root, &script_path, &log_path);
+}
+
+fn assert_exact_session_id_and_name(root: &Root, script_content: &str) {
+    let (stdout, stderr, code) = root.run(
+        &[
+            "--provider",
+            "faux",
+            "--model",
+            "faux-1",
+            "--session-id",
+            "alpha-long",
+            "--name",
+            "  My\tSession  ",
+            "-p",
+            "hi",
+        ],
+        Some(script_content),
+        "",
+    );
+    assert_eq!(code, 0, "create --session-id failed: {stderr}");
+    assert_eq!(stdout, "ok\n", "stdout mismatch");
+    assert!(
+        stderr.contains(
+            "Warning: No project session found with id 'alpha-long'; creating a new session with that id."
+        ),
+        "expected missing session-id warning: {stderr}"
+    );
+    let files = root.session_files();
+    assert_eq!(files.len(), 1, "expected 1 session file: {files:?}");
+    let alpha_text = std::fs::read_to_string(&files[0]).expect("read alpha");
+    let alpha_lines: Vec<serde_json::Value> = alpha_text
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("json"))
+        .collect();
+    assert_eq!(alpha_lines[0]["id"], "alpha-long", "header id mismatch");
+    assert!(
+        alpha_lines
+            .iter()
+            .any(|row| row["type"] == "session_info" && row["name"] == "My\tSession"),
+        "expected normalized session_info entry: {alpha_text}"
+    );
+
+    let (_stdout, stderr, code) = root.run(
+        &[
+            "--provider",
+            "faux",
+            "--model",
+            "faux-1",
+            "--session-id",
+            "alpha-long",
+            "-p",
+            "again",
+        ],
+        Some(script_content),
+        "",
+    );
+    assert_eq!(code, 0, "reopen exact --session-id failed: {stderr}");
+    assert!(
+        !stderr.contains("creating a new session with that id"),
+        "unexpected warning on exact reopen: {stderr}"
+    );
+    assert_eq!(
+        root.session_files().len(),
+        1,
+        "expected 1 session file on reopen"
+    );
+
+    let (_stdout, stderr, code) = root.run(
+        &[
+            "--provider",
+            "faux",
+            "--model",
+            "faux-1",
+            "--session-id",
+            "alpha",
+            "-p",
+            "prefix",
+        ],
+        Some(script_content),
+        "",
+    );
+    assert_eq!(code, 0, "prefix --session-id failed: {stderr}");
+    assert!(
+        stderr.contains(
+            "Warning: No project session found with id 'alpha'; creating a new session with that id."
+        ),
+        "prefix must not match longer sibling: {stderr}"
+    );
+    assert_eq!(
+        root.session_files().len(),
+        2,
+        "expected 2 session files after prefix id"
+    );
+
+    let (stdout, stderr, code) = root.run(
+        &[
+            "--provider",
+            "faux",
+            "--model",
+            "faux-1",
+            "--no-session",
+            "--session-id",
+            "ephemeral-id",
+            "--mode",
+            "json",
+            "-p",
+            "ephemeral",
+        ],
+        Some(script_content),
+        "",
+    );
+    assert_eq!(code, 0, "--no-session --session-id failed: {stderr}");
+    let header: serde_json::Value =
+        serde_json::from_str(stdout.lines().next().expect("json header")).expect("header json");
+    assert_eq!(header["id"], "ephemeral-id", "ephemeral header id mismatch");
+    assert_eq!(
+        root.session_files().len(),
+        2,
+        "ephemeral session must not write file"
+    );
+}
+
+fn assert_session_arg_conflicts(root: &Root, script_content: &str) {
+    for (argv, expected) in [
+        (
+            vec!["--session-id", "x", "--session", "y", "-p", "hi"],
+            "--session-id cannot be combined with --session",
+        ),
+        (
+            vec!["--session-id", "x", "--continue", "-p", "hi"],
+            "--session-id cannot be combined with --continue",
+        ),
+        (
+            vec!["--fork", "alpha-long", "--session", "y", "-p", "hi"],
+            "--fork cannot be combined with --session",
+        ),
+        (
+            vec!["--fork", "alpha-long", "--continue", "-p", "hi"],
+            "--fork cannot be combined with --continue",
+        ),
+        (
+            vec!["--fork", "alpha-long", "--no-session", "-p", "hi"],
+            "--fork cannot be combined with --no-session",
+        ),
+        (
+            vec![
+                "--fork",
+                "alpha-long",
+                "--session-id",
+                "alpha-long",
+                "-p",
+                "hi",
+            ],
+            "Session already exists with id 'alpha-long'",
+        ),
+        (
+            vec!["--fork", "does-not-exist", "-p", "hi"],
+            "No session found matching 'does-not-exist'",
+        ),
+        (
+            vec!["--name", "   \t  ", "-p", "hi"],
+            "--name requires a non-empty value",
+        ),
+        (
+            vec!["--session-id", "../escape", "-p", "hi"],
+            "Session id must be non-empty",
+        ),
+    ] {
+        let (_stdout, stderr, code) = root.run(&argv, Some(script_content), "");
+        assert_eq!(code, 1, "expected exit 1 for {argv:?}, stderr={stderr}");
+        assert!(
+            stderr.contains(expected),
+            "expected {expected:?} in stderr for {argv:?}, got: {stderr}"
+        );
+        assert_eq!(
+            root.session_files().len(),
+            2,
+            "conflict/error for {argv:?} must not create files"
+        );
+    }
+}
+
+fn assert_cross_project_fork(
+    root: &Root,
+    other_dir: &Path,
+    script_content: &str,
+    script_path: &Path,
+) {
+    let other_before = root.run(
+        &[
+            "--provider",
+            "faux",
+            "--model",
+            "faux-1",
+            "--session-id",
+            "cross-src",
+            "-p",
+            "from-other",
+        ],
+        Some(script_content),
+        "",
+    );
+    assert_eq!(
+        other_before.2, 0,
+        "seed cross-src failed: {}",
+        other_before.1
+    );
+    let cross_file = root
+        .session_files()
+        .into_iter()
+        .find(|p| {
+            std::fs::read_to_string(p)
+                .unwrap_or_default()
+                .contains("\"cross-src\"")
+        })
+        .expect("cross-src file");
+    let cross_bytes = std::fs::read(&cross_file).expect("cross bytes");
+    let mut fork_cmd = root.command(&[
+        "--provider",
+        "faux",
+        "--model",
+        "faux-1",
+        "--fork",
+        "cross-src",
+        "--session-id",
+        "cross-forked",
+        "-n",
+        "Forked",
+        "-p",
+        "after-fork",
+    ]);
+    fork_cmd
+        .current_dir(other_dir)
+        .stdin(Stdio::null())
+        .env("OVO_TEST_FAUX_SCRIPT", script_path);
+    let fork_out = fork_cmd.output().expect("run cross fork");
+    assert!(
+        fork_out.status.success(),
+        "cross fork failed: {}",
+        String::from_utf8_lossy(&fork_out.stderr)
+    );
+    assert_eq!(
+        std::fs::read(&cross_file).expect("cross bytes after"),
+        cross_bytes,
+        "source session must remain untouched"
+    );
+    let forked_file = root
+        .session_files()
+        .into_iter()
+        .find(|p| {
+            std::fs::read_to_string(p)
+                .unwrap_or_default()
+                .contains("\"cross-forked\"")
+        })
+        .expect("cross-forked file");
+    let forked_header: serde_json::Value = serde_json::from_str(
+        std::fs::read_to_string(&forked_file)
+            .expect("read forked")
+            .lines()
+            .next()
+            .expect("header"),
+    )
+    .expect("header json");
+    assert_eq!(
+        forked_header["cwd"],
+        other_dir.to_string_lossy().into_owned(),
+        "forked cwd mismatch"
+    );
+    assert_eq!(
+        forked_header["parentSession"],
+        cross_file.to_string_lossy().into_owned(),
+        "forked parentSession mismatch"
+    );
+}
+
+fn assert_no_builtin_tools_keeps_extension_tool(root: &Root, script_path: &Path, log_path: &Path) {
+    let ext_spec = root.path().join("ext-tools.json");
+    std::fs::write(
+        &ext_spec,
+        serde_json::json!({
+            "extensions": [{
+                "id": "ext-custom",
+                "tools": [{ "name": "ext_echo", "description": "Custom extension echo tool" }]
+            }]
+        })
+        .to_string(),
+    )
+    .expect("ext spec");
+    for (flags, expect_read, expect_ext_echo) in [
+        (vec!["-nbt"], false, true),
+        (vec!["--no-builtin-tools"], false, true),
+        (vec!["--no-tools", "--no-builtin-tools"], false, false),
+    ] {
+        drop(std::fs::remove_file(log_path));
+        let mut argv = vec!["--provider", "faux", "--model", "faux-1", "--no-session"];
+        argv.extend(flags.iter().copied());
+        argv.extend(["-p", "check tools"]);
+        let mut cmd = root.command(&argv);
+        cmd.stdin(Stdio::null())
+            .env("OVO_TEST_FAUX_SCRIPT", script_path)
+            .env("OVO_TEST_FAUX_LOG", log_path)
+            .env("OVO_TEST_FAUX_EXTENSIONS", &ext_spec);
+        let out = cmd.output().expect("run tool flags");
+        assert!(
+            out.status.success(),
+            "{flags:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let log = std::fs::read_to_string(log_path).expect("faux log");
+        let first: serde_json::Value =
+            serde_json::from_str(log.lines().next().expect("log line")).expect("log json");
+        let tool_names: Vec<&str> = first["context"]["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|msg| {
+                msg["toolsAdded"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|t| t["name"].as_str())
+            })
+            .collect();
+        assert_eq!(
+            tool_names.contains(&"read"),
+            expect_read,
+            "{flags:?} tools={tool_names:?}"
+        );
+        assert_eq!(
+            tool_names.contains(&"ext_echo"),
+            expect_ext_echo,
+            "{flags:?} tools={tool_names:?}"
+        );
+    }
 }

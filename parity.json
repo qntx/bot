@@ -1348,12 +1348,12 @@
       "id": "HARNESS-ARGS",
       "upstream": ["packages/coding-agent/src/cli/args.ts"],
       "vectors": ["vectors/harness/args.json"],
-      "rust": ["crates/ovo-cli/src/args.rs"],
+      "rust": ["crates/ovo-cli/src/args.rs", "crates/ovo-cli/tests/cli.rs"],
       "classes": ["missing-value-error"],
       "audit": {
         "round": 1,
-        "status": "missing",
-        "issues": [285, 298, 341, 342, 343, 344]
+        "status": "partial",
+        "issues": [298]
       }
     },
     {
@@ -1431,6 +1431,76 @@
       ],
       "vectors": [],
       "rust": ["crates/ovo-cli/tests/cli.rs", "crates/ovo-ext/tests/it/registrar.rs"],
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
+    },
+    {
+      "id": "EXT-TOOL-HOOKS",
+      "upstream": [
+        "packages/coding-agent/src/core/extensions/types.ts",
+        "packages/coding-agent/src/core/extensions/runner.ts",
+        "packages/coding-agent/src/core/agent-session.ts"
+      ],
+      "vectors": [],
+      "rust": ["crates/ovo-harness/tests/it/extensions.rs"],
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
+    },
+    {
+      "id": "EXT-UI",
+      "upstream": [
+        "packages/coding-agent/src/core/extensions/types.ts",
+        "packages/coding-agent/src/core/extensions/runner.ts"
+      ],
+      "vectors": [],
+      "rust": ["crates/ovo-harness/tests/it/extensions.rs"],
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
+    },
+    {
+      "id": "EXT-SEND-MESSAGE",
+      "upstream": ["packages/coding-agent/src/core/agent-session.ts"],
+      "vectors": [],
+      "rust": ["crates/ovo-harness/tests/it/extensions.rs"],
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
+    },
+    {
+      "id": "EXT-BOUNDARY",
+      "upstream": ["packages/coding-agent/src/core/agent-session.ts"],
+      "vectors": [],
+      "rust": ["crates/ovo-harness/tests/it/extensions.rs"],
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
+    },
+    {
+      "id": "TOOL-NESTED",
+      "upstream": [
+        "packages/coding-agent/src/core/nested-tool-calls.ts",
+        "packages/coding-agent/src/core/agent-session.ts"
+      ],
+      "vectors": [],
+      "rust": ["crates/ovo-harness/tests/it/extensions.rs", "crates/ovo-rpc/tests/nested.rs"],
       "classes": [],
       "audit": {
         "round": 1,

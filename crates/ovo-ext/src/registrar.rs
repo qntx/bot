@@ -7,7 +7,7 @@ use ovo_ai::provider::BoxFuture;
 use serde_json::Value;
 
 use crate::runner::Listener;
-use crate::{CommandContext, ExtensionError, ExtensionKind, Handler, Subscription};
+use crate::{CommandContext, ExtensionError, ExtensionKind, Handler, Subscription, ToolDefinition};
 
 /// A resolved registration and its provenance.
 #[derive(Debug)]
@@ -137,7 +137,7 @@ pub type Renderer = fn(&Value) -> View;
 #[derive(Default)]
 pub(super) struct Registrations {
     pub listeners: Vec<Listener>,
-    pub tools: Vec<Contribution<Arc<dyn AgentTool>>>,
+    pub tools: Vec<Contribution<ToolDefinition>>,
     pub flags: Vec<Contribution<Flag>>,
     pub commands: Vec<Contribution<Command>>,
     pub messages: Vec<Contribution<Renderer>>,
@@ -193,11 +193,22 @@ impl Registrar {
     /// # Errors
     /// Requires a root `"type": "object"` constraint on tool arguments.
     pub fn register_tool(&mut self, tool: Arc<dyn AgentTool>) -> Result<(), ExtensionError> {
-        let declaration = tool.tool();
+        self.register_tool_definition(ToolDefinition::from_agent_tool(tool))
+    }
+
+    /// Register a callable tool with extension metadata and loadout hooks.
+    ///
+    /// # Errors
+    /// Requires a root `"type": "object"` constraint on tool arguments.
+    pub fn register_tool_definition(
+        &mut self,
+        definition: ToolDefinition,
+    ) -> Result<(), ExtensionError> {
+        let declaration = definition.tool.tool();
         if declaration.parameters.get("type").and_then(Value::as_str) != Some("object") {
             return Err(ExtensionError::InvalidSchema);
         }
-        let item = self.named(declaration.name.clone(), tool);
+        let item = self.named(declaration.name.clone(), definition);
         insert(&mut self.batch.tools, item);
         Ok(())
     }

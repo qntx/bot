@@ -1149,7 +1149,7 @@ pub(super) async fn run_case(case: &Value) -> usize {
         options.tools = if create.get("noTools").and_then(Value::as_str) == Some("all") {
             ToolsOption::None
         } else if create.get("tools").is_some() {
-            parse_tools_option(Some(strings(create, "tools")), false).expect("tools")
+            parse_tools_option(Some(strings(create, "tools")), false, false).expect("tools")
         } else {
             ToolsOption::Default
         };

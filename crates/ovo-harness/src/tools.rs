@@ -4,6 +4,7 @@
 // Ported from earendil-works/pi packages/coding-agent/src/core/tools/index.ts (MIT).
 //! Built-in tool registry, selection, modifiers, and transcript restore.
 
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use ovo_agent::AgentTool;
@@ -15,7 +16,7 @@ use ovo_tools::{
 };
 use serde_json::Value;
 
-/// Tool selection option (`--tools` / `--no-tools`).
+/// Tool selection option (`--tools` / `--no-tools` / `--no-builtin-tools`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ToolsOption {
@@ -26,6 +27,10 @@ pub enum ToolsOption {
     Allow(Vec<String>),
     /// Only `+name`/`-name` modifiers change the default list.
     Modify(Vec<String>),
+    /// Disable built-in default tools while keeping contributed extension tools active.
+    NoBuiltin,
+    /// Apply `+name`/`-name` modifiers against an empty built-in base.
+    NoBuiltinModify(Vec<String>),
     /// No tools (`--no-tools`).
     None,
 }
@@ -39,20 +44,25 @@ pub enum ToolListError {
     Message(String),
 }
 
-/// Build a typed tools option from CLI-style entries. `None` means
-/// `--no-tools`; `None` entries mean the default.
+/// Build a typed tools option from CLI-style entries. `no_tools`
+/// overrides both `entries` and `no_builtin_tools`.
 ///
 /// # Errors
 /// Returns [`ToolListError`] for invalid modifier use.
 pub fn parse_tools_option(
     entries: Option<Vec<String>>,
     no_tools: bool,
+    no_builtin_tools: bool,
 ) -> Result<ToolsOption, ToolListError> {
     if no_tools {
         return Ok(ToolsOption::None);
     }
     let Some(entries) = entries else {
-        return Ok(ToolsOption::Default);
+        return Ok(if no_builtin_tools {
+            ToolsOption::NoBuiltin
+        } else {
+            ToolsOption::Default
+        });
     };
     if let Some(error) = ovo_config::settings::tool_list_error(&entries) {
         return Err(ToolListError::Message(error));
@@ -61,7 +71,11 @@ pub fn parse_tools_option(
         .iter()
         .any(|entry| ovo_config::settings::is_tool_modifier(entry))
     {
-        Ok(ToolsOption::Modify(entries))
+        Ok(if no_builtin_tools {
+            ToolsOption::NoBuiltinModify(entries)
+        } else {
+            ToolsOption::Modify(entries)
+        })
     } else {
         Ok(ToolsOption::Allow(entries))
     }
@@ -130,7 +144,7 @@ pub fn selected_tool_names(
     );
     match option {
         ToolsOption::Default => Ok(base),
-        ToolsOption::None => Ok(Vec::new()),
+        ToolsOption::NoBuiltin | ToolsOption::None => Ok(Vec::new()),
         ToolsOption::Allow(entries) => {
             if let Some(error) = ovo_config::settings::tool_list_error(entries) {
                 return Err(ToolListError::Message(error));
@@ -142,6 +156,12 @@ pub fn selected_tool_names(
                 return Err(ToolListError::Message(error));
             }
             Ok(ovo_config::settings::apply_tool_modifiers(&base, entries))
+        }
+        ToolsOption::NoBuiltinModify(entries) => {
+            if let Some(error) = ovo_config::settings::tool_list_error(entries) {
+                return Err(ToolListError::Message(error));
+            }
+            Ok(ovo_config::settings::apply_tool_modifiers(&[], entries))
         }
     }
 }
@@ -157,16 +177,20 @@ pub const fn uses_default_tools(option: &ToolsOption) -> bool {
 #[must_use]
 pub fn default_tool_modifiers(option: &ToolsOption) -> Vec<String> {
     match option {
-        ToolsOption::Modify(entries) => entries.clone(),
+        ToolsOption::Modify(entries) | ToolsOption::NoBuiltinModify(entries) => entries.clone(),
         _ => Vec::new(),
     }
 }
 
 /// Registry of the eight built-in tools in upstream order
 /// (`createAllToolDefinitions`: read, bash, powershell, edit, write, grep,
-/// find, ls).
+/// find, ls) plus extension-contributed tools.
 pub struct ToolRegistry {
     tools: Vec<Arc<dyn AgentTool>>,
+    extension_names: Vec<String>,
+    exposures: BTreeMap<String, ovo_ext::ToolExposure>,
+    default_active: BTreeMap<String, bool>,
+    prepare_hooks: BTreeMap<String, ovo_ext::PrepareLoadoutFn>,
     snippets: Vec<(String, String)>,
     guidelines: Vec<(String, Vec<String>)>,
 }
@@ -279,9 +303,133 @@ impl ToolRegistry {
                 Arc::new(find),
                 Arc::new(ls),
             ],
+            extension_names: Vec::new(),
+            exposures: BTreeMap::new(),
+            default_active: BTreeMap::new(),
+            prepare_hooks: BTreeMap::new(),
             snippets,
             guidelines,
         }
+    }
+
+    /// Overlay an extension tool definition. Same-name tools override built-ins silently.
+    pub fn insert_extension_tool(
+        &mut self,
+        definition: &ovo_ext::ToolDefinition,
+        bridged: Arc<dyn AgentTool>,
+    ) {
+        let name = bridged.tool().name.clone();
+        if let Some(slot) = self.tools.iter_mut().find(|old| old.tool().name == name) {
+            *slot = bridged;
+        } else {
+            self.tools.push(bridged);
+        }
+        if !self.extension_names.contains(&name) {
+            self.extension_names.push(name.clone());
+        }
+        self.exposures.insert(name.clone(), definition.exposure);
+        self.default_active
+            .insert(name.clone(), definition.default_active);
+        if let Some(hook) = &definition.prepare_loadout {
+            self.prepare_hooks.insert(name.clone(), Arc::clone(hook));
+        } else {
+            self.prepare_hooks.remove(&name);
+        }
+        self.snippets.retain(|(existing, _)| existing != &name);
+        if let Some(snippet) = definition
+            .prompt_snippet
+            .as_deref()
+            .and_then(normalize_snippet)
+        {
+            self.snippets.push((name.clone(), snippet));
+        }
+        self.guidelines.retain(|(existing, _)| existing != &name);
+        let guidelines = normalize_guidelines(&definition.prompt_guidelines);
+        if !guidelines.is_empty() {
+            self.guidelines.push((name, guidelines));
+        }
+    }
+
+    /// Extension-contributed tool names in registration order.
+    #[must_use]
+    pub fn extension_names(&self) -> &[String] {
+        &self.extension_names
+    }
+
+    /// Declared exposure for `name`, defaulting to [`ovo_ext::ToolExposure::Direct`].
+    #[must_use]
+    pub fn exposure(&self, name: &str) -> ovo_ext::ToolExposure {
+        self.exposures
+            .get(name)
+            .copied()
+            .unwrap_or(ovo_ext::ToolExposure::Direct)
+    }
+
+    /// Whether activating `name` declares it directly to the model (`Direct` or `ModelOnly`).
+    #[must_use]
+    pub fn is_declarable(&self, name: &str) -> bool {
+        matches!(
+            self.exposure(name),
+            ovo_ext::ToolExposure::Direct | ovo_ext::ToolExposure::ModelOnly
+        )
+    }
+
+    /// Whether registering `name` automatically activates it for model declarations.
+    #[must_use]
+    pub fn is_activated_on_registration(&self, name: &str) -> bool {
+        self.is_declarable(name) && self.default_active.get(name).copied().unwrap_or(true)
+    }
+
+    /// Shape model-facing tool declarations through active `prepare_loadout` hooks
+    /// and omit non-declarable or hook-hidden declarations.
+    #[must_use]
+    pub fn apply_prepare_loadout(&self, tools: Vec<Arc<dyn AgentTool>>) -> Vec<Arc<dyn AgentTool>> {
+        let mut descriptions = BTreeMap::<String, String>::new();
+        let mut hidden = HashSet::<String>::new();
+        for tool in &tools {
+            let name = &tool.tool().name;
+            if !self.is_declarable(name) {
+                hidden.insert(name.clone());
+            }
+        }
+        let loadout: Vec<ovo_ext::LoadoutTool> = tools
+            .iter()
+            .map(|tool| {
+                let decl = tool.tool();
+                ovo_ext::LoadoutTool {
+                    name: decl.name.clone(),
+                    description: decl.description.clone(),
+                    exposure: self.exposure(&decl.name),
+                }
+            })
+            .collect();
+        for tool in &tools {
+            let name = &tool.tool().name;
+            let Some(hook) = self.prepare_hooks.get(name) else {
+                continue;
+            };
+            let update = hook(&loadout);
+            descriptions.extend(update.descriptions);
+            hidden.extend(update.hidden_declarations);
+        }
+        tools
+            .into_iter()
+            .filter(|tool| !hidden.contains(&tool.tool().name))
+            .map(|tool| {
+                let name = &tool.tool().name;
+                if let Some(description) = descriptions.get(name) {
+                    let mut declared = tool.tool().clone();
+                    declared.description.clone_from(description);
+                    let adapter: Arc<dyn AgentTool> = Arc::new(DeclaredToolAdapter {
+                        inner: tool,
+                        declared,
+                    });
+                    adapter
+                } else {
+                    tool
+                }
+            })
+            .collect()
     }
 
     /// Registered names in registry order.
@@ -327,7 +475,11 @@ impl ToolRegistry {
     ) -> Vec<Arc<dyn AgentTool>> {
         let mut names = retained_exact_names(current, requested);
         self.append_exact_names(requested, &mut names);
-        names.iter().filter_map(|name| self.get(name)).collect()
+        names
+            .iter()
+            .filter(|name| self.is_declarable(name))
+            .filter_map(|name| self.get(name))
+            .collect()
     }
 
     /// The registry-order additions an explicit `--tools` allowlist
@@ -344,7 +496,10 @@ impl ToolRegistry {
         self.names()
             .into_iter()
             .filter(|registered| {
-                allowed(registered) && !excluded(registered) && !requested.contains(registered)
+                allowed(registered)
+                    && self.is_declarable(registered)
+                    && !excluded(registered)
+                    && !requested.contains(registered)
             })
             .collect()
     }
@@ -355,6 +510,40 @@ impl ToolRegistry {
                 names.push(entry.clone());
             }
         }
+    }
+}
+
+struct DeclaredToolAdapter {
+    inner: Arc<dyn AgentTool>,
+    declared: ovo_ai::types::tool::Tool,
+}
+
+impl AgentTool for DeclaredToolAdapter {
+    fn tool(&self) -> &ovo_ai::types::tool::Tool {
+        &self.declared
+    }
+
+    fn label(&self) -> &str {
+        self.inner.label()
+    }
+
+    fn execution_mode(&self) -> Option<ovo_agent::ToolExecutionMode> {
+        self.inner.execution_mode()
+    }
+
+    fn output_schema(&self) -> Option<&serde_json::Map<String, Value>> {
+        self.inner.output_schema()
+    }
+
+    fn prepare_arguments(
+        &self,
+        arguments: serde_json::Map<String, Value>,
+    ) -> serde_json::Map<String, Value> {
+        self.inner.prepare_arguments(arguments)
+    }
+
+    fn execute(&self, call: ovo_agent::ToolCallRequest) -> ovo_agent::ToolRun {
+        self.inner.execute(call)
     }
 }
 
@@ -414,27 +603,38 @@ mod tests {
 
     #[test]
     fn parse_tools_option_classifies_defaults_allow_modify_none_and_errors() {
-        assert_eq!(parse_tools_option(None, false), Ok(ToolsOption::Default));
         assert_eq!(
-            parse_tools_option(Some(owned(&["read"])), true),
+            parse_tools_option(None, false, false),
+            Ok(ToolsOption::Default)
+        );
+        assert_eq!(
+            parse_tools_option(None, false, true),
+            Ok(ToolsOption::NoBuiltin)
+        );
+        assert_eq!(
+            parse_tools_option(Some(owned(&["read"])), true, true),
             Ok(ToolsOption::None)
         );
         assert_eq!(
-            parse_tools_option(Some(owned(&["read", "mcp_*"])), false),
+            parse_tools_option(Some(owned(&["read", "mcp_*"])), false, false),
             Ok(ToolsOption::Allow(owned(&["read", "mcp_*"])))
         );
         assert_eq!(
-            parse_tools_option(Some(owned(&["+write", "-bash"])), false),
+            parse_tools_option(Some(owned(&["+write", "-bash"])), false, false),
             Ok(ToolsOption::Modify(owned(&["+write", "-bash"])))
         );
         assert_eq!(
-            parse_tools_option(Some(owned(&["read", "+bash"])), false),
+            parse_tools_option(Some(owned(&["+ext"])), false, true),
+            Ok(ToolsOption::NoBuiltinModify(owned(&["+ext"])))
+        );
+        assert_eq!(
+            parse_tools_option(Some(owned(&["read", "+bash"])), false, false),
             Err(ToolListError::Message(String::from(
                 "tool names cannot be mixed with +name or -name entries"
             )))
         );
         assert_eq!(
-            parse_tools_option(Some(owned(&["+re*"])), false),
+            parse_tools_option(Some(owned(&["+re*"])), false, false),
             Err(ToolListError::Message(String::from(
                 "+name and -name entries take exact tool names, not patterns: +re*"
             )))

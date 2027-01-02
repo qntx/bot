@@ -311,6 +311,36 @@ struct TestExtensionSpec {
     kind: TestExtensionKind,
     #[serde(default)]
     flags: Vec<TestFlagSpec>,
+    #[serde(default)]
+    tools: Vec<TestToolSpec>,
+}
+
+#[derive(Clone, serde::Deserialize)]
+struct TestToolSpec {
+    name: String,
+    #[serde(default)]
+    description: String,
+}
+
+struct TestEchoTool {
+    tool: ovo_ai::types::tool::Tool,
+}
+
+impl ovo_agent::AgentTool for TestEchoTool {
+    fn tool(&self) -> &ovo_ai::types::tool::Tool {
+        &self.tool
+    }
+
+    fn label(&self) -> &str {
+        &self.tool.name
+    }
+
+    fn execute(&self, call: ovo_agent::ToolCallRequest) -> ovo_agent::ToolRun {
+        let text = call.params.to_string();
+        Box::pin(futures::stream::once(async move {
+            ovo_agent::ToolRunEvent::Finished(Ok(ovo_agent::AgentToolResult::text(text)))
+        }))
+    }
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -335,6 +365,7 @@ struct TestFlagExtension {
     id: String,
     kind: ovo_ext::ExtensionKind,
     flags: Vec<TestFlagSpec>,
+    tools: Vec<TestToolSpec>,
     log: Option<std::path::PathBuf>,
 }
 
@@ -377,6 +408,19 @@ impl TestFlagExtension {
                 description: spec.description.clone(),
                 kind,
             })?;
+        }
+        for spec in &self.tools {
+            let mut parameters = serde_json::Map::new();
+            parameters.insert("type".to_owned(), serde_json::json!("object"));
+            parameters.insert("properties".to_owned(), serde_json::json!({}));
+            r.register_tool(Arc::new(TestEchoTool {
+                tool: ovo_ai::types::tool::Tool {
+                    name: spec.name.clone(),
+                    description: spec.description.clone(),
+                    parameters,
+                    constrained_sampling: None,
+                },
+            }))?;
         }
         if let Some(log) = self.log.clone() {
             let owner = self.id.clone();
@@ -438,6 +482,7 @@ pub(crate) fn extensions_from_env() -> Result<Vec<Arc<dyn ovo_ext::Extension>>, 
                 id: ext.id,
                 kind,
                 flags: ext.flags,
+                tools: ext.tools,
                 log: spec.log.clone(),
             });
             ext

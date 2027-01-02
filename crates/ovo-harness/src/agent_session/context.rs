@@ -50,9 +50,15 @@ pub(crate) struct TransitionRequest {
     pub(crate) reply: oneshot::Sender<Result<TransitionResult, ExtensionError>>,
 }
 
-struct SessionHostContext {
+pub(super) struct SessionHostContext {
     session: Weak<AgentSession>,
     gate: ContextGate,
+}
+
+impl SessionHostContext {
+    pub(super) const fn new(session: Weak<AgentSession>, gate: ContextGate) -> Self {
+        Self { session, gate }
+    }
 }
 
 enum IdleWait {
@@ -357,6 +363,85 @@ impl HostContext for SessionHostContext {
             let session = self.live_session()?;
             Ok(session.extensions().flag(&name).cloned())
         })
+    }
+
+    fn replace_tools(
+        &self,
+        owner: String,
+        tools: Vec<ovo_ext::ToolDefinition>,
+    ) -> BoxFuture<'_, Result<(), ExtensionError>> {
+        Box::pin(async move {
+            let session = self.live_session()?;
+            session
+                .replace_dynamic_tools(&owner, tools)
+                .map_err(|_| ExtensionError::Failed)
+        })
+    }
+
+    fn set_active_tools(&self, names: Vec<String>) -> BoxFuture<'_, Result<(), ExtensionError>> {
+        Box::pin(async move {
+            let session = self.live_session()?;
+            session.set_active_tool_names(&names);
+            Ok(())
+        })
+    }
+
+    fn all_tools(&self) -> BoxFuture<'_, Result<Vec<String>, ExtensionError>> {
+        Box::pin(async move {
+            let session = self.live_session()?;
+            Ok(session.registry().names())
+        })
+    }
+
+    fn send_message(
+        &self,
+        message: ovo_ext::CustomMessageDraft,
+        options: ovo_ext::SendOptions,
+    ) -> BoxFuture<'_, Result<(), ExtensionError>> {
+        Box::pin(async move {
+            let session = self.live_session()?;
+            session
+                .send_message(message, options)
+                .await
+                .map_err(|error| match error {
+                    super::PromptError::Persist(w) => map_write_error(&w),
+                    _ => ExtensionError::Failed,
+                })
+        })
+    }
+
+    fn send_user_message(
+        &self,
+        text: String,
+        images: Vec<ovo_ai::types::content::ImageContent>,
+        options: ovo_ext::SendUserOptions,
+    ) -> BoxFuture<'_, Result<(), ExtensionError>> {
+        Box::pin(async move {
+            let session = self.live_session()?;
+            let outcome = session
+                .send_user_message(text, images, options)
+                .await
+                .map_err(|error| match error {
+                    super::PromptError::Persist(w) => map_write_error(&w),
+                    _ => ExtensionError::Failed,
+                })?;
+            match outcome {
+                super::PromptOutcome::Started(run) => {
+                    run.outcome().await.map_err(|error| match error {
+                        super::PromptError::Persist(w) => map_write_error(&w),
+                        _ => ExtensionError::Failed,
+                    })
+                }
+                super::PromptOutcome::Queued { .. } | super::PromptOutcome::Handled => Ok(()),
+            }
+        })
+    }
+
+    fn ui(&self) -> Arc<dyn ovo_ext::ExtensionUi> {
+        let Ok(session) = self.live_session() else {
+            return Arc::new(ovo_ext::NoopUi);
+        };
+        Arc::clone(&session.ui)
     }
 }
 

@@ -209,6 +209,20 @@ const assistant = shape<Wire.JsonAssistantSnapshot>({
   durationMs: optional(count),
   thinkingLevel: optional(level),
 });
+const nestedCalls = shape<Wire.NestedToolCalls>({
+  complete: bool,
+  calls: list(
+    shape({
+      id: string,
+      name: string,
+      arguments: optional(record),
+      argumentsBytes: optional(count),
+      status: oneOf("ok", "error", "unfinished"),
+      durationMs: optional(count),
+      error: optional(string),
+    }),
+  ),
+});
 const toolResult = shape<Wire.JsonToolResultMessage>({
   role: oneOf("toolResult"),
   toolCallId: string,
@@ -219,22 +233,7 @@ const toolResult = shape<Wire.JsonToolResultMessage>({
   isError: bool,
   timestamp: integer,
   durationMs: optional(count),
-  nestedCalls: optional(
-    shape<Wire.NestedToolCalls>({
-      complete: bool,
-      calls: list(
-        shape({
-          id: string,
-          name: string,
-          arguments: optional(record),
-          argumentsBytes: optional(count),
-          status: oneOf("ok", "error", "unfinished"),
-          durationMs: optional(count),
-          error: optional(string),
-        }),
-      ),
-    }),
-  ),
+  nestedCalls: optional(nestedCalls),
 });
 const sampling = tagged<Wire.ConstrainedSamplingConfig>({
   json_schema: shape({ strict: oneOf("prefer", "require") }),
@@ -301,9 +300,10 @@ const result = shape<Wire.AgentToolResult>({
   usage: optional(usage),
   isError: optional(bool),
   terminate: optional(bool),
+  nestedCalls: optional(nestedCalls),
 });
 const retry = { attempt, maxAttempts: attempt, errorMessage: string };
-const tool = { toolCallId: string, toolName: string };
+const tool = { toolCallId: string, toolName: string, parentToolCallId: either(absent, string) };
 const queue = { steering: list(string), followUp: list(string) };
 const event = tagged<Wire.JsonSessionEvent>({
   agent_start: payload({}),

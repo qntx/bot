@@ -572,6 +572,82 @@ impl AgentHooks for Hooks {
         })
     }
 
+    fn before_tool_call<'a>(
+        &'a self,
+        ctx: ovo_agent::BeforeToolCallContext<'a>,
+        _signal: &'a CancellationToken,
+    ) -> BoxFuture<'a, Option<ovo_agent::BeforeToolCallResult>> {
+        Box::pin(async move {
+            let event = ovo_ext::ToolCallEvent {
+                tool_name: ctx.tool_call.name.clone(),
+                tool_call_id: ctx.tool_call.id.clone(),
+                parent_tool_call_id: None,
+                input: ctx.args.clone(),
+            };
+            match self
+                .shared
+                .extensions
+                .current()
+                .before_tool_call(event)
+                .await
+            {
+                Ok(ovo_ext::ToolCallDecision::Allow) => None,
+                Ok(ovo_ext::ToolCallDecision::Mutate(next)) => {
+                    *ctx.args = next;
+                    None
+                }
+                Ok(ovo_ext::ToolCallDecision::Block { reason, terminate }) => {
+                    let mut result = ovo_agent::BeforeToolCallResult::new();
+                    result.block = true;
+                    result.reason = reason;
+                    result.terminate = terminate;
+                    Some(result)
+                }
+                Err(error) => {
+                    let mut result = ovo_agent::BeforeToolCallResult::new();
+                    result.block = true;
+                    result.reason = Some(format!("Extension failed, blocking execution: {error}"));
+                    Some(result)
+                }
+            }
+        })
+    }
+
+    fn after_tool_call<'a>(
+        &'a self,
+        ctx: ovo_agent::AfterToolCallContext<'a>,
+        _signal: &'a CancellationToken,
+    ) -> BoxFuture<'a, Option<ovo_agent::AfterToolCallResult>> {
+        Box::pin(async move {
+            let event = ovo_ext::ToolResultEvent {
+                tool_call_id: ctx.tool_call.id.clone(),
+                parent_tool_call_id: None,
+                tool_name: ctx.tool_call.name.clone(),
+                input: ctx.args.clone(),
+                content: ctx.result.content.clone(),
+                details: ctx.result.details.clone(),
+                structured_content: ctx.result.structured_content.clone(),
+                is_error: ctx.is_error,
+                usage: ctx.result.usage,
+                terminate: ctx.result.terminate,
+            };
+            let edit = self
+                .shared
+                .extensions
+                .current()
+                .after_tool_call(event)
+                .await?;
+            let mut result = ovo_agent::AfterToolCallResult::new();
+            result.content = edit.content;
+            result.details = edit.details;
+            result.structured_content = edit.structured_content;
+            result.is_error = edit.is_error;
+            result.usage = edit.usage;
+            result.terminate = edit.terminate;
+            Some(result)
+        })
+    }
+
     fn convert_to_llm<'a>(
         &'a self,
         messages: &'a [AgentMessage],
@@ -583,6 +659,27 @@ impl AgentHooks for Hooks {
             } else {
                 converted
             }
+        })
+    }
+
+    fn finish_turn<'a>(
+        &'a self,
+        turn: AgentTurnContext<'a>,
+        _signal: &'a CancellationToken,
+    ) -> BoxFuture<'a, Option<ovo_agent::AgentTurnDecision>> {
+        Box::pin(async move {
+            let outcome = super::boundary::run_turn_end_boundary(&self.shared, &turn).await;
+            if outcome == super::boundary::TurnEndOutcome::End {
+                return Some(ovo_agent::AgentTurnDecision::End);
+            }
+            if super::AgentSession::flush_pending_custom_messages(&self.shared)
+                .await
+                .is_err()
+            {
+                return Some(ovo_agent::AgentTurnDecision::End);
+            }
+            (outcome == super::boundary::TurnEndOutcome::Continue)
+                .then_some(ovo_agent::AgentTurnDecision::Continue)
         })
     }
 

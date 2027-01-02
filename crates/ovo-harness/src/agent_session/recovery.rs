@@ -308,7 +308,9 @@ enum BashProjection {
 enum Next {
     Run(ovo_agent::RunHandle),
     Append(Vec<AgentMessage>),
+    FlushCustom,
     Refresh,
+    BeforeSettle { has_error: bool },
     Settled,
 }
 
@@ -317,6 +319,7 @@ fn advance(
     agent: &Agent,
     decision: &mut Result<PostRun, PromptError>,
     projection: &mut BashProjection,
+    before_settle_done: bool,
 ) -> Next {
     let mut state = shared.lock();
     let aborted = state.run_token.is_cancelled();
@@ -336,6 +339,12 @@ fn advance(
     }
     if shared.writer.persist_error().is_none()
         && !matches!(decision, Err(PromptError::Persist(_)))
+        && !state.pending_custom_messages.is_empty()
+    {
+        return Next::FlushCustom;
+    }
+    if shared.writer.persist_error().is_none()
+        && !matches!(decision, Err(PromptError::Persist(_)))
         && !state.pending_bash_messages.is_empty()
     {
         return Next::Append(std::mem::take(&mut state.pending_bash_messages));
@@ -344,6 +353,22 @@ fn advance(
         BashProjection::NeedsRead => return Next::Refresh,
         BashProjection::Ready(messages) => agent.replace_messages(std::mem::take(messages)),
         BashProjection::Unchanged => {}
+    }
+    if !aborted
+        && !before_settle_done
+        && shared.writer.persist_error().is_none()
+        && !matches!(decision, Err(PromptError::Persist(_)))
+        && shared
+            .extensions
+            .current()
+            .has_agent_before_settle_handlers()
+    {
+        let has_error = decision.is_err()
+            || state
+                .run_last_assistant
+                .as_ref()
+                .is_some_and(|a| a.stop_reason == StopReason::Error);
+        return Next::BeforeSettle { has_error };
     }
     if let Some(error) = shared.writer.persist_error() {
         state.note_writer_poison();
@@ -383,14 +408,28 @@ pub(super) async fn post_run_loop(
         let mut decision = post_run_step(&agent, &shared, &mut handle)
             .await
             .map_err(PromptError::Settings);
+        let mut before_settle_done = false;
         loop {
-            match advance(&shared, &agent, &mut decision, &mut projection) {
+            match advance(
+                &shared,
+                &agent,
+                &mut decision,
+                &mut projection,
+                before_settle_done,
+            ) {
                 Next::Run(next) => {
                     handle = next;
                     continue 'runs;
                 }
                 Next::Append(batch) => {
                     decision = bash::append_bash_messages(&shared, batch)
+                        .await
+                        .map_err(PromptError::Persist)
+                        .and(decision);
+                    projection = BashProjection::NeedsRead;
+                }
+                Next::FlushCustom => {
+                    decision = super::AgentSession::flush_pending_custom_messages(&shared)
                         .await
                         .map_err(PromptError::Persist)
                         .and(decision);
@@ -405,6 +444,10 @@ pub(super) async fn post_run_loop(
                         .await
                         .map_or(BashProjection::Unchanged, BashProjection::Ready);
                 }
+                Next::BeforeSettle { has_error } => {
+                    apply_before_settle(&shared, has_error, &mut decision, &mut before_settle_done)
+                        .await;
+                }
                 Next::Settled => break 'runs decision.map(|_| ()),
             }
         }
@@ -414,6 +457,27 @@ pub(super) async fn post_run_loop(
         reason = "the prompt stream may be dropped before outcome() is awaited"
     )]
     let _ = outcome.send(result);
+}
+
+async fn apply_before_settle(
+    shared: &Arc<Shared>,
+    has_error: bool,
+    decision: &mut Result<PostRun, PromptError>,
+    before_settle_done: &mut bool,
+) {
+    match super::boundary::run_before_settle_boundary(shared, has_error).await {
+        super::boundary::BeforeSettleOutcome::Continue => {
+            *decision = Ok(PostRun::Continue);
+            *before_settle_done = false;
+        }
+        super::boundary::BeforeSettleOutcome::Stop => {
+            *before_settle_done = true;
+        }
+        super::boundary::BeforeSettleOutcome::Failed(error) => {
+            *decision = Err(error);
+            *before_settle_done = true;
+        }
+    }
 }
 
 async fn after_compaction(

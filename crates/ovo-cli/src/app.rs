@@ -378,11 +378,54 @@ async fn validate_terminal_flags(unknown_flags: &[ovo_ext::PendingFlag]) -> Resu
     Ok(true)
 }
 
+fn validate_session_flags(args: &Args) -> Result<(), RunError> {
+    if args.fork.is_some() {
+        let mut conflicts = Vec::new();
+        if args.session.is_some() {
+            conflicts.push("--session");
+        }
+        if args.continue_ {
+            conflicts.push("--continue");
+        }
+        if args.no_session {
+            conflicts.push("--no-session");
+        }
+        if !conflicts.is_empty() {
+            return Err(fatal(format!(
+                "--fork cannot be combined with {}",
+                conflicts.join(", ")
+            )));
+        }
+    }
+    if args.session_id.is_some() {
+        let mut conflicts = Vec::new();
+        if args.session.is_some() {
+            conflicts.push("--session");
+        }
+        if args.continue_ {
+            conflicts.push("--continue");
+        }
+        if !conflicts.is_empty() {
+            return Err(fatal(format!(
+                "--session-id cannot be combined with {}",
+                conflicts.join(", ")
+            )));
+        }
+    }
+    if let Some(name) = &args.name
+        && js_trim(name).is_empty()
+    {
+        return Err(fatal("--name requires a non-empty value"));
+    }
+    Ok(())
+}
+
 async fn run_session(
     args: &Args,
     agent: &ovo_config::AgentDir,
     cwd: &Path,
 ) -> Result<ExitCode, RunError> {
+    validate_session_flags(args)?;
     let input = if args.mode == Some(Mode::Rpc) {
         if !args.file_args.is_empty() {
             return Err(fatal("@file arguments are not supported in RPC mode"));
@@ -650,12 +693,18 @@ fn host_options(
         Some(Mode::Text) | None => ovo_host::Mode::Print,
     };
     options.session.directory.clone_from(&args.session_dir);
+    options.session.session_id.clone_from(&args.session_id);
+    options.session.name.clone_from(&args.name);
     options.session.mode = if args.no_session {
         ovo_host::SessionMode::InMemory
+    } else if let Some(fork) = &args.fork {
+        ovo_host::SessionMode::Fork(fork.clone())
     } else if let Some(session) = &args.session {
         ovo_host::SessionMode::Open(session.clone())
     } else if args.continue_ {
         ovo_host::SessionMode::Continue
+    } else if let Some(session_id) = &args.session_id {
+        ovo_host::SessionMode::ExactId(session_id.clone())
     } else {
         ovo_host::SessionMode::Create
     };
@@ -669,6 +718,7 @@ fn host_options(
         .clone_from(&args.models_patterns);
     options.tools.entries.clone_from(&args.tools);
     options.tools.none = args.no_tools;
+    options.tools.no_builtin = args.no_builtin_tools;
     options.tools.exclude = args.exclude_tools.clone().unwrap_or_default();
     options.resources.no_context_files = args.no_context_files;
     options
