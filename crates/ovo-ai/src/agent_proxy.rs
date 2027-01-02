@@ -98,6 +98,15 @@ async fn run(
     let mut redactor =
         CredentialRedactor::from_headers([("authorization", authorization.as_str())]);
     sender.bind_credentials(redactor.clone());
+    // Stamp timestamp after AssistantStream::spawn creates the accumulator so
+    // created_wall never ticks ahead of message.timestamp across a 1 ms boundary.
+    if sender
+        .metadata(Metadata::Timestamp(wall_ms()))
+        .await
+        .is_err()
+    {
+        return;
+    }
     let tail_limit = options
         .auth_token
         .expose_secret()
