@@ -240,6 +240,11 @@ async fn wiremock_capture(status: u16, body: String) -> Capture {
     capture(stream).await
 }
 
+async fn wiremock_capture_marker_free(status: u16, body: String, marker: &str) -> Capture {
+    let (stream, _server) = wiremock_stream(status, body, marker).await;
+    capture_marker_free(stream, marker).await
+}
+
 async fn wiremock_message(status: u16, body: String) -> AssistantMessage {
     wiremock_capture(status, body).await.message
 }
@@ -960,8 +965,7 @@ async fn assert_redacts_split_json_escapes(marker: &str) {
             line(&format!(r#"{{"type":"{end_kind}","contentIndex":0}}"#)),
             done_line("stop")
         );
-        let (stream, _) = wiremock_stream(200, body, marker).await;
-        let capture = capture_marker_free(stream, marker).await;
+        let capture = wiremock_capture_marker_free(200, body, marker).await;
         let field = if delta_kind == "text_delta" {
             "text"
         } else {
@@ -994,8 +998,7 @@ async fn assert_rejects_numeric_token_echoes() {
         )],
     ] {
         let body = format!("{start}\n{tool}\n{}\n{}", parts.join("\n"), done_line("toolUse"));
-        let (stream, _) = wiremock_stream(200, body, digit_token).await;
-        let capture = capture_marker_free(stream, digit_token).await;
+        let capture = wiremock_capture_marker_free(200, body, digit_token).await;
         assert_eq!(
             capture.message.stop_reason,
             ovo_ai::types::content::StopReason::Error,
@@ -1036,8 +1039,7 @@ async fn agent_proxy_clean_delta_boundaries() {
         line(r#"{"type":"thinking_end","contentIndex":0}"#),
         done_line("stop")
     );
-    let (stream, _) = wiremock_stream(200, body, marker).await;
-    let capture = capture_marker_free(stream, marker).await;
+    let capture = wiremock_capture_marker_free(200, body, marker).await;
     let thinking_deltas: Vec<&str> = capture
         .events
         .iter()
@@ -1060,8 +1062,7 @@ async fn agent_proxy_clean_delta_boundaries() {
         line(r#"{"type":"text_end","contentIndex":0}"#),
         done_line("stop")
     );
-    let (text_stream, _) = wiremock_stream(200, text_body, marker).await;
-    let text_capture = capture_marker_free(text_stream, marker).await;
+    let text_capture = wiremock_capture_marker_free(200, text_body, marker).await;
     let text_deltas: Vec<&str> = text_capture
         .events
         .iter()
@@ -1081,8 +1082,7 @@ async fn agent_proxy_clean_delta_boundaries() {
         line(r#"{"type":"thinking_start","contentIndex":0}"#),
         line(r#"{"type":"thinking_delta","contentIndex":0,"delta":"thinking"}"#)
     );
-    let (eof_stream, _) = wiremock_stream(200, eof_body, marker).await;
-    let eof_capture = capture_marker_free(eof_stream, marker).await;
+    let eof_capture = wiremock_capture_marker_free(200, eof_body, marker).await;
     assert_eq!(
         eof_capture.message.error_message.as_deref(),
         Some(PREMATURE_EOF)
