@@ -1,0 +1,57 @@
+name: SDK Package
+
+on:
+  workflow_call:
+    inputs:
+      dry-run:
+        description: "Publish with npm publish --dry-run instead of OIDC provenance publish."
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      package: ${{ steps.pack.outputs.package }}
+      version: ${{ steps.pack.outputs.version }}
+      artifact: ${{ steps.pack.outputs.artifact }}
+      node-version: ${{ steps.pack.outputs.node-version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: pack
+        uses: qntx/workflows/actions/pack-npm@17df48621f924b8405a6b105e1cbe335563f37b6
+        with:
+          install-directory: "."
+          working-directory: "packages/ovo"
+          package-manager: "bun"
+      - name: Verify packed SDK tarball offline
+        run: |
+          bun run --cwd packages/ovo check:pkg
+          bunx vp test run scripts/release/sdk.test.ts
+          node --test scripts/release/sdk.integration.ts
+
+  publish:
+    needs: pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: qntx/workflows/actions/publish-npm@17df48621f924b8405a6b105e1cbe335563f37b6
+        with:
+          artifact: ${{ needs.pack.outputs.artifact }}
+          package: ${{ needs.pack.outputs.package }}
+          version: ${{ needs.pack.outputs.version }}
+          node-version: ${{ needs.pack.outputs.node-version }}
+          access: "public"
+          dry-run: ${{ inputs.dry-run }}

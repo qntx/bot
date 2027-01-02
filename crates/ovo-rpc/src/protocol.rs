@@ -83,7 +83,7 @@ impl Input {
 }
 
 enum RpcCommand {
-    ExportHtml,
+    ExportHtml(Option<PathBuf>),
     SetSessionName(String),
     Prompt(Input, Option<StreamingBehavior>),
     Steer(Input),
@@ -151,8 +151,9 @@ impl RpcCommand {
                 Self::SetSessionName(trimmed.to_owned())
             }
             "export_html" => {
-                optional_text(name, fields.remove("outputPath"))?;
-                Self::ExportHtml
+                let output_path =
+                    optional_text(name, fields.remove("outputPath"))?.map(PathBuf::from);
+                Self::ExportHtml(output_path)
             }
             "abort" => Self::Control(Control::Abort),
             "set_steering_mode" => {
@@ -283,8 +284,8 @@ enum CommandError {
     NoLeaf,
     #[error("Session name cannot be empty")]
     EmptyName,
-    #[error("export_html is not supported by ovo yet")]
-    ExportUnsupported,
+    #[error(transparent)]
+    Export(#[from] ovo_harness::export::ExportError),
     #[error(transparent)]
     Replacement(#[from] RuntimeError),
 }
@@ -529,13 +530,6 @@ enum RpcData {
         #[serde(skip_serializing_if = "Option::is_none")]
         text: Option<String>,
     },
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "pi's declared success shape; ovo refuses export until #229"
-        )
-    )]
     ExportHtml {
         path: PathBuf,
     },
@@ -851,6 +845,16 @@ pub(crate) struct Request {
     command: RpcCommand,
 }
 
+async fn export_html(
+    session: &AgentSession,
+    output_path: Option<&std::path::Path>,
+) -> Result<Option<EncodedData>, CommandError> {
+    let path = session.export_html(output_path).await?;
+    Ok(Some(EncodedData(json::to_string(&RpcData::ExportHtml {
+        path,
+    })?)))
+}
+
 impl Request {
     pub(crate) fn decode(
         line: Result<String, std::str::Utf8Error>,
@@ -944,7 +948,9 @@ impl Request {
                 result = command.execute(&session) => result,
             },
             RpcCommand::Query(query) => query.read(&session, &mut replies.closing).await.map(Some),
-            RpcCommand::ExportHtml => Err(CommandError::ExportUnsupported),
+            RpcCommand::ExportHtml(output_path) => {
+                export_html(&session, output_path.as_deref()).await
+            }
             RpcCommand::Prompt(input, behavior) => {
                 match replies.prompt(&session, id, input, behavior).await {
                     Ok(None) => return Ok(()),

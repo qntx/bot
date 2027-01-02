@@ -156,7 +156,6 @@ pub(super) fn run_case(input: &Value) -> Value {
         .build()
         .expect("runtime")
         .block_on(run(command, steps));
-    assert!(!root.join("work/branch.html").try_exists().expect("export"));
     let mut files = serde_json::Map::new();
     super::common::collect_jsonl(&root, &root, &mut files);
     if let Some(history) = files.get("work/history.jsonl") {
