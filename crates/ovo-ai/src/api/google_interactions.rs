@@ -290,7 +290,10 @@ async fn exchange(
     }
     let mut payload = request::build_request(model, context, options)?;
     if let Some(hook) = &base.on_payload {
-        if let Some(replacement) = hook(&payload, model).await {
+        if let Some(replacement) = hook(&payload, model)
+            .await
+            .map_err(|error| error.to_string())?
+        {
             payload = replacement;
         }
         if signal.is_cancelled() {

@@ -1785,7 +1785,7 @@ async fn bedrock_strict_limit_retry() {
     let recorded = Arc::clone(&hooks);
     options.on_payload = Some(Arc::new(move |body, _| {
         lock(&recorded).push(body.clone());
-        Box::pin(async { None })
+        Box::pin(async { Ok(None) })
     }));
     let mut expected_total = 0;
     for (provider, session, attempts) in [
@@ -2754,7 +2754,7 @@ async fn strict_command_retry(trace: &Value) {
     let hook_count = Arc::clone(&hooks);
     options.on_payload = Some(Arc::new(move |_, _| {
         *lock(&hook_count) += 1;
-        Box::pin(async { None })
+        Box::pin(async { Ok(None) })
     }));
     let responses = Arc::new(Mutex::new(Vec::new()));
     let observed = Arc::clone(&responses);

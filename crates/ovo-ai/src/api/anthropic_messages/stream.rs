@@ -271,7 +271,7 @@ async fn apply_on_payload(
         let next = tokio::select! {
             biased;
             () = signal.cancelled() => return Err(TerminalDiagnostic::fixed("This operation was aborted").into()),
-            next = hook(&payload, model) => next,
+            next = hook(&payload, model) => next.map_err(|error| error.to_string())?,
         };
         let mut params = match next.unwrap_or(payload) {
             Value::Object(map) => map,

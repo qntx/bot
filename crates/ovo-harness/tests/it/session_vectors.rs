@@ -213,11 +213,17 @@ async fn run_action(
             // dropped here: upstream steer/followUp report it only through
             // extensionRunner.emitError, which the vector format does not
             // record; the dedicated queue_vectors assertion covers it.
-            let _ = if operation == "steer" {
-                runtime.steer(text, images).await
+            if operation == "steer" {
+                runtime
+                    .steer(text, images, ovo_harness::InputSource::Interactive)
+                    .await
+                    .expect("steer");
             } else {
-                runtime.follow_up(text, images).await
-            };
+                runtime
+                    .follow_up(text, images, ovo_harness::InputSource::Interactive)
+                    .await
+                    .expect("follow_up");
+            }
             json!({"disposition": "queued"})
         }
         "prompt" => {
@@ -265,7 +271,7 @@ async fn run_action(
             json!({ "followUpMode": queue_mode_wire(runtime.follow_up_mode()) })
         }
         "reload" => {
-            let error = match runtime.reload() {
+            let error = match runtime.reload().await {
                 Ok(()) => Value::Null,
                 Err(error) => json!(error.to_string()),
             };
@@ -1660,10 +1666,13 @@ async fn reload_order(case: &Value, order: &[ReloadOp], gated: bool) {
                 }
                 Reload => {
                     if prior.contains(&Delta) {
-                        runtime.reload().expect("settled");
+                        runtime.reload().await.expect("settled");
                     } else {
                         assert!(
-                            matches!(runtime.reload(), Err(ovo_harness::ReloadError::Streaming)),
+                            matches!(
+                                runtime.reload().await,
+                                Err(ovo_harness::ReloadError::Streaming)
+                            ),
                             "{order:?}"
                         );
                     }

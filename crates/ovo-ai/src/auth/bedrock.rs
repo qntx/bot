@@ -746,8 +746,10 @@ mod tests {
         options.base.on_payload = Some(Arc::new(|payload, _| {
             let mut next = payload.clone();
             Box::pin(async move {
-                *next.pointer_mut("/inferenceConfig/maxTokens")? = json!(137);
-                Some(next)
+                *next
+                    .pointer_mut("/inferenceConfig/maxTokens")
+                    .expect("strict fixture maxTokens") = json!(137);
+                Ok(Some(next))
             })
         }));
         api.stream_with(&model, normalize_context(&context), options)

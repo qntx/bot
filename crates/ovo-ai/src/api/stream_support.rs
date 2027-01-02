@@ -792,7 +792,10 @@ pub(super) async fn on_payload_body(
     let Some(hook) = &base.on_payload else {
         return Ok(body);
     };
-    let Some(next) = hook(params, model).await else {
+    let Some(next) = hook(params, model)
+        .await
+        .map_err(|error| error.to_string())?
+    else {
         return Ok(body);
     };
     let mut value = match (merge, next) {

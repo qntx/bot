@@ -257,7 +257,9 @@ impl MistralConversationsApi {
             options,
         )?);
         if let Some(on_payload) = &options.base.on_payload
-            && let Some(next) = on_payload(&payload, model).await
+            && let Some(next) = on_payload(&payload, model)
+                .await
+                .map_err(|error| error.to_string())?
         {
             payload = next;
         }

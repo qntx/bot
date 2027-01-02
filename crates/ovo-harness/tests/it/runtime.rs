@@ -677,7 +677,9 @@ async fn in_memory_fork_during_tool_excludes_aborted_turn() {
                 runtime
                     .fork(&first_user, ForkPosition::Before)
                     .await
-                    .expect("fork during tool"),
+                    .expect("fork during tool")
+                    .into_applied()
+                    .expect("applied"),
             );
         }
         if matches!(event, ovo_harness::SessionEvent::AgentSettled { .. }) {

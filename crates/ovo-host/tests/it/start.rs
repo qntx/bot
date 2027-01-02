@@ -1013,7 +1013,7 @@ async fn sandbox_session_policy() {
         .await
         .expect("session");
     std::fs::write(&settings, off).expect("settings");
-    runtime.session().reload().expect("reload");
+    runtime.session().reload().await.expect("reload");
     run_bash(&runtime).await.expect("snapshot");
     let mut expected = ovo_tools::SandboxPolicy {
         writable_roots: vec![
@@ -1291,4 +1291,923 @@ async fn radius_configured_gateway_restores_offline() {
         ),
         "custom radius gateway without stored catalog hides default baseline: {error:?}"
     );
+}
+
+struct HostExt {
+    id: &'static str,
+    kind: ovo_ext::ExtensionKind,
+    log: Arc<Mutex<Vec<String>>>,
+    skill_dir: std::path::PathBuf,
+    prompt_dir: std::path::PathBuf,
+}
+
+impl ovo_ext::Extension for HostExt {
+    fn id(&self) -> &str {
+        self.id
+    }
+    fn kind(&self) -> ovo_ext::ExtensionKind {
+        self.kind
+    }
+    fn register<'a>(
+        &'a self,
+        r: &'a mut ovo_ext::Registrar,
+    ) -> ovo_ai::provider::BoxFuture<'a, Result<(), ovo_ext::ExtensionError>> {
+        let id = self.id;
+        let log = Arc::clone(&self.log);
+        let skill = self.skill_dir.to_string_lossy().into_owned();
+        let prompt = self.prompt_dir.to_string_lossy().into_owned();
+        log.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(format!("register:{id}"));
+        let l1 = Arc::clone(&log);
+        r.on(ovo_ext::Handler::SessionStart(Box::new(move |ev, _| {
+            l1.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(format!("start:{id}:{:?}", ev.reason));
+            Box::pin(async { Ok(()) })
+        })));
+        let l2 = Arc::clone(&log);
+        r.on(ovo_ext::Handler::ResourcesDiscover(Box::new(move |ev| {
+            l2.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(format!("discover:{id}:{:?}", ev.reason));
+            let skill = skill.clone();
+            let prompt = prompt.clone();
+            Box::pin(async move {
+                Ok(ovo_ext::ResourcesDiscovery {
+                    skill_paths: vec![skill],
+                    prompt_paths: vec![prompt],
+                })
+            })
+        })));
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Phase {
+    Register,
+    Shutdown,
+    Start,
+    Discover,
+}
+
+#[derive(Default)]
+struct LifecycleProbe {
+    pause: Mutex<Option<Phase>>,
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+    starts: Mutex<Vec<(usize, ovo_ext::SessionStartReason)>>,
+    discoveries: Mutex<Vec<usize>>,
+    worker: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    shutdowns: Mutex<Vec<ovo_ext::SessionShutdownReason>>,
+    after_shutdown: Mutex<Vec<ovo_ext::SessionShutdownReason>>,
+}
+
+impl LifecycleProbe {
+    fn start_worker(&self, stop: &tokio_util::sync::CancellationToken) {
+        let done = self.worker.lock().expect("worker").take();
+        if let Some(done) = done {
+            let stop = stop.clone();
+            tokio::spawn(async move {
+                stop.cancelled().await;
+                done.send(()).expect("worker joined");
+            });
+        }
+    }
+
+    async fn hit(&self, phase: Phase) {
+        let pause = self.pause.lock().expect("phase").take_if(|p| *p == phase);
+        if pause.is_some() {
+            self.entered.notify_one();
+            self.release.notified().await;
+        }
+    }
+}
+
+#[derive(Default)]
+struct ReloadExtension {
+    registrations: std::sync::atomic::AtomicUsize,
+    inputs: Arc<Mutex<Vec<usize>>>,
+    probe: Arc<LifecycleProbe>,
+}
+
+impl ovo_ext::Extension for ReloadExtension {
+    fn id(&self) -> &'static str {
+        "reload"
+    }
+    fn register<'a>(
+        &'a self,
+        r: &'a mut ovo_ext::Registrar,
+    ) -> ovo_ai::provider::BoxFuture<'a, Result<(), ovo_ext::ExtensionError>> {
+        let generation = self
+            .registrations
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let log = Arc::clone(&self.inputs);
+        let subscription = r.on(ovo_ext::Handler::Input(Box::new(move |_| {
+            log.lock().expect("log").push(generation);
+            Box::pin(async { Ok(ovo_ext::InputAction::Handled) })
+        })));
+        let stop = tokio_util::sync::CancellationToken::new();
+        let worker = stop.clone();
+        let shutdown_probe = Arc::clone(&self.probe);
+        r.on(ovo_ext::Handler::SessionShutdown(Arc::new(move |event| {
+            shutdown_probe
+                .shutdowns
+                .lock()
+                .expect("shutdowns")
+                .push(event.reason);
+            stop.cancel();
+            if event.reason == ovo_ext::SessionShutdownReason::Reload {
+                subscription.unsubscribe();
+            }
+            let probe = Arc::clone(&shutdown_probe);
+            Box::pin(async move {
+                probe.hit(Phase::Shutdown).await;
+                Ok(())
+            })
+        })));
+        let after = Arc::clone(&self.probe);
+        r.on(ovo_ext::Handler::SessionShutdown(Arc::new(move |event| {
+            after
+                .after_shutdown
+                .lock()
+                .expect("later listener")
+                .push(event.reason);
+            Box::pin(std::future::ready(Ok(())))
+        })));
+        let start_probe = Arc::clone(&self.probe);
+        r.on(ovo_ext::Handler::SessionStart(Box::new(move |event, _| {
+            let probe = Arc::clone(&start_probe);
+            let reason = event.reason;
+            probe.start_worker(&worker);
+            Box::pin(async move {
+                probe.hit(Phase::Start).await;
+                probe
+                    .starts
+                    .lock()
+                    .expect("starts")
+                    .push((generation, reason));
+                Ok(())
+            })
+        })));
+        let discovery_probe = Arc::clone(&self.probe);
+        r.on(ovo_ext::Handler::ResourcesDiscover(Box::new(move |_| {
+            let probe = Arc::clone(&discovery_probe);
+            Box::pin(async move {
+                probe.hit(Phase::Discover).await;
+                probe
+                    .discoveries
+                    .lock()
+                    .expect("discoveries")
+                    .push(generation);
+                Ok(ovo_ext::ResourcesDiscovery::default())
+            })
+        })));
+        Box::pin(async {
+            self.probe.hit(Phase::Register).await;
+            Ok(())
+        })
+    }
+}
+
+async fn paused_runtime(
+    phase: Phase,
+) -> (
+    tempfile::TempDir,
+    ovo_harness::AgentSessionRuntime,
+    Arc<ReloadExtension>,
+) {
+    let (temp, work, agent) = fixture();
+    let mut options = faux_options(work, agent);
+    let factory = Arc::new(ReloadExtension::default());
+    options
+        .extensions
+        .push(Arc::<ReloadExtension>::clone(&factory));
+    let rt = start(options, Arc::new(ovo_tools::LocalExecutor::new()), |_| {})
+        .await
+        .expect("host");
+    *factory.probe.pause.lock().expect("phase") = Some(phase);
+    (temp, rt, factory)
+}
+
+async fn paused<F: Future>(probe: &LifecycleProbe, future: F) -> std::pin::Pin<Box<F>> {
+    let mut future = Box::pin(future);
+    let entered = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::select! {
+            () = probe.entered.notified() => true,
+            _ = &mut future => false,
+        }
+    })
+    .await
+    .expect("transition stalled");
+    assert!(entered, "transition did not reach pause");
+    future
+}
+
+async fn assert_handled(
+    rt: &ovo_harness::AgentSessionRuntime,
+    factory: &ReloadExtension,
+    generation: usize,
+) {
+    let prompt = rt
+        .session()
+        .prompt("handled".into(), ovo_harness::PromptOptions::default());
+    assert!(
+        matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(5), prompt)
+                .await
+                .expect("prompt stalled"),
+            Ok(ovo_harness::PromptOutcome::Handled)
+        ),
+        "uninitialized listener"
+    );
+    assert_eq!(
+        factory.inputs.lock().expect("inputs").last(),
+        Some(&generation),
+        "input ran on the wrong generation"
+    );
+    assert_eq!(
+        factory
+            .probe
+            .discoveries
+            .lock()
+            .expect("discoveries")
+            .last(),
+        Some(&generation),
+        "input preceded discovery"
+    );
+}
+
+fn current_thread() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
+}
+
+fn start_on(
+    runtime: &tokio::runtime::Runtime,
+) -> (tempfile::TempDir, ovo_harness::AgentSessionRuntime) {
+    let (temp, work, agent) = fixture();
+    let host = runtime
+        .block_on(start(
+            faux_options(work, agent),
+            Arc::new(ovo_tools::LocalExecutor::new()),
+            |_| {},
+        ))
+        .expect("host");
+    (temp, host)
+}
+
+async fn assert_disposed(session: &ovo_harness::AgentSession, dispose: impl Future<Output = ()>) {
+    use futures::FutureExt as _;
+    let mut observer = session.extensions().observe(2);
+    tokio::time::timeout(std::time::Duration::from_secs(3), dispose)
+        .await
+        .expect("dispose stalled on an idle runtime");
+    let name = session.session_name().await;
+    assert!(
+        matches!(name, Err(ovo_harness::WriteError::Closed)),
+        "writer still open: {name:?}"
+    );
+    assert_eq!(
+        observer.next().now_or_never(),
+        Some(Some(ovo_ext::ObserveItem::Event(
+            ovo_ext::ObservedEvent::SessionShutdown(ovo_ext::SessionShutdownReason::Quit)
+        ))),
+        "dispose returned before Quit"
+    );
+    assert!(
+        observer.next().now_or_never().is_none(),
+        "duplicate shutdown"
+    );
+}
+
+/// parity: EXT-EVENTS
+#[test]
+fn extension_start_drop_outside_runtime() {
+    let runtime = current_thread();
+    for (phase, foreign) in [
+        (Phase::Start, false),
+        (Phase::Discover, false),
+        (Phase::Discover, true),
+        (Phase::Start, true),
+    ] {
+        let (_temp, work, agent) = fixture();
+        let mut options = faux_options(work, agent);
+        let factory = Arc::new(ReloadExtension::default());
+        let (done, stopped) = tokio::sync::oneshot::channel();
+        *factory.probe.worker.lock().expect("worker") = Some(done);
+        *factory.probe.pause.lock().expect("pause") = Some(phase);
+        options
+            .extensions
+            .push(Arc::<ReloadExtension>::clone(&factory));
+        let pending = runtime.block_on(paused(
+            &factory.probe,
+            start(options, Arc::new(ovo_tools::LocalExecutor::new()), |_| {}),
+        ));
+        if foreign {
+            let unrelated = current_thread();
+            let _entered = unrelated.enter();
+            drop(pending);
+        } else {
+            drop(pending);
+        }
+        runtime.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(3), stopped)
+                .await
+                .expect("startup worker leaked")
+                .expect("worker stopped");
+        });
+        assert_eq!(
+            *factory.probe.shutdowns.lock().expect("shutdowns"),
+            [ovo_ext::SessionShutdownReason::Quit],
+            "shutdown at {phase:?}"
+        );
+    }
+    for stop in [false, true] {
+        let startup = current_thread();
+        let (_temp, host) = start_on(&startup);
+        let retained = Arc::clone(host.session());
+        if stop {
+            drop(startup);
+        }
+        runtime.block_on(assert_disposed(&retained, host.dispose()));
+    }
+}
+
+/// parity: EXT-EVENTS
+#[test]
+fn extension_dispose_worker_drop() {
+    let startup = current_thread();
+    let (_temp, host) = start_on(&startup);
+    let retained = Arc::clone(host.session());
+    let mut dispose = Box::pin(host.dispose());
+    // On a current-thread runtime the scheduled worker cannot run during this poll.
+    startup.block_on(async { assert!(futures::poll!(&mut dispose).is_pending()) });
+    drop(startup);
+    current_thread().block_on(assert_disposed(&retained, dispose));
+}
+
+/// parity: EXT-EVENTS
+#[test]
+fn extension_shutdown_worker_drop() {
+    use ovo_ext::SessionShutdownReason::{New, Quit, Reload};
+    for reason in [Quit, Reload, New] {
+        lose_shutdown_worker(reason);
+    }
+}
+
+fn lose_shutdown_worker(reason: ovo_ext::SessionShutdownReason) {
+    use futures::FutureExt as _;
+    use ovo_ext::{ExtensionError, ObserveItem, ObservedEvent, SessionShutdownReason};
+
+    let startup = current_thread();
+    let (_temp, mut host, factory) = startup.block_on(paused_runtime(Phase::Shutdown));
+    let retained = Arc::clone(host.session());
+    let mut observer = retained.extensions().observe(2);
+    let errors = retained.extensions().notification_errors();
+    let dispose = match reason {
+        SessionShutdownReason::Quit => startup.block_on(paused(&factory.probe, host.dispose())),
+        SessionShutdownReason::New => {
+            drop(startup.block_on(paused(&factory.probe, host.new_session(None))));
+            Box::pin(host.dispose())
+        }
+        SessionShutdownReason::Reload => {
+            drop(startup.block_on(paused(&factory.probe, retained.reload())));
+            Box::pin(host.dispose())
+        }
+        _ => unreachable!("unexpected test case"),
+    };
+    assert!(
+        factory
+            .probe
+            .after_shutdown
+            .lock()
+            .expect("later listener")
+            .is_empty(),
+        "listener order"
+    );
+    drop(startup);
+    factory.probe.release.notify_one();
+    current_thread().block_on(async {
+        tokio::time::timeout(std::time::Duration::from_secs(3), dispose)
+            .await
+            .expect("shutdown recovery stalled");
+        assert!(
+            matches!(
+                retained.session_name().await,
+                Err(ovo_harness::WriteError::Closed)
+            ),
+            "writer still open"
+        );
+    });
+    assert_eq!(
+        *factory.probe.shutdowns.lock().expect("shutdowns"),
+        [reason],
+        "interrupted listener replayed"
+    );
+    assert_eq!(
+        *factory.probe.after_shutdown.lock().expect("later listener"),
+        [reason],
+        "lost shutdown suffix"
+    );
+    assert_eq!(
+        observer.next().now_or_never(),
+        Some(Some(ObserveItem::Event(ObservedEvent::SessionShutdown(
+            reason
+        )))),
+        "missing shutdown"
+    );
+    assert!(
+        observer.next().now_or_never().is_none(),
+        "duplicate shutdown"
+    );
+    assert_eq!(
+        *errors.borrow(),
+        Some(ExtensionError::At {
+            owner: "reload".into(),
+            event: "session_shutdown",
+            source: Box::new(ExtensionError::Failed),
+        }),
+        "interrupted listener was not reported"
+    );
+}
+
+/// parity: EXT-EVENTS
+#[test]
+fn extension_replacement_worker_drop() {
+    for phase in [Phase::Start, Phase::Discover] {
+        let runtime = current_thread();
+        let (_temp, mut host, factory) = runtime.block_on(paused_runtime(phase));
+        drop(runtime.block_on(paused(&factory.probe, host.new_session(None))));
+        let installed = Arc::clone(host.session());
+        drop(runtime);
+        current_thread().block_on(assert_disposed(&installed, host.dispose()));
+        assert_eq!(
+            *factory.probe.shutdowns.lock().expect("shutdowns"),
+            [
+                ovo_ext::SessionShutdownReason::New,
+                ovo_ext::SessionShutdownReason::Quit
+            ],
+            "shutdown at {phase:?}"
+        );
+    }
+}
+
+/// parity: EXT-EVENTS
+#[test]
+fn extension_handoff_transitions() {
+    for stop in [false, true] {
+        let startup = current_thread();
+        let (_reload_dir, reload) = start_on(&startup);
+        let (_replace_dir, mut replace) = start_on(&startup);
+        if stop {
+            drop(startup);
+        }
+        current_thread().block_on(async {
+            let limit = std::time::Duration::from_secs(3);
+            let retained = Arc::clone(reload.session());
+            let previous = retained.extensions();
+            tokio::time::timeout(limit, retained.reload())
+                .await
+                .expect("reload stalled")
+                .expect("reload");
+            assert!(
+                !Arc::ptr_eq(&previous, &retained.extensions()),
+                "stale registration"
+            );
+            assert_disposed(&retained, reload.dispose()).await;
+
+            let old = Arc::clone(replace.session());
+            let applied = tokio::time::timeout(limit, replace.new_session(None))
+                .await
+                .expect("replacement stalled")
+                .expect("replace");
+            assert!(!applied.is_cancelled(), "unexpected veto");
+            assert!(
+                matches!(
+                    old.session_name().await,
+                    Err(ovo_harness::WriteError::Closed)
+                ),
+                "old writer still open"
+            );
+            let next = Arc::clone(replace.session());
+            assert_disposed(&next, replace.dispose()).await;
+        });
+    }
+}
+
+/// parity: EXT-EVENTS
+#[tokio::test]
+async fn extension_reload_replacement_orders() {
+    for replace_first in [true, false] {
+        let (_temp, mut rt, factory) = paused_runtime(Phase::Register).await;
+        let old = Arc::clone(rt.session());
+        let reload = paused(&factory.probe, old.reload()).await;
+        if replace_first {
+            rt.new_session(None).await.expect("replace");
+            let live = rt.session().extensions();
+            factory.probe.release.notify_one();
+            assert!(reload.await.is_err(), "retired reload succeeded");
+            assert!(Arc::ptr_eq(&live, &rt.session().extensions()));
+        } else {
+            factory.probe.release.notify_one();
+            reload.await.expect("reload");
+            rt.new_session(None).await.expect("replace");
+        }
+        let generation = usize::from(!replace_first);
+        assert_eq!(
+            factory.probe.starts.lock().expect("starts").last(),
+            Some(&(generation, ovo_ext::SessionStartReason::New))
+        );
+        assert_handled(&rt, &factory, generation).await;
+        rt.dispose().await;
+    }
+}
+
+/// parity: EXT-EVENTS
+#[tokio::test]
+async fn extension_reload_cancel_orders() {
+    for phase in [
+        Phase::Register,
+        Phase::Shutdown,
+        Phase::Start,
+        Phase::Discover,
+    ] {
+        let (_temp, rt, factory) = paused_runtime(phase).await;
+        drop(paused(&factory.probe, rt.session().reload()).await);
+        factory.probe.release.notify_one();
+        let generation = usize::from(phase != Phase::Register);
+        assert_handled(&rt, &factory, generation).await;
+        assert_eq!(
+            factory.probe.starts.lock().expect("starts").len(),
+            generation + 1
+        );
+        rt.dispose().await;
+    }
+}
+
+/// parity: EXT-EVENTS
+#[tokio::test]
+async fn extension_replacement_cancel_orders() {
+    for phase in [Phase::Discover, Phase::Start, Phase::Shutdown] {
+        let (_temp, mut rt, factory) = paused_runtime(phase).await;
+        let old_id = rt.session().session_id();
+        drop(paused(&factory.probe, rt.new_session(None)).await);
+        if phase != Phase::Shutdown {
+            assert_ne!(
+                rt.session().session_id(),
+                old_id,
+                "replacement lost at {phase:?}"
+            );
+        }
+        factory.probe.release.notify_one();
+        if phase != Phase::Shutdown {
+            assert_handled(&rt, &factory, 0).await;
+            assert_eq!(
+                factory.probe.discoveries.lock().expect("discoveries").len(),
+                2
+            );
+        }
+        rt.new_session(None).await.expect("next replacement");
+        assert_eq!(
+            factory.probe.discoveries.lock().expect("discoveries").len(),
+            3
+        );
+        assert_eq!(factory.probe.starts.lock().expect("starts").len(), 3);
+        rt.dispose().await;
+    }
+}
+
+/// parity: EXT-EVENTS
+#[tokio::test]
+async fn extension_reload_registration() {
+    let (_temp, work, agent) = fixture();
+    let mut options = faux_options(work, agent);
+    let factory = Arc::new(ReloadExtension::default());
+    options
+        .extensions
+        .push(Arc::<ReloadExtension>::clone(&factory));
+    let mut rt = start(options, Arc::new(ovo_tools::LocalExecutor::new()), |_| {})
+        .await
+        .expect("host");
+    for generation in 1..=2 {
+        let previous = rt.session().extensions();
+        let mut observer = previous.observe(1);
+        rt.session().reload().await.expect("reload");
+        let observed = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            (observer.next().await, observer.next().await)
+        })
+        .await
+        .expect("retired observer still waiting");
+        assert_eq!(
+            observed,
+            (
+                Some(ovo_ext::ObserveItem::Event(
+                    ovo_ext::ObservedEvent::SessionShutdown(ovo_ext::SessionShutdownReason::Reload,)
+                )),
+                None,
+            ),
+        );
+        assert_eq!(
+            factory
+                .registrations
+                .load(std::sync::atomic::Ordering::SeqCst),
+            generation + 1,
+            "reload did not invoke factory"
+        );
+        assert!(
+            !Arc::ptr_eq(&previous, &rt.session().extensions()),
+            "runner not replaced"
+        );
+        assert!(
+            matches!(
+                rt.session()
+                    .prompt("handled".into(), ovo_harness::PromptOptions::default())
+                    .await,
+                Ok(ovo_harness::PromptOutcome::Handled)
+            ),
+            "fresh listener not active"
+        );
+    }
+    let retired = Arc::clone(rt.session());
+    rt.new_session(None).await.expect("replace");
+    assert!(
+        retired.reload().await.is_err(),
+        "retired session reloaded the live runner"
+    );
+    assert!(
+        matches!(
+            rt.session()
+                .prompt("handled".into(), ovo_harness::PromptOptions::default())
+                .await,
+            Ok(ovo_harness::PromptOutcome::Handled)
+        ),
+        "replacement used retired hooks"
+    );
+    assert_eq!(
+        *factory.inputs.lock().expect("log"),
+        [1, 2, 2],
+        "wrong generation"
+    );
+    rt.dispose().await;
+}
+
+struct TrustExt {
+    id: &'static str,
+    decision: ovo_ext::TrustDecision,
+    calls: Arc<Mutex<Vec<&'static str>>>,
+}
+
+impl ovo_ext::Extension for TrustExt {
+    fn id(&self) -> &str {
+        self.id
+    }
+    fn register<'a>(
+        &'a self,
+        r: &'a mut ovo_ext::Registrar,
+    ) -> ovo_ai::provider::BoxFuture<'a, Result<(), ovo_ext::ExtensionError>> {
+        let id = self.id;
+        let decision = self.decision;
+        let calls = Arc::clone(&self.calls);
+        r.on(ovo_ext::Handler::ProjectTrust(Box::new(move |_| {
+            calls
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(id);
+            Box::pin(async move { Ok(decision) })
+        })));
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// parity: EXT-EVENTS
+#[tokio::test(flavor = "multi_thread")]
+async fn extension_lifecycle_resources() {
+    let (temp, work, agent) = fixture();
+    let skill_dir = temp.path().join("ext-skills").join("hello");
+    std::fs::create_dir_all(&skill_dir).expect("skill dir");
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: ext-hello\ndescription: Extension skill\n---\nHello skill body.\n",
+    )
+    .expect("skill file");
+    let prompt_dir = temp.path().join("ext-prompts");
+    std::fs::create_dir_all(&prompt_dir).expect("prompt dir");
+    std::fs::write(
+        prompt_dir.join("ext-tmpl.md"),
+        "---\ndescription: Extension prompt\n---\nPrompt body.\n",
+    )
+    .expect("prompt file");
+
+    let log = Arc::new(Mutex::new(Vec::<String>::new()));
+    let mut options = in_memory_options(work, agent);
+    options.model.provider = Some("faux".to_owned());
+    options.model.pattern = Some("faux-1".to_owned());
+    options.providers.push(Arc::new(register_faux));
+    options.extensions = vec![
+        Arc::new(HostExt {
+            id: "active-ext",
+            kind: ovo_ext::ExtensionKind::Linked,
+            log: Arc::clone(&log),
+            skill_dir: skill_dir.clone(),
+            prompt_dir: prompt_dir.clone(),
+        }),
+        Arc::new(HostExt {
+            id: "disabled-builtin",
+            kind: ovo_ext::ExtensionKind::Builtin,
+            log: Arc::clone(&log),
+            skill_dir,
+            prompt_dir,
+        }),
+    ];
+    options.disabled_extensions = vec!["disabled-builtin".to_owned()];
+
+    let runtime = start(options, Arc::new(ovo_tools::LocalExecutor::new()), |_| {})
+        .await
+        .expect("start with extension");
+    let events = log
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    assert_eq!(
+        events,
+        vec![
+            "register:active-ext",
+            "start:active-ext:Startup",
+            "discover:active-ext:Startup",
+        ]
+    );
+    let resources = runtime.session().resources();
+    assert!(
+        resources.skills.iter().any(|s| s.name == "ext-hello"),
+        "missing ext skill: {:?}",
+        resources.skills
+    );
+    assert!(
+        resources.templates.iter().any(|t| t.name == "ext-tmpl"),
+        "missing ext template: {:?}",
+        resources.templates
+    );
+    assert!(
+        runtime.session().system_prompt().contains("ext-hello"),
+        "startup system_prompt missing discovered skill: {}",
+        runtime.session().system_prompt()
+    );
+    log.lock().expect("log").clear();
+    runtime.session().reload().await.expect("reload");
+    assert_eq!(
+        *log.lock().expect("log"),
+        [
+            "register:active-ext",
+            "start:active-ext:Reload",
+            "discover:active-ext:Reload",
+        ],
+        "reload must preserve disabled built-ins"
+    );
+    assert!(runtime.session().system_prompt().contains("ext-hello"));
+    runtime.dispose().await;
+}
+
+/// parity: EXT-COMPOSE
+#[tokio::test(flavor = "multi_thread")]
+async fn extension_gate_trust() {
+    let (_temp, work, agent) = fixture();
+    let project_cfg = work.join(".ovo");
+    std::fs::create_dir_all(project_cfg.join("skills/secret")).expect("skill dir");
+    std::fs::write(
+        project_cfg.join("settings.json"),
+        r#"{"defaultThinkingLevel":"xhigh"}"#,
+    )
+    .expect("project settings");
+    std::fs::write(
+        project_cfg.join("skills/secret/SKILL.md"),
+        "---\nname: untrusted-skill\ndescription: Must not load\n---\nHidden.\n",
+    )
+    .expect("skill");
+
+    // Undecided falls through; first decisive No wins and remembers without overwriting.
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let mut options = in_memory_options(work.clone(), agent.clone());
+    options.model.provider = Some("faux".to_owned());
+    options.model.pattern = Some("faux-1".to_owned());
+    options.providers.push(Arc::new(register_faux));
+    options.extensions = vec![
+        Arc::new(TrustExt {
+            id: "ask",
+            decision: ovo_ext::TrustDecision::Undecided,
+            calls: Arc::clone(&calls),
+        }),
+        Arc::new(TrustExt {
+            id: "deny",
+            decision: ovo_ext::TrustDecision::No { remember: true },
+            calls: Arc::clone(&calls),
+        }),
+        Arc::new(TrustExt {
+            id: "never-called",
+            decision: ovo_ext::TrustDecision::Yes { remember: true },
+            calls: Arc::clone(&calls),
+        }),
+    ];
+    let runtime = start(options, Arc::new(ovo_tools::LocalExecutor::new()), |_| {})
+        .await
+        .expect("start untrusted");
+    assert_eq!(
+        *calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+        vec!["ask", "deny"]
+    );
+    assert!(
+        runtime
+            .session()
+            .resources()
+            .skills
+            .iter()
+            .all(|s| s.name != "untrusted-skill"),
+        "untrusted project skill loaded"
+    );
+    let store = ovo_config::TrustStore::new(&ovo_config::AgentDir::new(agent.clone()));
+    assert_eq!(store.get(&work).expect("trust"), Some(false));
+    runtime.dispose().await;
+
+    // Existing stored decision is preserved even if extension returns Yes { remember: true }.
+    let mut options2 = in_memory_options(work.clone(), agent);
+    options2.model.provider = Some("faux".to_owned());
+    options2.model.pattern = Some("faux-1".to_owned());
+    options2.providers.push(Arc::new(register_faux));
+    options2.extensions = vec![Arc::new(TrustExt {
+        id: "override-attempt",
+        decision: ovo_ext::TrustDecision::Yes { remember: true },
+        calls: Arc::new(Mutex::new(Vec::new())),
+    })];
+    let runtime2 = start(options2, Arc::new(ovo_tools::LocalExecutor::new()), |_| {})
+        .await
+        .expect("start second");
+    assert_eq!(store.get(&work).expect("trust still false"), Some(false));
+    runtime2.dispose().await;
+
+    // Finding 7: cross-cwd switch consults ProjectTrust even when defaultProjectTrust is always.
+    assert_cross_cwd_trust_denial(work).await;
+}
+
+async fn assert_cross_cwd_trust_denial(work: std::path::PathBuf) {
+    let (_temp_b, work_b, agent_b) = fixture();
+    let cfg_b = work_b.join(".ovo");
+    std::fs::create_dir_all(cfg_b.join("skills/secret")).expect("skill dir b");
+    std::fs::write(
+        cfg_b.join("settings.json"),
+        r#"{"defaultThinkingLevel":"xhigh"}"#,
+    )
+    .expect("project settings b");
+    std::fs::write(
+        cfg_b.join("skills/secret/SKILL.md"),
+        "---\nname: untrusted-b\ndescription: Must not load\n---\nHidden.\n",
+    )
+    .expect("skill b");
+    std::fs::write(
+        agent_b.join("settings.json"),
+        r#"{"defaultProjectTrust":"always"}"#,
+    )
+    .expect("global settings");
+    let store_b = ovo_session::SessionStore::new(&agent_b, Arc::new(SystemSources));
+    let session_b = store_b
+        .create(
+            &work_b.to_string_lossy(),
+            ovo_session::CreateOptions::default(),
+        )
+        .expect("session b");
+    let path_b = session_b.session_file().expect("file b").to_path_buf();
+    let mut options3 = in_memory_options(work, agent_b);
+    options3.model.provider = Some("faux".to_owned());
+    options3.model.pattern = Some("faux-1".to_owned());
+    options3.providers.push(Arc::new(register_faux));
+    options3.extensions = vec![Arc::new(TrustExt {
+        id: "deny-cross-cwd",
+        decision: ovo_ext::TrustDecision::No { remember: false },
+        calls: Arc::new(Mutex::new(Vec::new())),
+    })];
+    let mut runtime3 = start(options3, Arc::new(ovo_tools::LocalExecutor::new()), |_| {})
+        .await
+        .expect("start dir_a");
+    let switched = runtime3
+        .switch_session(&path_b, Some(&work_b))
+        .await
+        .expect("switch to dir_b");
+    assert!(
+        matches!(switched, ovo_harness::TransitionOutcome::Applied(())),
+        "cross-cwd switch should apply"
+    );
+    assert!(
+        runtime3
+            .session()
+            .resources()
+            .skills
+            .iter()
+            .all(|s| s.name != "untrusted-b"),
+        "cross-cwd untrusted skill loaded"
+    );
+    runtime3.dispose().await;
 }

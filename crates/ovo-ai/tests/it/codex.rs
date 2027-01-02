@@ -83,7 +83,7 @@ async fn codex_request() {
             base.on_payload = Some(Arc::new(move |body, _| {
                 assert_eq!(body["max_output_tokens"], 128);
                 count.fetch_add(1, Ordering::Relaxed);
-                Box::pin(async { Some(json!({"replacement":true})) })
+                Box::pin(async { Ok(Some(json!({"replacement":true}))) })
             }));
         }
         let options = options(&model, &context, &case, base);

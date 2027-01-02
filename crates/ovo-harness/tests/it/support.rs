@@ -73,6 +73,7 @@ pub(super) async fn prompt_started(
     match outcome {
         PromptOutcome::Started(run) => Ok(run),
         PromptOutcome::Queued { .. } => panic!("vector scenarios never queue a prompt"),
+        PromptOutcome::Handled => panic!("vector scenarios never handle a prompt"),
     }
 }
 

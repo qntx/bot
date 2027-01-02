@@ -97,6 +97,7 @@ pub struct ResourceSelection {
 }
 
 /// Typed options for starting one host session.
+/// Extensions to load and disabled built-ins.
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct HostOptions {
@@ -122,6 +123,10 @@ pub struct HostOptions {
     pub providers: Vec<ProviderRegistration>,
     /// Override the remote `pi.dev` model catalog service base URL.
     pub catalog_base_url: Option<String>,
+    /// In-process extensions to load for the session runtime.
+    pub extensions: Vec<Arc<dyn ovo_ext::Extension>>,
+    /// Built-in extension identifiers to skip before invoking their factories.
+    pub disabled_extensions: Vec<String>,
 }
 
 impl HostOptions {
@@ -144,6 +149,8 @@ impl HostOptions {
             command_runner: Arc::default(),
             providers: Vec::new(),
             catalog_base_url: None,
+            extensions: Vec::new(),
+            disabled_extensions: Vec::new(),
         }
     }
 }

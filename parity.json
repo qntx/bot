@@ -1349,6 +1349,52 @@
       }
     },
     {
+      "id": "EXT-EVENTS",
+      "upstream": [
+        "packages/coding-agent/src/core/extensions/runner.ts",
+        "packages/coding-agent/src/core/agent-session-runtime.ts"
+      ],
+      "vectors": [],
+      "rust": [
+        "crates/ovo-harness/tests/it/extensions.rs",
+        "crates/ovo-host/tests/it/start.rs",
+        "crates/ovo-ext/src/runner.rs",
+        "crates/ovo-cli/tests/rpc_vectors.rs"
+      ],
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
+    },
+    {
+      "id": "EXT-COMPOSE",
+      "upstream": [
+        "packages/coding-agent/src/core/extensions/runner.ts",
+        "packages/coding-agent/src/core/project-trust.ts"
+      ],
+      "vectors": [],
+      "rust": [
+        "crates/ovo-harness/tests/it/extensions.rs",
+        "crates/ovo-host/tests/it/start.rs",
+        "crates/ovo-ai/tests/it/models.rs",
+        "crates/ovo-ai/tests/it/anthropic_stream.rs",
+        "crates/ovo-cli/tests/rpc_vectors.rs",
+        "crates/ovo-agent/tests/it/agent.rs",
+        "crates/ovo-rpc/src/print.rs",
+        "crates/ovo-cli/tests/cli.rs",
+        "crates/ovo-harness/tests/it/session_model.rs",
+        "crates/ovo-ext/tests/it/registrar.rs"
+      ],
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
+    },
+    {
       "id": "TOOLS-GREP",
       "upstream": [
         "packages/coding-agent/src/core/tools/grep.ts",
