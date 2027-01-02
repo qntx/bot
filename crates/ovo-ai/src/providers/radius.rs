@@ -11,7 +11,7 @@ use crate::api::pi_messages::PiMessagesApi;
 use crate::auth::env::Env;
 use crate::auth::is_credential_header;
 use crate::auth::redact::CredentialRedactor;
-use crate::auth::resolve::ApiKeyAuth;
+use crate::auth::resolve::{ApiKeyAuth, AuthClock, system_clock};
 use crate::auth::types::Credential;
 use crate::http::client::{BoundedGetError, BoundedGetPolicy, HttpClient};
 use crate::http::url::redact_url_for_diagnostics;
@@ -40,6 +40,8 @@ pub struct RadiusOptions {
     pub name: Option<String>,
     /// Gateway origin URL (default: [`DEFAULT_RADIUS_GATEWAY`]).
     pub gateway: Option<String>,
+    /// Optional clock for OAuth token expiry calculations.
+    pub clock: Option<AuthClock>,
 }
 
 impl std::fmt::Debug for RadiusOptions {
@@ -169,12 +171,15 @@ pub fn radius(
     let gateway =
         normalize_radius_gateway_url(options.gateway.as_deref().unwrap_or(DEFAULT_RADIUS_GATEWAY));
     let baseline = default_baseline(&id, &gateway)?;
+    let clock = options.clock.unwrap_or_else(system_clock);
     let auth = ProviderAuth {
         api_key: Some(ApiKeyAuth::env_api_key(
             "Radius API key",
             &["RADIUS_API_KEY"],
         )),
-        oauth: None,
+        oauth: Some(crate::auth::oauth::radius_oauth(
+            http, &clock, &name, &gateway,
+        )),
     };
     Ok(Arc::new(RadiusProvider {
         id,

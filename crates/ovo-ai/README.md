@@ -105,7 +105,11 @@ the same documentation lives at the source of each public surface:
   hooks and cache retention.
 - Host capabilities and cache policy: [`src/auth.rs`](src/auth.rs) owns the
   injected environment, filesystem and command capabilities plus redacted
-  credential types; [`src/cache_warming.rs`](src/cache_warming.rs) owns the
+  credential types; [`src/auth/oauth/mod.rs`](src/auth/oauth/mod.rs) owns the
+  interactive browser/device OAuth login flows (including opt-in
+  `GoogleAiUltraClient` / `providers::google_ai_ultra` with ES256 DPoP),
+  driven through `Models::login` and `AuthInteraction`.
+  [`src/cache_warming.rs`](src/cache_warming.rs) owns the
   deterministic cache-warming calculations while hosts own timers,
   cancellation and replay decisions.
 - Deferred responses: [`src/options.rs`](src/options.rs) defines

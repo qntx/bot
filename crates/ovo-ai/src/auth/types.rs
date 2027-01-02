@@ -313,6 +313,155 @@ impl AuthError {
     }
 }
 
+/// Option shown in an [`AuthPromptKind::Select`] prompt.
+#[cfg(feature = "runtime")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuthSelectOption {
+    /// Option identifier returned by [`AuthInteraction::prompt`].
+    pub id: String,
+    /// Human-readable option label.
+    pub label: String,
+    /// Optional extra detail for the option.
+    pub description: Option<String>,
+}
+
+/// Variant payload of an [`AuthPrompt`].
+#[cfg(feature = "runtime")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AuthPromptKind {
+    /// Plain text input prompt.
+    Text {
+        /// Prompt message.
+        message: String,
+        /// Optional placeholder text.
+        placeholder: Option<String>,
+    },
+    /// Hidden secret input prompt.
+    Secret {
+        /// Prompt message.
+        message: String,
+        /// Optional placeholder text.
+        placeholder: Option<String>,
+    },
+    /// Single-choice selection prompt.
+    Select {
+        /// Prompt message.
+        message: String,
+        /// Available options.
+        options: Vec<AuthSelectOption>,
+    },
+    /// Manual redirect URL or authorization code prompt.
+    ManualCode {
+        /// Prompt message.
+        message: String,
+        /// Optional placeholder text.
+        placeholder: Option<String>,
+    },
+}
+
+/// Prompt shown to the user during login.
+#[cfg(feature = "runtime")]
+#[derive(Clone, Debug)]
+pub struct AuthPrompt {
+    /// Prompt kind and text.
+    pub kind: AuthPromptKind,
+    /// Optional per-prompt cancellation signal when an out-of-band callback wins.
+    pub signal: Option<tokio_util::sync::CancellationToken>,
+}
+
+/// Informational link attached to an [`AuthEvent::Info`] event.
+#[cfg(feature = "runtime")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuthInfoLink {
+    /// Destination URL.
+    pub url: String,
+    /// Optional link label.
+    pub label: Option<String>,
+}
+
+/// Non-interactive progress or instruction event emitted during login.
+#[cfg(feature = "runtime")]
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum AuthEvent {
+    /// Informational notice with optional links.
+    Info {
+        /// Message text.
+        message: String,
+        /// Attached links.
+        links: Vec<AuthInfoLink>,
+    },
+    /// Browser authorization URL to visit or open.
+    AuthUrl {
+        /// Authorization URL.
+        url: String,
+        /// Optional instructions.
+        instructions: Option<String>,
+    },
+    /// RFC 8628 device authorization code to enter in a browser.
+    DeviceCode {
+        /// User verification code.
+        user_code: String,
+        /// Verification URI.
+        verification_uri: String,
+        /// Whether clients may offer opening the browser on confirmation.
+        open_browser_on_confirm: bool,
+        /// Whether clients may offer copying `user_code` on confirmation.
+        copy_code_on_confirm: bool,
+        /// Suggested polling interval in seconds.
+        interval_seconds: Option<f64>,
+        /// Device code expiry in seconds.
+        expires_in_seconds: Option<f64>,
+    },
+    /// Progress update message.
+    Progress {
+        /// Status text.
+        message: String,
+    },
+}
+
+/// Interactive callbacks driving API-key and OAuth login flows.
+#[cfg(feature = "runtime")]
+pub trait AuthInteraction: Send + Sync {
+    /// Cancellation token for the entire login operation.
+    fn signal(&self) -> tokio_util::sync::CancellationToken;
+
+    /// Request input from the user.
+    fn prompt(
+        &self,
+        prompt: AuthPrompt,
+    ) -> crate::provider::BoxFuture<'_, Result<String, ModelsError>>;
+
+    /// Deliver a progress, URL, info, or device-code notification.
+    fn notify(&self, event: AuthEvent);
+}
+
+/// Lazy provider for the stable installation device UUID used by `OpenAI` sign-in.
+#[cfg(feature = "runtime")]
+pub type DeviceIdProvider = std::sync::Arc<dyn Fn() -> Result<String, String> + Send + Sync>;
+
+/// Caller-supplied context passed to `Models::login`.
+#[cfg(feature = "runtime")]
+#[derive(Clone, Default)]
+#[non_exhaustive]
+pub struct LoginOptions {
+    /// Lazy device UUID provider called only by flows that need it.
+    pub get_device_id: Option<DeviceIdProvider>,
+    /// Application name hint sent during login (defaults to `"ovo"`).
+    pub agent_name: Option<String>,
+}
+
+#[cfg(feature = "runtime")]
+impl std::fmt::Debug for LoginOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoginOptions")
+            .field("has_device_id_provider", &self.get_device_id.is_some())
+            .field("agent_name", &self.agent_name)
+            .finish_non_exhaustive()
+    }
+}
+
 #[cfg(test)]
 #[expect(clippy::panic, reason = "test assertions fail by panicking")]
 mod tests {

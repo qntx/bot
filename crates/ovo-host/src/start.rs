@@ -160,6 +160,11 @@ async fn build_models(
         catalog_store,
     )));
     let models = ovo_ai::providers::builtin_models(create, &http)?;
+    if let Some(client) = &options.google_ai_ultra {
+        let clock = host_clock(&options.sources);
+        let provider = ovo_ai::providers::google_ai_ultra(&http, client.clone(), &clock)?;
+        models.set_provider(Arc::new(provider));
+    }
     wrap_remote_catalogs(&models, &http, options);
 
     for register in &options.providers {
@@ -211,13 +216,9 @@ async fn build_models(
     Ok((models, runtime_credentials))
 }
 
-fn wrap_remote_catalogs(
-    models: &ovo_ai::models::Models,
-    http: &Arc<ovo_ai::http::client::HttpClient>,
-    options: &HostOptions,
-) {
-    let sources = Arc::clone(&options.sources);
-    let clock: ovo_ai::auth::resolve::AuthClock = Arc::new(move || {
+fn host_clock(sources: &Arc<dyn ovo_session::Sources>) -> ovo_ai::auth::resolve::AuthClock {
+    let sources = Arc::clone(sources);
+    Arc::new(move || {
         #[expect(
             clippy::cast_precision_loss,
             reason = "epoch milliseconds stay below 2^53"
@@ -225,7 +226,15 @@ fn wrap_remote_catalogs(
         {
             sources.now_ms() as f64
         }
-    });
+    })
+}
+
+fn wrap_remote_catalogs(
+    models: &ovo_ai::models::Models,
+    http: &Arc<ovo_ai::http::client::HttpClient>,
+    options: &HostOptions,
+) {
+    let clock = host_clock(&options.sources);
     let local_generated_at = ovo_ai::catalog::generated_at_ms();
     for provider in models.get_providers() {
         if provider.id() == "radius" {

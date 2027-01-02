@@ -555,6 +555,13 @@ impl ApiDispatch {
 pub type FetchModels =
     Arc<dyn for<'a> Fn(&'a RefreshModelsContext) -> BoxFuture<'a, Vec<AnyModel>> + Send + Sync>;
 
+/// `filterModels` callback — credential-specific chat availability.
+pub type FilterModels = Arc<dyn Fn(&[Model], Option<&Credential>) -> Vec<Model> + Send + Sync>;
+
+/// `filterAllModels` callback — credential-specific availability across types.
+pub type FilterAllModels =
+    Arc<dyn Fn(&[AnyModel], Option<&Credential>) -> Vec<AnyModel> + Send + Sync>;
+
 /// `ProviderSpec` (`CreateProviderOptions`).
 pub struct ProviderSpec {
     /// `id`.
@@ -577,6 +584,10 @@ pub struct ProviderSpec {
     pub classifiers: BTreeMap<String, Arc<dyn ClassifierApiImpl>>,
     /// `fetchModels` — dynamic overlay fetch.
     pub fetch_models: Option<FetchModels>,
+    /// `filterModels` — credential-specific chat availability.
+    pub filter_models: Option<FilterModels>,
+    /// `filterAllModels` — credential-specific availability across types.
+    pub filter_all_models: Option<FilterAllModels>,
 }
 
 impl std::fmt::Debug for ProviderSpec {
@@ -882,6 +893,33 @@ impl Provider for SpecProvider {
         } else {
             None
         }
+    }
+
+    fn filter_models(&self, models: &[Model], credential: Option<&Credential>) -> Vec<Model> {
+        self.spec
+            .filter_models
+            .as_ref()
+            .map_or_else(|| models.to_vec(), |filter| filter(models, credential))
+    }
+
+    fn filter_all_models(
+        &self,
+        models: &[AnyModel],
+        credential: Option<&Credential>,
+    ) -> Vec<AnyModel> {
+        if let Some(filter) = &self.spec.filter_all_models {
+            return filter(models, credential);
+        }
+        let chat_ids: std::collections::HashSet<String> = self
+            .filter_models(&self.get_models(), credential)
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
+        models
+            .iter()
+            .filter(|m| !is_model_type(m, ModelType::Chat) || chat_ids.contains(model_ids(m).1))
+            .cloned()
+            .collect()
     }
 
     fn stream(

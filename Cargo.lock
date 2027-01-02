@@ -3159,6 +3159,7 @@ version = "0.10.0"
 dependencies = [
  "aws-config",
  "aws-credential-types",
+ "aws-lc-rs",
  "aws-sigv4",
  "aws-smithy-eventstream",
  "aws-smithy-runtime-api",
@@ -3166,6 +3167,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "futures",
+ "httparse",
  "hyper",
  "indexmap",
  "jsonwebtoken",

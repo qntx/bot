@@ -581,6 +581,17 @@
       "classifier": []
     },
     {
+      "provider": "google-ai-ultra",
+      "chat": [
+        "gemini-3.5-flash-lite",
+        "gemini-4-carbon",
+        "gemini-4-hydrogen",
+        "gemini-4-neon"
+      ],
+      "image": [],
+      "classifier": []
+    },
+    {
       "provider": "google-vertex",
       "chat": [
         "gemini-3-flash-preview",

@@ -123,6 +123,9 @@ pub struct HostOptions {
     pub providers: Vec<ProviderRegistration>,
     /// Override the remote `pi.dev` model catalog service base URL.
     pub catalog_base_url: Option<String>,
+    /// Opt-in Google AI Ultra OAuth client credentials. When `None`, the
+    /// `google-ai-ultra` provider is omitted from the registry.
+    pub google_ai_ultra: Option<ovo_ai::providers::GoogleAiUltraClient>,
     /// In-process extensions to load for the session runtime.
     pub extensions: Vec<Arc<dyn ovo_ext::Extension>>,
     /// Built-in extension identifiers to skip before invoking their factories.
@@ -149,6 +152,7 @@ impl HostOptions {
             command_runner: Arc::default(),
             providers: Vec::new(),
             catalog_base_url: None,
+            google_ai_ultra: None,
             extensions: Vec::new(),
             disabled_extensions: Vec::new(),
         }
@@ -166,6 +170,7 @@ impl std::fmt::Debug for HostOptions {
             .field("model", &self.model)
             .field("tools", &self.tools)
             .field("resources", &self.resources)
+            .field("has_google_ai_ultra", &self.google_ai_ultra.is_some())
             .finish_non_exhaustive()
     }
 }

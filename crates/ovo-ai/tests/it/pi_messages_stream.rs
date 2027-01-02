@@ -1616,6 +1616,8 @@ async fn pi_messages_create_provider_dispatch_streams() {
         images: std::collections::BTreeMap::new(),
         classifiers: std::collections::BTreeMap::new(),
         fetch_models: None,
+        filter_models: None,
+        filter_all_models: None,
     };
     let provider = create_provider(spec).unwrap_or_else(|error| panic!("spec: {error}"));
     assert_eq!(

@@ -235,6 +235,8 @@ fn register_synthetic_catalog_provider(
                     ))]
                 })
             })),
+            filter_models: None,
+            filter_all_models: None,
         };
         let provider =
             ovo_ai::provider::create_provider(spec).map_err(|error| error.to_string())?;
@@ -2210,4 +2212,63 @@ async fn assert_cross_cwd_trust_denial(work: std::path::PathBuf) {
         "cross-cwd untrusted skill loaded"
     );
     runtime3.dispose().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn google_ai_ultra_provider_is_registered_only_when_client_is_supplied() {
+    let (_temp, work, agent) = fixture();
+    let mut absent_opts = in_memory_options(work.clone(), agent.clone());
+    absent_opts.model.provider = Some("faux".to_owned());
+    absent_opts.model.pattern = Some("faux-1".to_owned());
+    absent_opts.providers.push(Arc::new(register_faux));
+    let absent_runtime = start(
+        absent_opts,
+        Arc::new(ovo_tools::LocalExecutor::new()),
+        |_| {},
+    )
+    .await
+    .expect("start without google_ai_ultra");
+    assert!(
+        absent_runtime
+            .session()
+            .models()
+            .get_provider("google-ai-ultra")
+            .is_none(),
+        "default HostOptions must omit google-ai-ultra"
+    );
+    absent_runtime.dispose().await;
+
+    let mut present_opts = in_memory_options(work, agent);
+    present_opts.model.provider = Some("faux".to_owned());
+    present_opts.model.pattern = Some("faux-1".to_owned());
+    present_opts.providers.push(Arc::new(register_faux));
+    present_opts.google_ai_ultra = Some(ovo_ai::providers::GoogleAiUltraClient {
+        client_id: String::from("synthetic-host-client"),
+        client_secret: secrecy::SecretString::from(String::from("synthetic-host-secret")),
+    });
+    assert!(
+        !format!("{present_opts:?}").contains("synthetic-host-secret"),
+        "HostOptions Debug must redact google_ai_ultra client_secret"
+    );
+    let present_runtime = start(
+        present_opts,
+        Arc::new(ovo_tools::LocalExecutor::new()),
+        |_| {},
+    )
+    .await
+    .expect("start with google_ai_ultra");
+    let provider = present_runtime
+        .session()
+        .models()
+        .get_provider("google-ai-ultra")
+        .expect("google-ai-ultra must be registered when client is supplied");
+    assert!(
+        provider.auth().oauth.is_some(),
+        "google-ai-ultra must carry OAuth auth"
+    );
+    assert!(
+        !provider.get_models().is_empty(),
+        "google-ai-ultra must expose embedded catalog models"
+    );
+    present_runtime.dispose().await;
 }

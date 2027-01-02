@@ -207,6 +207,10 @@ fn race_models_with(
             api_key: None,
             oauth: Some(OAuthAuth {
                 name: "Test OAuth".to_owned(),
+                is_subscription: false,
+                login_label: None,
+                signed_in_label: None,
+                login: None,
                 to_auth: to_auth_passthrough(),
                 refresh,
             }),

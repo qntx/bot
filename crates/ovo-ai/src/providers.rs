@@ -60,7 +60,7 @@ use crate::api::openai_completions::OpenAiCompletionsApi;
 use crate::api::openai_responses::OpenAiResponsesApi;
 use crate::auth::env::{Env, env_get};
 use crate::auth::file_read::FileRead;
-use crate::auth::resolve::{ApiKeyAuth, AuthClock};
+use crate::auth::resolve::{ApiKeyAuth, AuthClock, OAuthAuth, system_clock};
 use crate::auth::types::{ApiKeyCredential, AuthResult, ModelAuth};
 use crate::http::client::HttpClient;
 use crate::models::{CreateModelsOptions, Models, create_models};
@@ -78,6 +78,8 @@ mod cloudflare;
 pub use cloudflare::{cloudflare_ai_gateway, cloudflare_workers_ai};
 mod radius;
 pub use radius::{DEFAULT_RADIUS_GATEWAY, RadiusOptions, normalize_radius_gateway_url, radius};
+
+pub use crate::auth::oauth::GoogleAiUltraClient;
 
 /// Every built-in provider, in upstream's order.
 ///
@@ -98,6 +100,7 @@ pub fn builtin_providers(
             http,
             AnthropicMessagesSettings::default(),
             Some((env, file_read)),
+            clock,
         )?,
         azure(http, env)?,
         baseten(http)?,
@@ -106,20 +109,20 @@ pub fn builtin_providers(
         cloudflare_workers_ai(http)?,
         deepseek(http)?,
         fireworks(http)?,
-        github_copilot(http)?,
+        github_copilot_with_clock(http, clock)?,
         google(http)?,
         google_vertex(http, env, file_read)?,
         groq(http)?,
         huggingface(http)?,
-        kimi_coding(http)?,
-        meta(http)?,
+        kimi_coding_with_env(http, env, clock)?,
+        meta_with_clock(http, clock)?,
         minimax(http)?,
         minimax_cn(http)?,
         mistral(http)?,
         moonshotai(http)?,
         moonshotai_cn(http)?,
         nvidia(http)?,
-        openai(http)?,
+        openai_with_clock(http, clock)?,
         openai_codex(http, clock)?,
         opencode(http)?,
         opencode_go(http)?,
@@ -131,11 +134,20 @@ pub fn builtin_providers(
     ] {
         providers.push(Arc::new(spec));
     }
-    providers.push(radius(http, env, RadiusOptions::default())?);
+    #[expect(
+        clippy::field_reassign_with_default,
+        reason = "RadiusOptions is non_exhaustive"
+    )]
+    let radius_opts = {
+        let mut opts = RadiusOptions::default();
+        opts.clock = Some(Arc::clone(clock));
+        opts
+    };
+    providers.push(radius(http, env, radius_opts)?);
     for spec in [
         together(http)?,
         vercel_ai_gateway(http)?,
-        xai(http)?,
+        xai_with_clock(http, clock)?,
         xiaomi(http)?,
         xiaomi_token_plan_ams(http)?,
         xiaomi_token_plan_cn(http)?,
@@ -270,7 +282,7 @@ pub fn anthropic_with_settings(
     http: &Arc<HttpClient>,
     settings: AnthropicMessagesSettings,
 ) -> Result<SpecProvider, ModelsError> {
-    anthropic_inner(http, settings, None)
+    anthropic_inner(http, settings, None, &system_clock())
 }
 
 type FederationInjection<'a> = (&'a Arc<dyn Env>, &'a Arc<dyn FileRead>);
@@ -279,17 +291,19 @@ fn anthropic_inner(
     http: &Arc<HttpClient>,
     settings: AnthropicMessagesSettings,
     injection: Option<FederationInjection<'_>>,
+    clock: &AuthClock,
 ) -> Result<SpecProvider, ModelsError> {
     let api_key = ApiKeyAuth::custom("Anthropic API key", Arc::new(resolve_anthropic_auth));
     let mut api = AnthropicMessagesApi::with_settings(Arc::clone(http), settings);
     if let Some((env, file_read)) = injection {
         api = api.with_federation(Arc::clone(env), Arc::clone(file_read));
     }
-    provider(
+    provider_with_oauth(
         "anthropic",
         "Anthropic",
         Some("https://api.anthropic.com"),
         api_key,
+        Some(crate::auth::oauth::anthropic_oauth(http, clock)),
         ApiDispatch::Single(Arc::new(api)),
     )
 }
@@ -331,6 +345,8 @@ pub fn azure(http: &Arc<HttpClient>, env: &Arc<dyn Env>) -> Result<SpecProvider,
         images: std::collections::BTreeMap::new(),
         classifiers: std::collections::BTreeMap::new(),
         fetch_models: None,
+        filter_models: None,
+        filter_all_models: None,
     })
 }
 
@@ -484,13 +500,44 @@ pub fn groq(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
 /// # Errors
 /// As [`builtin_providers`].
 pub fn openai(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
-    provider(
-        "openai",
-        "OpenAI",
-        Some("https://api.openai.com/v1"),
-        ApiKeyAuth::env_api_key("OpenAI API key", &["OPENAI_API_KEY"]),
-        responses(http),
-    )
+    openai_with_clock(http, &system_clock())
+}
+
+fn openai_with_clock(
+    http: &Arc<HttpClient>,
+    clock: &AuthClock,
+) -> Result<SpecProvider, ModelsError> {
+    create_provider(ProviderSpec {
+        id: String::from("openai"),
+        name: Some(String::from("OpenAI")),
+        base_url: Some(String::from("https://api.openai.com/v1")),
+        headers: None,
+        auth: ProviderAuth {
+            api_key: Some(ApiKeyAuth::env_api_key(
+                "OpenAI API key",
+                &["OPENAI_API_KEY"],
+            )),
+            oauth: Some(crate::auth::oauth::openai_chatgpt_oauth(http, clock)),
+        },
+        models: crate::catalog::models("openai", ModelType::Chat)?,
+        api: Some(responses(http)),
+        images: std::collections::BTreeMap::new(),
+        classifiers: std::collections::BTreeMap::new(),
+        fetch_models: None,
+        filter_models: None,
+        filter_all_models: Some(Arc::new(|models, credential| {
+            // Sign in with ChatGPT tokens only reach the Responses API; classifiers are rejected.
+            if matches!(credential, Some(crate::auth::types::Credential::OAuth(_))) {
+                models
+                    .iter()
+                    .filter(|model| !crate::provider::is_model_type(model, ModelType::Classifier))
+                    .cloned()
+                    .collect()
+            } else {
+                models.to_vec()
+            }
+        })),
+    })
 }
 
 /// `openaiCodexProvider` — `ChatGPT` OAuth only; explicit request keys do not apply.
@@ -517,6 +564,8 @@ pub fn openai_codex(
         images: std::collections::BTreeMap::new(),
         classifiers: std::collections::BTreeMap::new(),
         fetch_models: None,
+        filter_models: None,
+        filter_all_models: None,
     })
 }
 
@@ -526,11 +575,12 @@ pub fn openai_codex(
 /// # Errors
 /// As [`builtin_providers`].
 pub fn openrouter(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
-    provider(
+    provider_with_oauth(
         "openrouter",
         "OpenRouter",
         Some("https://openrouter.ai/api/v1"),
         ApiKeyAuth::env_api_key("OpenRouter API key", &["OPENROUTER_API_KEY"]),
+        Some(crate::auth::oauth::openrouter_oauth(http)),
         by_api([
             ("anthropic-messages", anthropic_messages_api(http)),
             ("openai-completions", completions_api(http)),
@@ -598,30 +648,83 @@ pub fn fireworks(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
     )
 }
 
+fn copilot_account_model_ids(
+    credential: Option<&crate::auth::types::Credential>,
+    key: &str,
+) -> Option<std::collections::HashSet<String>> {
+    let Some(crate::auth::types::Credential::OAuth(oauth)) = credential else {
+        return None;
+    };
+    let array = oauth.extra.get(key)?.as_array()?;
+    let mut ids = std::collections::HashSet::with_capacity(array.len());
+    for entry in array {
+        ids.insert(entry.as_str()?.to_owned());
+    }
+    Some(ids)
+}
+
 /// `githubCopilotProvider` (chat models over all three OpenAI/Anthropic
-/// protocols; classifiers and OAuth sign-in arrive with their own slices).
-///
-/// The standard credential resolver falls back to `COPILOT_GITHUB_TOKEN`.
-/// All three protocol adapters send Copilot's per-request initiator, intent
-/// and vision headers.
-///
-/// On Anthropic models, Copilot bearer auth is not treated as Claude OAuth,
-/// so Claude identity headers and tool-name conversion stay off.
+/// protocols; classifiers arrive with their own slices).
 ///
 /// # Errors
 /// As [`builtin_providers`].
 pub fn github_copilot(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
-    provider(
-        "github-copilot",
-        "GitHub Copilot",
-        Some("https://api.individual.githubcopilot.com"),
-        ApiKeyAuth::env_api_key("GitHub Copilot token", &["COPILOT_GITHUB_TOKEN"]),
-        by_api([
+    github_copilot_with_clock(http, &system_clock())
+}
+
+fn github_copilot_with_clock(
+    http: &Arc<HttpClient>,
+    clock: &AuthClock,
+) -> Result<SpecProvider, ModelsError> {
+    create_provider(ProviderSpec {
+        id: String::from("github-copilot"),
+        name: Some(String::from("GitHub Copilot")),
+        base_url: Some(String::from("https://api.individual.githubcopilot.com")),
+        headers: None,
+        auth: ProviderAuth {
+            api_key: Some(ApiKeyAuth::env_api_key(
+                "GitHub Copilot token",
+                &["COPILOT_GITHUB_TOKEN"],
+            )),
+            oauth: Some(crate::auth::oauth::github_copilot_oauth(http, clock)),
+        },
+        models: crate::catalog::models("github-copilot", ModelType::Chat)?,
+        api: Some(by_api([
             ("anthropic-messages", anthropic_messages_api(http)),
             ("openai-completions", completions_api(http)),
             ("openai-responses", responses_api(http)),
-        ]),
-    )
+        ])),
+        images: std::collections::BTreeMap::new(),
+        classifiers: std::collections::BTreeMap::new(),
+        fetch_models: None,
+        filter_models: Some(Arc::new(|models, credential| {
+            let Some(available) = copilot_account_model_ids(credential, "availableModelIds") else {
+                return models.to_vec();
+            };
+            models
+                .iter()
+                .filter(|model| available.contains(model.id.as_str()))
+                .cloned()
+                .collect()
+        })),
+        filter_all_models: Some(Arc::new(|models, credential| {
+            let chat = copilot_account_model_ids(credential, "availableModelIds");
+            let classifiers = copilot_account_model_ids(credential, "availableClassifierModelIds");
+            models
+                .iter()
+                .filter(|model| {
+                    let available = if crate::provider::is_model_type(model, ModelType::Classifier)
+                    {
+                        classifiers.as_ref()
+                    } else {
+                        chat.as_ref()
+                    };
+                    available.is_none_or(|ids| ids.contains(crate::provider::model_ids(model).1))
+                })
+                .cloned()
+                .collect()
+        })),
+    })
 }
 
 /// `huggingfaceProvider`.
@@ -638,30 +741,45 @@ pub fn huggingface(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> 
     )
 }
 
-/// `kimiCodingProvider` (OAuth sign-in arrives with the OAuth flows).
+/// `kimiCodingProvider`.
 ///
 /// # Errors
 /// As [`builtin_providers`].
 pub fn kimi_coding(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
-    provider(
+    let env: Arc<dyn Env> = Arc::new(crate::auth::env::MapEnv::default());
+    kimi_coding_with_env(http, &env, &system_clock())
+}
+
+fn kimi_coding_with_env(
+    http: &Arc<HttpClient>,
+    env: &Arc<dyn Env>,
+    clock: &AuthClock,
+) -> Result<SpecProvider, ModelsError> {
+    provider_with_oauth(
         "kimi-coding",
         "Kimi For Coding",
         Some("https://api.kimi.com/coding/v1"),
         ApiKeyAuth::env_api_key("Kimi API key", &["KIMI_API_KEY"]),
+        Some(crate::auth::oauth::kimi_coding_oauth(http, env, clock)),
         completions(http),
     )
 }
 
-/// `metaProvider` (OAuth sign-in arrives with the OAuth flows).
+/// `metaProvider`.
 ///
 /// # Errors
 /// As [`builtin_providers`].
 pub fn meta(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
-    provider(
+    meta_with_clock(http, &system_clock())
+}
+
+fn meta_with_clock(http: &Arc<HttpClient>, clock: &AuthClock) -> Result<SpecProvider, ModelsError> {
+    provider_with_oauth(
         "meta",
         "Meta",
         Some("https://api.meta.ai/v1"),
         ApiKeyAuth::env_api_key("Meta Model API key", &["META_API_KEY"]),
+        Some(crate::auth::oauth::meta_oauth(http, clock)),
         responses(http),
     )
 }
@@ -987,13 +1105,53 @@ pub fn zai_coding_cn(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError
 /// # Errors
 /// As [`builtin_providers`].
 pub fn xai(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
-    provider(
+    xai_with_clock(http, &system_clock())
+}
+
+fn xai_with_clock(http: &Arc<HttpClient>, clock: &AuthClock) -> Result<SpecProvider, ModelsError> {
+    provider_with_oauth(
         "xai",
         "xAI",
         Some("https://api.x.ai/v1"),
         ApiKeyAuth::env_api_key("xAI API key", &["XAI_API_KEY"]),
+        Some(crate::auth::oauth::xai_oauth(http, clock)),
         responses(http),
     )
+}
+
+/// `googleAiUltraProvider` — opt-in provider using the caller's own Google OAuth client.
+/// Not included in [`builtin_providers`].
+///
+/// # Errors
+/// As [`builtin_providers`].
+pub fn google_ai_ultra(
+    http: &Arc<HttpClient>,
+    client: GoogleAiUltraClient,
+    clock: &AuthClock,
+) -> Result<SpecProvider, ModelsError> {
+    create_provider(ProviderSpec {
+        id: String::from("google-ai-ultra"),
+        name: Some(String::from("Google AI Ultra plan")),
+        base_url: Some(String::from(
+            "https://generativelanguage.googleapis.com/v1beta",
+        )),
+        headers: None,
+        auth: ProviderAuth {
+            api_key: None,
+            oauth: Some(crate::auth::oauth::google_ai_ultra_oauth(
+                http, client, clock,
+            )),
+        },
+        models: crate::catalog::models("google-ai-ultra", ModelType::Chat)?,
+        api: Some(ApiDispatch::Single(Arc::new(
+            crate::api::google_interactions::GoogleInteractionsApi::new(Arc::clone(http)),
+        ))),
+        images: std::collections::BTreeMap::new(),
+        classifiers: std::collections::BTreeMap::new(),
+        fetch_models: None,
+        filter_models: None,
+        filter_all_models: None,
+    })
 }
 
 /// `googleProvider`.
@@ -1042,6 +1200,8 @@ pub fn google_vertex(
         images: std::collections::BTreeMap::new(),
         classifiers: std::collections::BTreeMap::new(),
         fetch_models: None,
+        filter_models: None,
+        filter_all_models: None,
     })
 }
 
@@ -1246,6 +1406,17 @@ fn provider(
     api_key: ApiKeyAuth,
     api: ApiDispatch,
 ) -> Result<SpecProvider, ModelsError> {
+    provider_with_oauth(id, name, base_url, api_key, None, api)
+}
+
+fn provider_with_oauth(
+    id: &str,
+    name: &str,
+    base_url: Option<&str>,
+    api_key: ApiKeyAuth,
+    oauth: Option<OAuthAuth>,
+    api: ApiDispatch,
+) -> Result<SpecProvider, ModelsError> {
     create_provider(ProviderSpec {
         id: id.to_owned(),
         name: Some(name.to_owned()),
@@ -1253,13 +1424,15 @@ fn provider(
         headers: None,
         auth: ProviderAuth {
             api_key: Some(api_key),
-            oauth: None,
+            oauth,
         },
         models: crate::catalog::models(id, ModelType::Chat)?,
         api: Some(api),
         images: std::collections::BTreeMap::new(),
         classifiers: std::collections::BTreeMap::new(),
         fetch_models: None,
+        filter_models: None,
+        filter_all_models: None,
     })
 }
 

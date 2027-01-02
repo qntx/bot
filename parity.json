@@ -332,14 +332,15 @@
       "vectors": ["vectors/ai/auth-oauth.json"],
       "rust": [
         "crates/ovo-ai/tests/it/models.rs",
+        "crates/ovo-ai/tests/it/oauth.rs",
         "crates/ovo-harness/tests/it/credentials.rs",
         "crates/ovo-harness/tests/it/runtime.rs"
       ],
       "classes": [],
       "audit": {
         "round": 1,
-        "status": "partial",
-        "issues": [272, 273, 274, 275, 276, 277, 278]
+        "status": "proven",
+        "issues": []
       }
     },
     {

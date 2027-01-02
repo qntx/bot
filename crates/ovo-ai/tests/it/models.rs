@@ -1673,15 +1673,20 @@ async fn check_auth_and_get_available_read_credential_store_once_per_provider() 
         provider.set(&models);
     }
     store_api_key_account(&store.inner, "stored", "first", "test").await;
-    models
-        .login(
+    store
+        .inner
+        .modify(
             "oauth",
-            Credential::OAuth(OAuthCredential {
-                access: "test".into(),
-                refresh: "test".into(),
-                expires: 0.0,
-                extra: Map::new(),
-                key_order: vec![],
+            Box::new(|_| {
+                Box::pin(async {
+                    Ok(Some(Credential::OAuth(OAuthCredential {
+                        access: "test".into(),
+                        refresh: "test".into(),
+                        expires: 0.0,
+                        extra: Map::new(),
+                        key_order: vec![],
+                    })))
+                })
             }),
         )
         .await
@@ -1733,6 +1738,10 @@ async fn checks_provider_auth_without_oauth_and_filters_available_models() {
         api_key: None,
         oauth: Some(OAuthAuth {
             name: String::from("Test OAuth"),
+            is_subscription: false,
+            login_label: None,
+            signed_in_label: None,
+            login: None,
             to_auth: Arc::new(|credential| {
                 let access = ExposeSecret::expose_secret(&credential.access).to_owned();
                 Box::pin(async move {
@@ -1809,6 +1818,20 @@ async fn checks_provider_auth_without_oauth_and_filters_available_models() {
     );
 }
 
+struct NoopAuthInteraction;
+impl ovo_ai::auth::types::AuthInteraction for NoopAuthInteraction {
+    fn signal(&self) -> CancellationToken {
+        CancellationToken::new()
+    }
+    fn prompt(
+        &self,
+        _prompt: ovo_ai::auth::types::AuthPrompt,
+    ) -> BoxFuture<'_, Result<String, ModelsError>> {
+        Box::pin(async { Err(ModelsError::new(ModelsErrorCode::Auth, "unexpected")) })
+    }
+    fn notify(&self, _event: ovo_ai::auth::types::AuthEvent) {}
+}
+
 #[tokio::test]
 async fn runs_provider_login_and_logout_through_the_credential_store() {
     let credentials: Arc<dyn CredentialStore> = Arc::new(InMemoryCredentialStore::new());
@@ -1819,9 +1842,20 @@ async fn runs_provider_login_and_logout_through_the_credential_store() {
     });
     let mut provider = TestProvider::new("p1");
     provider.auth = ProviderAuth {
-        api_key: Some(env_key_auth(None)),
+        api_key: Some(env_key_auth(None).with_login(Arc::new(|_| {
+            Box::pin(async {
+                Ok(ApiKeyCredential {
+                    key: Some(secrecy::SecretString::from(String::from("logged-in"))),
+                    env: None,
+                })
+            })
+        }))),
         oauth: Some(OAuthAuth {
             name: String::from("Test OAuth"),
+            is_subscription: false,
+            login_label: None,
+            signed_in_label: None,
+            login: None,
             to_auth: Arc::new(|credential| {
                 let access = ExposeSecret::expose_secret(&credential.access).to_owned();
                 Box::pin(async move {
@@ -1839,17 +1873,23 @@ async fn runs_provider_login_and_logout_through_the_credential_store() {
         key: Some(secrecy::SecretString::from(String::from("logged-in"))),
         env: None,
     });
-    models
-        .login("p1", credential.clone())
+    let saved = models
+        .login(
+            "p1",
+            ovo_ai::models::AuthType::ApiKey,
+            Arc::new(NoopAuthInteraction),
+            ovo_ai::auth::types::LoginOptions::default(),
+        )
         .await
         .unwrap_or_else(|e| panic!("login: {e}"));
+    assert_eq!(saved, credential);
     let stored = credentials
         .read("p1")
         .await
         .unwrap_or_else(|e| panic!("read: {e}"));
     assert_eq!(stored, Some(credential));
     models
-        .logout("p1")
+        .logout("p1", None)
         .await
         .unwrap_or_else(|e| panic!("logout: {e}"));
     assert!(
@@ -2647,6 +2687,8 @@ impl DeferredAuthFixture {
             images: std::collections::BTreeMap::new(),
             classifiers: std::collections::BTreeMap::new(),
             fetch_models: None,
+            filter_models: None,
+            filter_all_models: None,
         })
         .unwrap_or_else(|error| panic!("provider: {error}"));
         models.set_provider(Arc::new(provider_impl));
@@ -3009,6 +3051,8 @@ async fn deferred_auth_and_abort_errors_use_ordinary_dispatch_paths() {
         images: std::collections::BTreeMap::new(),
         classifiers: std::collections::BTreeMap::new(),
         fetch_models: None,
+        filter_models: None,
+        filter_all_models: None,
     })
     .unwrap_or_else(|error| panic!("provider: {error}"));
     models.set_provider(Arc::new(provider));
@@ -3097,6 +3141,8 @@ async fn deferred_by_api_capability_detection_and_per_api_errors() {
         images: std::collections::BTreeMap::new(),
         classifiers: std::collections::BTreeMap::new(),
         fetch_models: None,
+        filter_models: None,
+        filter_all_models: None,
     })
     .unwrap_or_else(|error| panic!("provider: {error}"));
     assert!(provider.supports_fetch_deferred());
@@ -3330,6 +3376,8 @@ fn recording_deferred_provider(
         images: std::collections::BTreeMap::new(),
         classifiers: std::collections::BTreeMap::new(),
         fetch_models: None,
+        filter_models: None,
+        filter_all_models: None,
     })
     .unwrap_or_else(|error| panic!("provider: {error}"))
 }
@@ -4486,6 +4534,8 @@ async fn catalog_snapshots_are_shared_until_publication() {
         fetch_models: Some(Arc::new(|_context| {
             Box::pin(async move { vec![AnyModel::Chat(Box::new(test_model("snapshot", "new")))] })
         })),
+        filter_models: None,
+        filter_all_models: None,
     };
     let provider: Arc<dyn Provider> =
         Arc::new(create_provider(spec).unwrap_or_else(|e| panic!("spec: {e}")));
@@ -4645,6 +4695,8 @@ fn codex_registry(
         images: BTreeMap::new(),
         classifiers: BTreeMap::new(),
         fetch_models: None,
+        filter_models: None,
+        filter_all_models: None,
     })
     .unwrap_or_else(|e| panic!("{e}"));
     models.set_provider(Arc::new(provider));
@@ -4675,7 +4727,10 @@ async fn codex_stored_oauth_resolution() {
         })),
     ] {
         if let Some(c) = credential {
-            models.login(ID, c).await.unwrap();
+            store
+                .modify(ID, Box::new(move |_| Box::pin(async move { Ok(Some(c)) })))
+                .await
+                .unwrap();
         }
         assert!(
             models
@@ -4709,7 +4764,14 @@ async fn codex_stored_oauth_resolution() {
     // paths stay offline: a fresh token resolves without any exchange
     // and `check_auth` never refreshes.
     let first = credential("first-access", FUTURE);
-    models.login(ID, first.clone()).await.unwrap();
+    let first_seed = first.clone();
+    store
+        .modify(
+            ID,
+            Box::new(move |_| Box::pin(async move { Ok(Some(first_seed)) })),
+        )
+        .await
+        .unwrap();
     let snapshot = models
         .get_auth(ProviderOrModel::Id(ID), &overrides)
         .await
@@ -4717,8 +4779,12 @@ async fn codex_stored_oauth_resolution() {
         .unwrap();
     assert_eq!(snapshot.source.as_deref(), Some("OAuth"));
     assert!(snapshot.env.is_none());
-    models
-        .login(ID, credential("second-access", FUTURE))
+    let second_seed = credential("second-access", FUTURE);
+    store
+        .modify(
+            ID,
+            Box::new(move |_| Box::pin(async move { Ok(Some(second_seed)) })),
+        )
         .await
         .unwrap();
     for registry in [models, start(store)] {
@@ -5000,6 +5066,10 @@ mod oauth_rotation_support {
     pub(crate) fn test_oauth(refresh: OauthRefresh) -> OAuthAuth {
         OAuthAuth {
             name: String::from("Test OAuth"),
+            is_subscription: false,
+            login_label: None,
+            signed_in_label: None,
+            login: None,
             to_auth: Arc::new(|credential| {
                 let access = credential.access.clone();
                 Box::pin(async move {
@@ -5185,11 +5255,16 @@ async fn oauth_rotation_replays_pi() {
         };
         let compete = async {
             match event {
-                "delete" => rig.models.logout(PROVIDER).await.unwrap(),
+                "delete" => rig.models.logout(PROVIDER, None).await.unwrap(),
                 "switch" => {
                     let replacement = oauth_credential("replacement", "next", NOW + 3_600_000.0);
-                    rig.models
-                        .login(PROVIDER, Credential::OAuth(replacement))
+                    rig.store
+                        .modify(
+                            PROVIDER,
+                            Box::new(move |_| {
+                                Box::pin(async move { Ok(Some(Credential::OAuth(replacement))) })
+                            }),
+                        )
                         .await
                         .unwrap();
                 }
@@ -5848,61 +5923,58 @@ fn oauth_rotation_exchange_timeout() {
     );
 }
 
+struct FailingModifyStore {
+    inner: InMemoryCredentialStore,
+    forged: bool,
+}
+impl CredentialStore for FailingModifyStore {
+    fn read<'a>(
+        &'a self,
+        provider_id: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>> {
+        self.inner.read(provider_id)
+    }
+    fn list(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<CredentialInfo>, AuthError>> + Send + '_>> {
+        self.inner.list()
+    }
+    fn mutate<'a>(
+        &'a self,
+        _provider_id: &'a str,
+        _f: ovo_ai::auth::store::CredentialMutation,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>> {
+        Box::pin(async {
+            let marker = format!("disk-detail-with-secret-shape-{}", std::process::id());
+            if self.forged {
+                Err(AuthError::models(ModelsErrorCode::Oauth, marker))
+            } else {
+                Err(AuthError::Io(std::io::Error::other(marker)))
+            }
+        })
+    }
+    fn delete<'a>(
+        &'a self,
+        provider_id: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<(), AuthError>> + Send + 'a>> {
+        if self.forged {
+            return Box::pin(async {
+                Err(AuthError::models(
+                    ModelsErrorCode::Oauth,
+                    "disk-detail-with-secret-shape",
+                ))
+            });
+        }
+        self.inner.delete(provider_id)
+    }
+}
+
 /// A store whose `modify` fails surfaces `Auth`, with the cause
 /// dropped like upstream's OAuth-path wrapping.
 async fn oauth_rotation_store_errors_are_auth() {
     use oauth_rotation_support::{
         Exchange, NOW, ScriptedRefresh, frozen_clock, oauth_credential, oauth_provider,
     };
-
-    struct FailingModifyStore {
-        inner: InMemoryCredentialStore,
-        forged: bool,
-    }
-    impl CredentialStore for FailingModifyStore {
-        fn read<'a>(
-            &'a self,
-            provider_id: &'a str,
-        ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>>
-        {
-            self.inner.read(provider_id)
-        }
-        fn list(
-            &self,
-        ) -> Pin<Box<dyn Future<Output = Result<Vec<CredentialInfo>, AuthError>> + Send + '_>>
-        {
-            self.inner.list()
-        }
-        fn mutate<'a>(
-            &'a self,
-            _provider_id: &'a str,
-            _f: ovo_ai::auth::store::CredentialMutation,
-        ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>>
-        {
-            Box::pin(async {
-                let marker = format!("disk-detail-with-secret-shape-{}", std::process::id());
-                if self.forged {
-                    Err(AuthError::models(ModelsErrorCode::Oauth, marker))
-                } else {
-                    Err(AuthError::Io(std::io::Error::other(marker)))
-                }
-            })
-        }
-        fn delete<'a>(
-            &'a self,
-            provider_id: &'a str,
-        ) -> Pin<Box<dyn Future<Output = Result<(), AuthError>> + Send + 'a>> {
-            if self.forged {
-                return Box::pin(async {
-                    Err(AuthError::models(
-                        ModelsErrorCode::Oauth,
-                        "disk-detail-with-secret-shape",
-                    ))
-                });
-            }
-            self.inner.delete(provider_id)
-        }
-    }
 
     for forged in [false, true] {
         let inner = InMemoryCredentialStore::new();
@@ -5957,11 +6029,23 @@ async fn oauth_rotation_store_errors_are_auth() {
         check_failure(error);
         assert_eq!(scripted.count(), 0, "the exchange never runs");
         if forged {
-            let replacement = Credential::OAuth(oauth_credential("new", "new", NOW));
-            for result in [
-                models.login("rotating", replacement).await,
-                models.logout("rotating").await,
-            ] {
+            let mut provider = oauth_provider("rotating", scripted.handler());
+            if let Some(oauth) = provider.auth.oauth.as_mut() {
+                oauth.login = Some(Arc::new(|_, _| {
+                    Box::pin(async { Ok(oauth_credential("new", "new", NOW)) })
+                }));
+            }
+            provider.set(&models);
+            let login_result = models
+                .login(
+                    "rotating",
+                    ovo_ai::models::AuthType::OAuth,
+                    Arc::new(NoopAuthInteraction),
+                    ovo_ai::auth::types::LoginOptions::default(),
+                )
+                .await
+                .map(|_| ());
+            for result in [login_result, models.logout("rotating", None).await] {
                 match result {
                     Err(failure) => check_failure(failure),
                     Ok(()) => panic!("store rejection must surface"),
@@ -6335,4 +6419,170 @@ async fn oauth_deadline_bounds_an_uncooperative_handler() {
             .contains("log in again")
     );
     assert_eq!(rig.scripted.count(), 1);
+}
+
+/// parity: AI-AUTH-OAUTH
+struct ScriptedCancelInteraction {
+    signal: CancellationToken,
+}
+impl ovo_ai::auth::types::AuthInteraction for ScriptedCancelInteraction {
+    fn signal(&self) -> CancellationToken {
+        self.signal.clone()
+    }
+    fn prompt(
+        &self,
+        _prompt: ovo_ai::auth::types::AuthPrompt,
+    ) -> BoxFuture<'_, Result<String, ModelsError>> {
+        Box::pin(async { Err(ModelsError::new(ModelsErrorCode::Auth, "unexpected")) })
+    }
+    fn notify(&self, _event: ovo_ai::auth::types::AuthEvent) {}
+}
+
+fn oauth_provider_with_login(
+    id: &str,
+    name: &str,
+    login: ovo_ai::auth::resolve::OauthLogin,
+) -> TestProvider {
+    let mut provider = TestProvider::new(id);
+    provider.auth = ProviderAuth {
+        api_key: None,
+        oauth: Some(OAuthAuth {
+            name: name.to_owned(),
+            is_subscription: true,
+            login_label: Some(String::from("Sign in")),
+            signed_in_label: Some(String::from("Connected")),
+            login: Some(login),
+            to_auth: Arc::new(|cred| {
+                let access = cred.access.clone();
+                Box::pin(async move {
+                    Ok(ModelAuth {
+                        api_key: Some(access),
+                        ..ModelAuth::default()
+                    })
+                })
+            }),
+            refresh: failing_refresh(),
+        }),
+    };
+    provider
+}
+
+#[tokio::test]
+async fn oauth_interaction() {
+    use ovo_ai::auth::types::LoginOptions;
+    use ovo_ai::models::AuthType;
+
+    let store = Arc::new(InMemoryCredentialStore::new());
+    let mut options = CreateModelsOptions::default();
+    let credentials: Arc<dyn CredentialStore> = Arc::<InMemoryCredentialStore>::clone(&store);
+    options.credentials = Some(credentials);
+    let models = create_models(options);
+
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let entered_cb = Arc::clone(&entered);
+    oauth_provider_with_login(
+        "oauth-int",
+        "Interactive OAuth",
+        Arc::new(move |interaction, _opts| {
+            let entered_cb = Arc::clone(&entered_cb);
+            Box::pin(async move {
+                entered_cb.notify_one();
+                interaction.signal().cancelled().await;
+                Ok(OAuthCredential {
+                    access: "should-not-commit".into(),
+                    refresh: "should-not-commit".into(),
+                    expires: 1000.0,
+                    extra: Map::new(),
+                    key_order: Vec::new(),
+                })
+            })
+        }),
+    )
+    .set(&models);
+
+    // Unsupported login kind fails without writes.
+    let err = models
+        .login(
+            "oauth-int",
+            AuthType::ApiKey,
+            Arc::new(ScriptedCancelInteraction {
+                signal: CancellationToken::new(),
+            }),
+            LoginOptions::default(),
+        )
+        .await
+        .expect_err("api_key login unsupported");
+    assert_eq!(err.code, ModelsErrorCode::Auth);
+    assert!(store.read("oauth-int").await.unwrap().is_none());
+
+    // Abort during login commits zero writes.
+    let signal = CancellationToken::new();
+    let cancel_signal = signal.clone();
+    let login_task = tokio::spawn({
+        let models = Arc::clone(&models);
+        async move {
+            models
+                .login(
+                    "oauth-int",
+                    AuthType::OAuth,
+                    Arc::new(ScriptedCancelInteraction { signal }),
+                    LoginOptions::default(),
+                )
+                .await
+        }
+    });
+    entered.notified().await;
+    cancel_signal.cancel();
+    let abort_err = login_task.await.unwrap().expect_err("abort must fail");
+    assert_eq!(abort_err.code, ModelsErrorCode::Auth);
+    assert!(store.read("oauth-int").await.unwrap().is_none());
+
+    // Successful login commits once and logout removes it.
+    let mut ok_provider = TestProvider::new("oauth-ok");
+    ok_provider.auth = ProviderAuth {
+        api_key: None,
+        oauth: Some(OAuthAuth {
+            name: String::from("OK OAuth"),
+            is_subscription: false,
+            login_label: None,
+            signed_in_label: None,
+            login: Some(Arc::new(|_, _| {
+                Box::pin(async {
+                    Ok(OAuthCredential {
+                        access: "ok-access".into(),
+                        refresh: "ok-refresh".into(),
+                        expires: 9_000_000_000_000.0,
+                        extra: Map::new(),
+                        key_order: Vec::new(),
+                    })
+                })
+            })),
+            to_auth: Arc::new(|cred| {
+                let access = cred.access.clone();
+                Box::pin(async move {
+                    Ok(ModelAuth {
+                        api_key: Some(access),
+                        ..ModelAuth::default()
+                    })
+                })
+            }),
+            refresh: failing_refresh(),
+        }),
+    };
+    ok_provider.set(&models);
+    let saved = models
+        .login(
+            "oauth-ok",
+            AuthType::OAuth,
+            Arc::new(ScriptedCancelInteraction {
+                signal: CancellationToken::new(),
+            }),
+            LoginOptions::default(),
+        )
+        .await
+        .expect("login succeeds");
+    assert_eq!(saved.type_tag(), "oauth");
+    assert_eq!(models.list_credentials().await.unwrap().len(), 1);
+    models.logout("oauth-ok", None).await.unwrap();
+    assert!(store.read("oauth-ok").await.unwrap().is_none());
 }

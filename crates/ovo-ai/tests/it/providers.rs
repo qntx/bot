@@ -200,17 +200,11 @@ async fn static_chat_inventory() {
             case["apiKeyAuth"].as_str(),
             "{id}: API key auth"
         );
-        if id == "openai-codex" {
-            assert_eq!(
-                auth.oauth.as_ref().map(|auth| auth.name.as_str()),
-                case["oauth"].as_str(),
-                "{id}: OAuth"
-            );
-        } else {
-            // Other providers' OAuth sign-in flows arrive with their own
-            // milestone; their API-key registrations remain the production surface.
-            assert!(auth.oauth.is_none(), "{id}: oauth before its flow lands");
-        }
+        assert_eq!(
+            auth.oauth.as_ref().map(|auth| auth.name.as_str()),
+            case["oauth"].as_str(),
+            "{id}: OAuth"
+        );
         let models = provider.get_models();
         let catalog = ovo_ai::catalog::models(id, ModelType::Chat)
             .unwrap_or_else(|e| panic!("{id}: catalog: {e}"));
@@ -3860,7 +3854,13 @@ async fn codex_uses_current_oauth() {
         ),
     ] {
         if let Some(credential) = credential {
-            models.login(ID, credential).await.unwrap();
+            store
+                .modify(
+                    ID,
+                    Box::new(move |_| Box::pin(async move { Ok(Some(credential)) })),
+                )
+                .await
+                .unwrap();
         }
         let message = models
             .complete(&model, &context, Some(options.clone()))
@@ -3878,8 +3878,12 @@ async fn codex_uses_current_oauth() {
         super::codex::token("first-account"),
         super::codex::token("second-account"),
     ] {
-        models
-            .login(ID, codex_credential(access, FUTURE))
+        let credential = codex_credential(access, FUTURE);
+        store
+            .modify(
+                ID,
+                Box::new(move |_| Box::pin(async move { Ok(Some(credential)) })),
+            )
             .await
             .unwrap();
         let message = models
