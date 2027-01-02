@@ -359,6 +359,22 @@ async fn prepare_prompts(
     Ok(prompts)
 }
 
+async fn validate_terminal_flags(unknown_flags: &[ovo_ext::PendingFlag]) -> Result<bool, RunError> {
+    if unknown_flags.is_empty() {
+        return Ok(true);
+    }
+    let extensions = linked_extensions().map_err(fatal)?;
+    let mut runner = ovo_ext::Runner::load_with_disabled(extensions, &[]).await;
+    if let Err(errors) = runner.resolve_flags(unknown_flags) {
+        for diagnostic in runner.diagnostics() {
+            stderr_line(&format!("Warning: {diagnostic}"));
+        }
+        print_host_error(&ovo_host::HostError::ExtensionFlags(errors));
+        return Ok(false);
+    }
+    Ok(true)
+}
+
 async fn run_session(
     args: &Args,
     agent: &ovo_config::AgentDir,
@@ -377,6 +393,9 @@ async fn run_session(
             terminal,
             std::io::stdout().is_terminal(),
         ) {
+            if !validate_terminal_flags(&args.unknown_flags).await? {
+                return Ok(ExitCode::from(1));
+            }
             stderr_line(INTERACTIVE_MESSAGE);
             return Ok(ExitCode::from(1));
         }

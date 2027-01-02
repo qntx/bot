@@ -1505,6 +1505,117 @@ fn extension_flags() {
     );
 }
 
+#[cfg(unix)]
+fn run_with_terminal(root: &Root, ext_spec: Option<&Path>, argv: &[&str]) -> (String, String, i32) {
+    use std::ffi::OsStr;
+    use std::io::Read as _;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+
+    let controller_fd = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("openpt");
+    grantpt(&controller_fd).expect("grantpt");
+    unlockpt(&controller_fd).expect("unlockpt");
+    let slave_name = ptsname(&controller_fd, Vec::new()).expect("ptsname");
+    let slave_path = Path::new(OsStr::from_bytes(slave_name.as_bytes()));
+    let terminal = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(slave_path)
+        .expect("open pty slave");
+    let terminal_out = terminal.try_clone().expect("clone pty slave");
+
+    let mut command = root.command(argv);
+    if let Some(spec) = ext_spec {
+        command.env("OVO_TEST_FAUX_EXTENSIONS", spec);
+    }
+    command
+        .stdin(Stdio::from(terminal))
+        .stdout(Stdio::from(terminal_out))
+        .stderr(Stdio::piped());
+    let child = command.spawn().expect("spawn with pty");
+    drop(command);
+
+    let mut controller = std::fs::File::from(controller_fd);
+    let reader = std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            match controller.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => out.extend_from_slice(&buf[..n]),
+                // Linux reports EIO when the last slave handle closes.
+                Err(error) if error.raw_os_error() == Some(5) => break,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) => panic!("read pty controller: {error}"),
+            }
+        }
+        out
+    });
+
+    let output = child.wait_with_output().expect("wait with pty");
+    let stdout = reader.join().expect("join pty reader");
+    (
+        String::from_utf8_lossy(&stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+        output.status.code().unwrap_or(-1),
+    )
+}
+
+/// parity: EXT-FLAGS
+#[cfg(unix)]
+#[test]
+fn extension_flags_in_terminal() {
+    let root = Root::new();
+    let ext_log = root.path().join("ext-events.jsonl");
+    let ext_spec = write_flag_spec(&root, &ext_log);
+    let displaced_warning =
+        "Warning: replaceable (register): built-in displaced by another extension\n";
+    let interactive = "Interactive mode is not available in ovo yet. Use -p \"<prompt>\".\n";
+
+    let cases = [
+        (
+            None,
+            &["--bogus"][..],
+            "Error: Unknown option: --bogus\n".to_owned(),
+        ),
+        (
+            Some(ext_spec.as_path()),
+            &["--bogus"][..],
+            format!("{displaced_warning}Error: Unknown option: --bogus\n"),
+        ),
+        (
+            Some(ext_spec.as_path()),
+            &["--only-replaceable"][..],
+            format!("{displaced_warning}Error: Unknown option: --only-replaceable\n"),
+        ),
+        (
+            Some(ext_spec.as_path()),
+            &["--label"][..],
+            format!("{displaced_warning}Error: Extension flag \"--label\" requires a value\n"),
+        ),
+        (
+            Some(ext_spec.as_path()),
+            &["--strict"][..],
+            interactive.to_owned(),
+        ),
+        (
+            Some(ext_spec.as_path()),
+            &["--label", "ok"][..],
+            interactive.to_owned(),
+        ),
+    ];
+
+    for (spec, argv, expected_stderr) in cases {
+        let (stdout, stderr, code) = run_with_terminal(&root, spec, argv);
+        assert_eq!(code, 1, "{argv:?}");
+        assert_eq!(stdout, "", "{argv:?}");
+        assert_eq!(stderr, expected_stderr, "{argv:?}");
+        assert!(!ext_log.exists(), "{argv:?} must not fire session_start");
+        assert_eq!(root.session_files(), Vec::<PathBuf>::new(), "{argv:?}");
+    }
+}
+
 /// parity: AI-CATALOG-REMOTE
 #[tokio::test]
 async fn catalog_offline() {

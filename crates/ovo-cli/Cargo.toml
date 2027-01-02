@@ -88,5 +88,8 @@ base64   = { workspace = true }
 proptest = { workspace = true }
 wiremock = { workspace = true }
 
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { workspace = true, features = ["pty"] }
+
 [lints]
 workspace = true
