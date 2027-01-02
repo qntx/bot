@@ -1,0 +1,2542 @@
+{
+	"generator": {
+		"script": "scripts/parity/generate-codex-websocket.ts",
+		"node": "v26.13.0",
+		"upstream": "@earendil-works/pi-ai@1.10.0"
+	},
+	"model": {
+		"id": "gpt-5.2-codex",
+		"name": "GPT-5.2 Codex",
+		"api": "openai-codex-responses",
+		"provider": "openai-codex",
+		"baseUrl": "https://chatgpt.invalid/backend-api",
+		"input": [
+			"text"
+		],
+		"cost": {
+			"input": 1,
+			"output": 2,
+			"cacheRead": 0.5,
+			"cacheWrite": 1.5
+		},
+		"reasoning": true,
+		"contextWindow": 400000,
+		"maxTokens": 128000,
+		"compat": {
+			"supportsOpenAIGrammarTools": true
+		}
+	},
+	"sessionId": "trace-session",
+	"account": "synthetic",
+	"sse": "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_sse\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120,\"input_tokens_details\":{\"cached_tokens\":10}}}}\n\n",
+	"cases": [
+		{
+			"name": "payload-order-and-ignored-keys",
+			"connections": [
+				{
+					"frames": [
+						{
+							"type": "text",
+							"data": "{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_codex\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120,\"input_tokens_details\":{\"cached_tokens\":10}}}}"
+						}
+					]
+				}
+			],
+			"turns": [
+				{
+					"options": {
+						"transport": "auto",
+						"payload": {
+							"store": false,
+							"metadata": {
+								"a": 1,
+								"b": 2
+							},
+							"input": [
+								{
+									"role": "user",
+									"content": "hi"
+								}
+							]
+						}
+					},
+					"context": {
+						"messages": [
+							{
+								"role": "user",
+								"content": "turn 0",
+								"timestamp": 0
+							}
+						]
+					},
+					"events": [
+						"start",
+						"done"
+					],
+					"posts": 0,
+					"stats": {
+						"requests": 1,
+						"connectionsCreated": 1,
+						"connectionsReused": 0,
+						"cachedContextRequests": 1,
+						"storeTrueRequests": 0,
+						"fullContextRequests": 1,
+						"deltaRequests": 0,
+						"lastInputItems": 1,
+						"websocketFailures": 0,
+						"sseFallbacks": 0
+					}
+				},
+				{
+					"options": {
+						"transport": "auto",
+						"payload": {
+							"store": false,
+							"metadata": {
+								"a": 1,
+								"b": 2
+							},
+							"input": [
+								{
+									"role": "user",
+									"content": "hi"
+								}
+							],
+							"previous_response_id": "overridden",
+							"max_output_tokens": 128
+						}
+					},
+					"context": {
+						"messages": [
+							{
+								"role": "user",
+								"content": "turn 1",
+								"timestamp": 0
+							}
+						]
+					},
+					"events": [
+						"start",
+						"done"
+					],
+					"posts": 0,
+					"stats": {
+						"requests": 2,
+						"connectionsCreated": 1,
+						"connectionsReused": 1,
+						"cachedContextRequests": 2,
+						"storeTrueRequests": 0,
+						"fullContextRequests": 1,
+						"deltaRequests": 1,
+						"lastInputItems": 0,
+						"websocketFailures": 0,
+						"sseFallbacks": 0,
+						"lastDeltaInputItems": 0,
+						"lastPreviousResponseId": "resp_codex"
+					}
+				},
+				{
+					"options": {
+						"transport": "auto",
+						"payload": {
+							"store": false,
+							"metadata": {
+								"a": 1,
+								"b": 2
+							},
+							"input": [
+								{
+									"content": "hi",
+									"role": "user"
+								}
+							]
+						}
+					},
+					"context": {
+						"messages": [
+							{
+								"role": "user",
+								"content": "turn 2",
+								"timestamp": 0
+							}
+						]
+					},
+					"events": [
+						"start",
+						"done"
+					],
+					"posts": 0,
+					"stats": {
+						"requests": 3,
+						"connectionsCreated": 1,
+						"connectionsReused": 2,
+						"cachedContextRequests": 3,
+						"storeTrueRequests": 0,
+						"fullContextRequests": 2,
+						"deltaRequests": 1,
+						"lastInputItems": 1,
+						"websocketFailures": 0,
+						"sseFallbacks": 0
+					}
+				},
+				{
+					"options": {
+						"transport": "auto",
+						"payload": {
+							"store": false,
+							"metadata": {
+								"a": 1,
+								"b": 2
+							},
+							"input": [
+								{
+									"role": "user",
+									"content": "hi"
+								}
+							]
+						}
+					},
+					"context": {
+						"messages": [
+							{
+								"role": "user",
+								"content": "turn 3",
+								"timestamp": 0
+							}
+						]
+					},
+					"events": [
+						"start",
+						"done"
+					],
+					"posts": 0,
+					"stats": {
+						"requests": 4,
+						"connectionsCreated": 1,
+						"connectionsReused": 3,
+						"cachedContextRequests": 4,
+						"storeTrueRequests": 0,
+						"fullContextRequests": 3,
+						"deltaRequests": 1,
+						"lastInputItems": 1,
+						"websocketFailures": 0,
+						"sseFallbacks": 0
+					}
+				},
+				{
+					"options": {
+						"transport": "auto",
+						"payload": {
+							"store": false,
+							"metadata": {
+								"b": 2,
+								"a": 1
+							},
+							"input": [
+								{
+									"role": "user",
+									"content": "hi"
+								}
+							]
+						}
+					},
+					"context": {
+						"messages": [
+							{
+								"role": "user",
+								"content": "turn 4",
+								"timestamp": 0
+							}
+						]
+					},
+					"events": [
+						"start",
+						"done"
+					],
+					"posts": 0,
+					"stats": {
+						"requests": 5,
+						"connectionsCreated": 1,
+						"connectionsReused": 4,
+						"cachedContextRequests": 5,
+						"storeTrueRequests": 0,
+						"fullContextRequests": 4,
+						"deltaRequests": 1,
+						"lastInputItems": 1,
+						"websocketFailures": 0,
+						"sseFallbacks": 0
+					}
+				},
+				{
+					"options": {
+						"transport": "auto",
+						"payload": {
+							"store": false
+						}
+					},
+					"context": {
+						"messages": [
+							{
+								"role": "user",
+								"content": "turn 5",
+								"timestamp": 0
+							}
+						]
+					},
+					"events": [
+						"start",
+						"done"
+					],
+					"posts": 0,
+					"stats": {
+						"requests": 6,
+						"connectionsCreated": 1,
+						"connectionsReused": 5,
+						"cachedContextRequests": 6,
+						"storeTrueRequests": 0,
+						"fullContextRequests": 5,
+						"deltaRequests": 1,
+						"lastInputItems": 0,
+						"websocketFailures": 0,
+						"sseFallbacks": 0
+					}
+				},
+				{
+					"options": {
+						"transport": "auto",
+						"payload": {
+							"store": false,
+							"input": []
+						}
+					},
+					"context": {
+						"messages": [
+							{
+								"role": "user",
+								"content": "turn 6",
+								"timestamp": 0
+							}
+						]
+					},
+					"events": [
+						"start",
+						"done"
+					],
+					"posts": 0,
+					"stats": {
+						"requests": 7,
+						"connectionsCreated": 1,
+						"connectionsReused": 6,
+						"cachedContextRequests": 7,
+						"storeTrueRequests": 0,
+						"fullContextRequests": 5,
+						"deltaRequests": 2,
+						"lastInputItems": 0,
+						"websocketFailures": 0,
+						"sseFallbacks": 0,
+						"lastDeltaInputItems": 0,
+						"lastPreviousResponseId": "resp_codex"
+					}
+				}
+			],
+			"frames": [
+				[
+					"{\"type\":\"response.create\",\"store\":false,\"metadata\":{\"a\":1,\"b\":2},\"input\":[{\"role\":\"user\",\"content\":\"hi\"}]}",
+					"{\"type\":\"response.create\",\"store\":false,\"metadata\":{\"a\":1,\"b\":2},\"input\":[],\"previous_response_id\":\"resp_codex\",\"max_output_tokens\":128}",
+					"{\"type\":\"response.create\",\"store\":false,\"metadata\":{\"a\":1,\"b\":2},\"input\":[{\"content\":\"hi\",\"role\":\"user\"}]}",
+					"{\"type\":\"response.create\",\"store\":false,\"metadata\":{\"a\":1,\"b\":2},\"input\":[{\"role\":\"user\",\"content\":\"hi\"}]}",
+					"{\"type\":\"response.create\",\"store\":false,\"metadata\":{\"b\":2,\"a\":1},\"input\":[{\"role\":\"user\",\"content\":\"hi\"}]}",
+					"{\"type\":\"response.create\",\"store\":false}",
+					"{\"type\":\"response.create\",\"store\":false,\"input\":[],\"previous_response_id\":\"resp_codex\"}"
+				]
+			]
+		},
+		{
+			"name": "delta-empty-changed-limit-and-mismatch",
+			"connections": [
+				{
+					"frames": [
+						{
+							"type": "text",
+							"data": "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}"
+						},
+						{
+							"type": "text",
+							"data": "{\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"Hello\"}"
+						},
+						{
+							"type": "text",
+							"data": "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\",\"annotations\":[]}]}}"
+						},
+						{
+							"type": "text",
+							"data": "{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_codex\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120,\"input_tokens_details\":{\"cached_tokens\":10}}}}"
+						}
+					]
+				}
+			],
+			"turns": [
+				{
+					"options": {
+						"transport": "auto"
+					},
+					"context": {
+						"messages": [
+							{
+								"role": "user",
+								"content": "turn 0",
+								"timestamp": 0
+							}
+						]
+					},
+					"events": [
+						"start",
+						"text_start",
+						"text_delta",
+						"text_end",
+						"done"
+					],
+					"posts": 0,
+					"stats": {
+						"requests": 1,
+						"connectionsCreated": 1,
+						"connectionsReused": 0,
+						"cachedContextRequests": 1,
+						"storeTrueRequests": 0,
+						"fullContextRequests": 1,
+						"deltaRequests": 0,
+						"lastInputItems": 1,
+						"websocketFailures": 0,
+						"sseFallbacks": 0
+					}
+				},
+				{
+					"options": {
+						"transport": "websocket-cached",
+						"maxTokens": 500
+					},
+					"context": {
+						"messages": [
+							{
+								"role": "user",
+								"content": "turn 0",
+								"timestamp": 0
+							},
+							{
+								"role": "assistant",
+								"content": [
+									{
+										"type": "text",
+										"text": "Hello",
+										"textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+									}
+								],
+								"api": "openai-codex-responses",
+								"provider": "openai-codex",
+								"model": "gpt-5.2-codex",
+								"usage": {
+									"input": 90,
+									"output": 20,
+									"cacheRead": 10,
+									"cacheWrite": 0,
+									"reasoning": 0,
+									"totalTokens": 120,
+									"cost": {
+										"input": 0.00008999999999999999,
+										"output": 0.00004,
+										"cacheRead": 0.0000049999999999999996,
+										"cacheWrite": 0,
+										"total": 0.00013499999999999997,
+										"totalFromProvider": false
+									}
+								},
+								"stopReason": "stop",
+								"timestamp": 0,
+								"responseId": "resp_codex",
+								"rawStopReason": "completed"
+							},
+							{
+								"role": "user",
+								"content": "turn 1",
+								"timestamp": 0
+							}
+						]
+					},
+					"events": [
+						"start",
+						"text_start",
+						"text_delta",
+						"text_end",
+						"done"
+					],
+					"posts": 0,
+					"stats": {
+						"requests": 2,
+						"connectionsCreated": 1,
+						"connectionsReused": 1,
+						"cachedContextRequests": 2,
+						"storeTrueRequests": 0,
+						"fullContextRequests": 1,
+						"deltaRequests": 1,
+						"lastInputItems": 1,
+						"websocketFailures": 0,
+						"sseFallbacks": 0,
+						"lastDeltaInputItems": 1,
+						"lastPreviousResponseId": "resp_codex"
+					}
+				},
+				{
+					"options": {
+						"transport": "auto"
+					},
+					"context": {
+						"messages": [
+							{
+								"role": "user",
+								"content": "turn 0",
+								"timestamp": 0
+							},
+							{
+								"role": "assistant",
+								"content": [
+									{
+										"type": "text",
+										"text": "Hello",
+										"textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+									}
+								],
+								"api": "openai-codex-responses",
+								"provider": "openai-codex",
+								"model": "gpt-5.2-codex",
+								"usage": {
+									"input": 90,
+									"output": 20,
+									"cacheRead": 10,
+									"cacheWrite": 0,
+									"reasoning": 0,
+									"totalTokens": 120,
+									"cost": {
+										"input": 0.00008999999999999999,
+										"output": 0.00004,
+										"cacheRead": 0.0000049999999999999996,
+										"cacheWrite": 0,
+										"total": 0.00013499999999999997,
+										"totalFromProvider": false
+									}
+								},
+								"stopReason": "stop",
+								"timestamp": 0,
+								"responseId": "resp_codex",
+								"rawStopReason": "completed"
+							},
+							{
+								"role": "user",
+								"content": "turn 1",
+								"timestamp": 0
+							},
+							{
+								"role": "assistant",
+								"content": [
+									{
+										"type": "text",
+										"text": "Hello",
+										"textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+									}
+								],
+								"api": "openai-codex-responses",
+								"provider": "openai-codex",
+								"model": "gpt-5.2-codex",
+								"usage": {
+									"input": 90,
+									"output": 20,
+									"cacheRead": 10,
+									"cacheWrite": 0,
+									"reasoning": 0,
+									"totalTokens": 120,
+									"cost": {
+										"input": 0.00008999999999999999,
+										"output": 0.00004,
+										"cacheRead": 0.0000049999999999999996,
+										"cacheWrite": 0,
+										"total": 0.00013499999999999997,
+										"totalFromProvider": false
+									}
+								},
+								"stopReason": "stop",
+								"timestamp": 0,
+								"responseId": "resp_codex",
+								"rawStopReason": "completed"
+							}
+						]
+					},
+					"events": [
+						"start",
+						"text_start",
+						"text_delta",
+						"text_end",
+						"done"
+					],
+					"posts": 0,
+					"stats": {
+						"requests": 3,
+						"connectionsCreated": 1,
+						"connectionsReused": 2,
+						"cachedContextRequests": 3,
+						"storeTrueRequests": 0,
+						"fullContextRequests": 1,
+						"deltaRequests": 2,
+						"lastInputItems": 0,
+						"websocketFailures": 0,
+						"sseFallbacks": 0,
+						"lastDeltaInputItems": 0,
+						"lastPreviousResponseId": "resp_codex"
+					}
+				},
+				{
+					"options": {
+						"transport": "auto",
+						"temperature": 0.3
+					},
+					"context": {
+						"messages": [
+							{
+								"role": "user",
+								"content": "turn 0",
+								"timestamp": 0
+							},
+							{
+								"role": "assistant",
+								"content": [
+									{
+										"type": "text",
+										"text": "Hello",
+										"textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+									}
+								],
+								"api": "openai-codex-responses",
+								"provider": "openai-codex",
+								"model": "gpt-5.2-codex",
+								"usage": {
+									"input": 90,
+									"output": 20,
+									"cacheRead": 10,
+									"cacheWrite": 0,
+									"reasoning": 0,
+									"totalTokens": 120,
+									"cost": {
+										"input": 0.00008999999999999999,
+										"output": 0.00004,
+										"cacheRead": 0.0000049999999999999996,
+										"cacheWrite": 0,
+										"total": 0.00013499999999999997,
+										"totalFromProvider": false
+									}
+								},
+								"stopReason": "stop",
+								"timestamp": 0,
+								"responseId": "resp_codex",
+								"rawStopReason": "completed"
+							},
+							{
+								"role": "user",
+								"content": "turn 1",
+								"timestamp": 0
+							},
+							{
+								"role": "assistant",
+								"content": [
+									{
+										"type": "text",
+										"text": "Hello",
+										"textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+									}
+								],
+								"api": "openai-codex-responses",
+								"provider": "openai-codex",
+								"model": "gpt-5.2-codex",
+								"usage": {
+									"input": 90,
+									"output": 20,
+									"cacheRead": 10,
+									"cacheWrite": 0,
+									"reasoning": 0,
+									"totalTokens": 120,
+									"cost": {
+										"input": 0.00008999999999999999,
+										"output": 0.00004,
+										"cacheRead": 0.0000049999999999999996,
+										"cacheWrite": 0,
+										"total": 0.00013499999999999997,
+										"totalFromProvider": false
+									}
+								},
+								"stopReason": "stop",
+								"timestamp": 0,
+								"responseId": "resp_codex",
+								"rawStopReason": "completed"
+							},
+							{
+								"role": "assistant",
+								"content": [
+									{
+										"type": "text",
+										"text": "Hello",
+										"textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+									}
+								],
+								"api": "openai-codex-responses",
+								"provider": "openai-codex",
+								"model": "gpt-5.2-codex",
+								"usage": {
+									"input": 90,
+									"output": 20,
+									"cacheRead": 10,
+									"cacheWrite": 0,
+									"reasoning": 0,
+									"totalTokens": 120,
+									"cost": {
+										"input": 0.00008999999999999999,
+										"output": 0.00004,
+										"cacheRead": 0.0000049999999999999996,
+										"cacheWrite": 0,
+										"total": 0.00013499999999999997,
+										"totalFromProvider": false
+									}
+								},
+								"stopReason": "stop",
+								"timestamp": 0,
+								"responseId": "resp_codex",
+								"rawStopReason": "completed"
+							},
+							{
+								"role": "user",
+								"content": "turn 3",
+								"timestamp": 0
+							}
+						]
+					},
+					"events": [
+						"start",
+						"text_start",
+						"text_delta",
+						"text_end",
+						"done"
+					],
+					"posts": 0,
+					"stats": {
+						"requests": 4,
+						"connectionsCreated": 1,
+						"connectionsReused": 3,
+						"cachedContextRequests": 4,
+						"storeTrueRequests": 0,
+						"fullContextRequests": 2,
+						"deltaRequests": 2,
+						"lastInputItems": 6,
+						"websocketFailures": 0,
+						"sseFallbacks": 0
+					}
+				},
+				{
+					"options": {
+						"transport": "auto",
+						"temperature": 0.3
+					},
+					"context": {
+						"messages": [
+							{
+								"role": "user",
+								"content": "turn 4",
+								"timestamp": 0
+							}
+						]
+					},
+					"events": [
+						"start",
+						"text_start",
+						"text_delta",
+						"text_end",
+						"done"
+					],
+					"posts": 0,
+					"stats": {
+						"requests": 5,
+						"connectionsCreated": 1,
+						"connectionsReused": 4,
+						"cachedContextRequests": 5,
+						"storeTrueRequests": 0,
+						"fullContextRequests": 3,
+						"deltaRequests": 2,
+						"lastInputItems": 1,
+						"websocketFailures": 0,
+						"sseFallbacks": 0
+					}
+				}
+			],
+			"frames": [
+				[
+					"{\"type\":\"response.create\",\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"turn 0\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"trace-session\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}",
+					"{\"type\":\"response.create\",\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"turn 1\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"trace-session\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"max_output_tokens\":500,\"reasoning\":{\"effort\":\"none\"},\"previous_response_id\":\"resp_codex\"}",
+					"{\"type\":\"response.create\",\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"trace-session\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"},\"previous_response_id\":\"resp_codex\"}",
+					"{\"type\":\"response.create\",\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"turn 0\"}]},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\",\"annotations\":[]}],\"status\":\"completed\",\"id\":\"msg_1\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"turn 1\"}]},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\",\"annotations\":[]}],\"status\":\"completed\",\"id\":\"msg_1\"},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\",\"annotations\":[]}],\"status\":\"completed\",\"id\":\"msg_1\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"turn 3\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"trace-session\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"temperature\":0.3,\"reasoning\":{\"effort\":\"none\"}}",
+					"{\"type\":\"response.create\",\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"turn 4\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"trace-session\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"temperature\":0.3,\"reasoning\":{\"effort\":\"none\"}}"
+				]
+			]
+		},
+		{
+			"name": "full-context-transports-and-retention",
+			"connections": [
+				{
+					"frames": [
+						{
+							"type": "text",
+							"data": "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}"
+						},
+						{
+							"type": "text",
+							"data": "{\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"Hello\"}"
+						},
+						{
+							"type": "text",
+							"data": "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\",\"annotations\":[]}]}}"
+						},
+						{
+							"type": "text",
+							"data": "{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_codex\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120,\"input_tokens_details\":{\"cached_tokens\":10}}}}"
+						}
+					]
+				}
+			],
+			"turns": [
+				{
+					"options": {
+						"transport": "auto"
+					},
+					"context": {
+						"messages": [
+							{
+								"role": "user",
+								"content": "turn 0",
+								"timestamp": 0
+							}
+						]
+					},
+					"events": [
+						"start",
+						"text_start",
+						"text_delta",
+						"text_end",
+						"done"
+					],
+					"posts": 0,
+					"stats": {
+						"requests": 1,
+						"connectionsCreated": 1,
+						"connectionsReused": 0,
+						"cachedContextRequests": 1,
+						"storeTrueRequests": 0,
+						"fullContextRequests": 1,
+						"deltaRequests": 0,
+						"lastInputItems": 1,
+						"websocketFailures": 0,
+						"sseFallbacks": 0
+					}
+				},
+				{
+					"options": {},
+					"context": {
+						"messages": [
+							{
+								"role": "user",
+								"content": "turn 0",
+								"timestamp": 0
+							},
+							{
+								"role": "assistant",
+								"content": [
+									{
+										"type": "text",
+										"text": "Hello",
+										"textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+									}
+								],
+								"api": "openai-codex-responses",
+								"provider": "openai-codex",
+								"model": "gpt-5.2-codex",
+								"usage": {
+									"input": 90,
+									"output": 20,
+									"cacheRead": 10,
+									"cacheWrite": 0,
+									"reasoning": 0,
+									"totalTokens": 120,
+									"cost": {
+										"input": 0.00008999999999999999,
+										"output": 0.00004,
+										"cacheRead": 0.0000049999999999999996,
+										"cacheWrite": 0,
+										"total": 0.00013499999999999997,
+										"totalFromProvider": false
+									}
+								},
+								"stopReason": "stop",
+								"timestamp": 0,
+								"responseId": "resp_codex",
+								"rawStopReason": "completed"
+							},
+							{
+								"role": "user",
+								"content": "turn 1",
+								"timestamp": 0
+							}
+						]
+					},
+					"events": [
+						"start",
+						"text_start",
+						"text_delta",
+						"text_end",
+						"done"
+					],
+					"posts": 0,
+					"stats": {
+						"requests": 2,
+						"connectionsCreated": 1,
+						"connectionsReused": 1,
+						"cachedContextRequests": 1,
+						"storeTrueRequests": 0,
+						"fullContextRequests": 2,
+						"deltaRequests": 0,
+						"lastInputItems": 3,
+						"websocketFailures": 0,
+						"sseFallbacks": 0
+					}
+				},
+				{
+					"options": {
+						"transport": "websocket"
+					},
+					"context": {
+						"messages": [
+							{
+								"role": "user",
+								"content": "turn 0",
+								"timestamp": 0
+							},
+							{
+								"role": "assistant",
+								"content": [
+									{
+										"type": "text",
+										"text": "Hello",
+										"textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+									}
+								],
+								"api": "openai-codex-responses",
+								"provider": "openai-codex",
+								"model": "gpt-5.2-codex",
+								"usage": {
+									"input": 90,
+									"output": 20,
+									"cacheRead": 10,
+									"cacheWrite": 0,
+									"reasoning": 0,
+									"totalTokens": 120,
+									"cost": {
+										"input": 0.00008999999999999999,
+										"output": 0.00004,
+										"cacheRead": 0.0000049999999999999996,
+										"cacheWrite": 0,
+										"total": 0.00013499999999999997,
+										"totalFromProvider": false
+									}
+								},
+								"stopReason": "stop",
+								"timestamp": 0,
+								"responseId": "resp_codex",
+								"rawStopReason": "completed"
+							},
+							{
+								"role": "user",
+								"content": "turn 1",
+								"timestamp": 0
+							},
+							{
+								"role": "assistant",
+								"content": [
+									{
+										"type": "text",
+										"text": "Hello",
+										"textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+									}
+								],
+								"api": "openai-codex-responses",
+								"provider": "openai-codex",
+								"model": "gpt-5.2-codex",
+								"usage": {
+									"input": 90,
+									"output": 20,
+									"cacheRead": 10,
+									"cacheWrite": 0,
+									"reasoning": 0,
+									"totalTokens": 120,
+									"cost": {
+										"input": 0.00008999999999999999,
+										"output": 0.00004,
+										"cacheRead": 0.0000049999999999999996,
+										"cacheWrite": 0,
+										"total": 0.00013499999999999997,
+										"totalFromProvider": false
+									}
+								},
+								"stopReason": "stop",
+								"timestamp": 0,
+								"responseId": "resp_codex",
+								"rawStopReason": "completed"
+							},
+							{
+								"role": "user",
+								"content": "turn 2",
+								"timestamp": 0
+							}
+						]
+					},
+					"events": [
+						"start",
+						"text_start",
+						"text_delta",
+						"text_end",
+						"done"
+					],
+					"posts": 0,
+					"stats": {
+						"requests": 3,
+						"connectionsCreated": 1,
+						"connectionsReused": 2,
+						"cachedContextRequests": 1,
+						"storeTrueRequests": 0,
+						"fullContextRequests": 3,
+						"deltaRequests": 0,
+						"lastInputItems": 5,
+						"websocketFailures": 0,
+						"sseFallbacks": 0
+					}
+				},
+				{
+					"options": {
+						"transport": "auto",
+						"cacheRetention": "none"
+					},
+					"context": {
+						"messages": [
+							{
+								"role": "user",
+								"content": "turn 0",
+								"timestamp": 0
+							},
+							{
+								"role": "assistant",
+								"content": [
+									{
+										"type": "text",
+										"text": "Hello",
+										"textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+									}
+								],
+								"api": "openai-codex-responses",
+								"provider": "openai-codex",
+								"model": "gpt-5.2-codex",
+								"usage": {
+									"input": 90,
+									"output": 20,
+									"cacheRead": 10,
+									"cacheWrite": 0,
+									"reasoning": 0,
+									"totalTokens": 120,
+									"cost": {
+										"input": 0.00008999999999999999,
+										"output": 0.00004,
+										"cacheRead": 0.0000049999999999999996,
+										"cacheWrite": 0,
+										"total": 0.00013499999999999997,
+										"totalFromProvider": false
+									}
+								},
+								"stopReason": "stop",
+								"timestamp": 0,
+								"responseId": "resp_codex",
+								"rawStopReason": "completed"
+							},
+							{
+								"role": "user",
+								"content": "turn 1",
+								"timestamp": 0
+							},
+							{
+								"role": "assistant",
+								"content": [
+									{
+										"type": "text",
+										"text": "Hello",
+										"textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+									}
+								],
+								"api": "openai-codex-responses",
+								"provider": "openai-codex",
+								"model": "gpt-5.2-codex",
+								"usage": {
+									"input": 90,
+									"output": 20,
+									"cacheRead": 10,
+									"cacheWrite": 0,
+									"reasoning": 0,
+									"totalTokens": 120,
+									"cost": {
+										"input": 0.00008999999999999999,
+										"output": 0.00004,
+										"cacheRead": 0.0000049999999999999996,
+										"cacheWrite": 0,
+										"total": 0.00013499999999999997,
+										"totalFromProvider": false
+									}
+								},
+								"stopReason": "stop",
+								"timestamp": 0,
+								"responseId": "resp_codex",
+								"rawStopReason": "completed"
+							},
+							{
+								"role": "user",
+								"content": "turn 2",
+								"timestamp": 0
+							},
+							{
+								"role": "assistant",
+								"content": [
+									{
+										"type": "text",
+										"text": "Hello",
+										"textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+									}
+								],
+								"api": "openai-codex-responses",
+								"provider": "openai-codex",
+								"model": "gpt-5.2-codex",
+								"usage": {
+									"input": 90,
+									"output": 20,
+									"cacheRead": 10,
+									"cacheWrite": 0,
+									"reasoning": 0,
+									"totalTokens": 120,
+									"cost": {
+										"input": 0.00008999999999999999,
+										"output": 0.00004,
+										"cacheRead": 0.0000049999999999999996,
+										"cacheWrite": 0,
+										"total": 0.00013499999999999997,
+										"totalFromProvider": false
+									}
+								},
+								"stopReason": "stop",
+								"timestamp": 0,
+								"responseId": "resp_codex",
+								"rawStopReason": "completed"
+							},
+							{
+								"role": "user",
+								"content": "turn 3",
+								"timestamp": 0
+							}
+						]
+					},
+					"events": [
+						"start",
+						"text_start",
+						"text_delta",
+						"text_end",
+						"done"
+					],
+					"posts": 0,
+					"stats": {
+						"requests": 3,
+						"connectionsCreated": 1,
+						"connectionsReused": 2,
+						"cachedContextRequests": 1,
+						"storeTrueRequests": 0,
+						"fullContextRequests": 3,
+						"deltaRequests": 0,
+						"lastInputItems": 5,
+						"websocketFailures": 0,
+						"sseFallbacks": 0
+					}
+				},
+				{
+					"options": {
+						"transport": "sse"
+					},
+					"context": {
+						"messages": [
+							{
+								"role": "user",
+								"content": "turn 0",
+								"timestamp": 0
+							},
+							{
+								"role": "assistant",
+								"content": [
+									{
+										"type": "text",
+										"text": "Hello",
+										"textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+									}
+								],
+								"api": "openai-codex-responses",
+								"provider": "openai-codex",
+								"model": "gpt-5.2-codex",
+								"usage": {
+									"input": 90,
+									"output": 20,
+									"cacheRead": 10,
+									"cacheWrite": 0,
+									"reasoning": 0,
+									"totalTokens": 120,
+									"cost": {
+										"input": 0.00008999999999999999,
+										"output": 0.00004,
+										"cacheRead": 0.0000049999999999999996,
+										"cacheWrite": 0,
+										"total": 0.00013499999999999997,
+										"totalFromProvider": false
+									}
+								},
+								"stopReason": "stop",
+								"timestamp": 0,
+								"responseId": "resp_codex",
+								"rawStopReason": "completed"
+							},
+							{
+								"role": "user",
+								"content": "turn 1",
+								"timestamp": 0
+							},
+							{
+								"role": "assistant",
+								"content": [
+									{
+										"type": "text",
+										"text": "Hello",
+										"textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+									}
+								],
+								"api": "openai-codex-responses",
+								"provider": "openai-codex",
+								"model": "gpt-5.2-codex",
+								"usage": {
+									"input": 90,
+									"output": 20,
+									"cacheRead": 10,
+									"cacheWrite": 0,
+									"reasoning": 0,
+									"totalTokens": 120,
+									"cost": {
+										"input": 0.00008999999999999999,
+										"output": 0.00004,
+										"cacheRead": 0.0000049999999999999996,
+										"cacheWrite": 0,
+										"total": 0.00013499999999999997,
+										"totalFromProvider": false
+									}
+								},
+								"stopReason": "stop",
+								"timestamp": 0,
+								"responseId": "resp_codex",
+								"rawStopReason": "completed"
+							},
+							{
+								"role": "user",
+								"content": "turn 2",
+								"timestamp": 0
+							},
+							{
+								"role": "assistant",
+								"content": [
+									{
+										"type": "text",
+										"text": "Hello",
+										"textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+									}
+								],
+								"api": "openai-codex-responses",
+								"provider": "openai-codex",
+								"model": "gpt-5.2-codex",
+								"usage": {
+									"input": 90,
+									"output": 20,
+									"cacheRead": 10,
+									"cacheWrite": 0,
+									"reasoning": 0,
+									"totalTokens": 120,
+									"cost": {
+										"input": 0.00008999999999999999,
+										"output": 0.00004,
+										"cacheRead": 0.0000049999999999999996,
+										"cacheWrite": 0,
+										"total": 0.00013499999999999997,
+										"totalFromProvider": false
+									}
+								},
+								"stopReason": "stop",
+								"timestamp": 0,
+								"responseId": "resp_codex",
+								"rawStopReason": "completed"
+							},
+							{
+								"role": "user",
+								"content": "turn 3",
+								"timestamp": 0
+							},
+							{
+								"role": "assistant",
+								"content": [
+									{
+										"type": "text",
+										"text": "Hello",
+										"textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+									}
+								],
+								"api": "openai-codex-responses",
+								"provider": "openai-codex",
+								"model": "gpt-5.2-codex",
+								"usage": {
+									"input": 90,
+									"output": 20,
+									"cacheRead": 10,
+									"cacheWrite": 0,
+									"reasoning": 0,
+									"totalTokens": 120,
+									"cost": {
+										"input": 0.00008999999999999999,
+										"output": 0.00004,
+										"cacheRead": 0.0000049999999999999996,
+										"cacheWrite": 0,
+										"total": 0.00013499999999999997,
+										"totalFromProvider": false
+									}
+								},
+								"stopReason": "stop",
+								"timestamp": 0,
+								"responseId": "resp_codex",
+								"rawStopReason": "completed"
+							},
+							{
+								"role": "user",
+								"content": "turn 4",
+								"timestamp": 0
+							}
+						]
+					},
+					"events": [
+						"start",
+						"done"
+					],
+					"posts": 1,
+					"stats": {
+						"requests": 3,
+						"connectionsCreated": 1,
+						"connectionsReused": 2,
+						"cachedContextRequests": 1,
+						"storeTrueRequests": 0,
+						"fullContextRequests": 3,
+						"deltaRequests": 0,
+						"lastInputItems": 5,
+						"websocketFailures": 0,
+						"sseFallbacks": 0
+					}
+				}
+			],
+			"frames": [
+				[
+					"{\"type\":\"response.create\",\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"turn 0\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"trace-session\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}",
+					"{\"type\":\"response.create\",\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"turn 0\"}]},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\",\"annotations\":[]}],\"status\":\"completed\",\"id\":\"msg_1\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"turn 1\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"trace-session\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}",
+					"{\"type\":\"response.create\",\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"turn 0\"}]},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\",\"annotations\":[]}],\"status\":\"completed\",\"id\":\"msg_1\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"turn 1\"}]},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\",\"annotations\":[]}],\"status\":\"completed\",\"id\":\"msg_1\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"turn 2\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"trace-session\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}"
+				],
+				[
+					"{\"type\":\"response.create\",\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"turn 0\"}]},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\",\"annotations\":[]}],\"status\":\"completed\",\"id\":\"msg_1\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"turn 1\"}]},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\",\"annotations\":[]}],\"status\":\"completed\",\"id\":\"msg_1\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"turn 2\"}]},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\",\"annotations\":[]}],\"status\":\"completed\",\"id\":\"msg_1\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"turn 3\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}"
+				]
+			]
+		},
+		{
+			"name": "tool-output-is-new-input",
+			"connections": [
+				{
+					"turns": [
+						[
+							{
+								"type": "text",
+								"data": "{\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"read\",\"arguments\":\"\"}}"
+							},
+							{
+								"type": "text",
+								"data": "{\"type\":\"response.function_call_arguments.delta\",\"delta\":\"{\\\"n\\\":1}\"}"
+							},
+							{
+								"type": "text",
+								"data": "{\"type\":\"response.output_item.done\",\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"read\",\"arguments\":\"{\\\"n\\\":1}\"}}"
+							},
+							{
+								"type": "text",
+								"data": "{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_codex\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120,\"input_tokens_details\":{\"cached_tokens\":10}}}}"
+							}
+						],
+						[
+							{
+								"type": "text",
+								"data": "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}"
+							},
+							{
+								"type": "text",
+								"data": "{\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"Hello\"}"
+							},
+							{
+								"type": "text",
+								"data": "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\",\"annotations\":[]}]}}"
+							},
+							{
+								"type": "text",
+								"data": "{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_codex\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120,\"input_tokens_details\":{\"cached_tokens\":10}}}}"
+							}
+						]
+					]
+				}
+			],
+			"turns": [
+				{
+					"options": {
+						"transport": "websocket-cached"
+					},
+					"context": {
+						"messages": [
+							{
+								"role": "user",
+								"content": "turn 0",
+								"timestamp": 0
+							}
+						]
+					},
+					"events": [
+						"start",
+						"toolcall_start",
+						"toolcall_delta",
+						"toolcall_end",
+						"done"
+					],
+					"posts": 0,
+					"stats": {
+						"requests": 1,
+						"connectionsCreated": 1,
+						"connectionsReused": 0,
+						"cachedContextRequests": 1,
+						"storeTrueRequests": 0,
+						"fullContextRequests": 1,
+						"deltaRequests": 0,
+						"lastInputItems": 1,
+						"websocketFailures": 0,
+						"sseFallbacks": 0
+					}
+				},
+				{
+					"options": {
+						"transport": "websocket-cached"
+					},
+					"context": {
+						"messages": [
+							{
+								"role": "user",
+								"content": "turn 0",
+								"timestamp": 0
+							},
+							{
+								"role": "assistant",
+								"content": [
+									{
+										"type": "toolCall",
+										"id": "call_1|fc_1",
+										"name": "read",
+										"arguments": {
+											"n": 1
+										}
+									}
+								],
+								"api": "openai-codex-responses",
+								"provider": "openai-codex",
+								"model": "gpt-5.2-codex",
+								"usage": {
+									"input": 90,
+									"output": 20,
+									"cacheRead": 10,
+									"cacheWrite": 0,
+									"reasoning": 0,
+									"totalTokens": 120,
+									"cost": {
+										"input": 0.00008999999999999999,
+										"output": 0.00004,
+										"cacheRead": 0.0000049999999999999996,
+										"cacheWrite": 0,
+										"total": 0.00013499999999999997,
+										"totalFromProvider": false
+									}
+								},
+								"stopReason": "toolUse",
+								"timestamp": 0,
+								"responseId": "resp_codex",
+								"rawStopReason": "completed"
+							},
+							{
+								"role": "toolResult",
+								"toolCallId": "call_1|fc_1",
+								"toolName": "read",
+								"content": [
+									{
+										"type": "text",
+										"text": "ok"
+									}
+								],
+								"isError": false,
+								"timestamp": 0
+							},
+							{
+								"role": "user",
+								"content": "turn 1",
+								"timestamp": 0
+							}
+						]
+					},
+					"events": [
+						"start",
+						"text_start",
+						"text_delta",
+						"text_end",
+						"done"
+					],
+					"posts": 0,
+					"stats": {
+						"requests": 2,
+						"connectionsCreated": 1,
+						"connectionsReused": 1,
+						"cachedContextRequests": 2,
+						"storeTrueRequests": 0,
+						"fullContextRequests": 1,
+						"deltaRequests": 1,
+						"lastInputItems": 2,
+						"websocketFailures": 0,
+						"sseFallbacks": 0,
+						"lastDeltaInputItems": 2,
+						"lastPreviousResponseId": "resp_codex"
+					}
+				}
+			],
+			"frames": [
+				[
+					"{\"type\":\"response.create\",\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"turn 0\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"trace-session\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}",
+					"{\"type\":\"response.create\",\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"call_1\",\"output\":\"ok\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"turn 1\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"trace-session\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"},\"previous_response_id\":\"resp_codex\"}"
+				]
+			]
+		},
+		{
+			"name": "grammar-reply-and-output",
+			"connections": [
+				{
+					"turns": [
+						[
+							{
+								"type": "text",
+								"data": "{\"type\":\"response.output_item.added\",\"item\":{\"type\":\"custom_tool_call\",\"id\":\"ctc_1\",\"call_id\":\"call_1\",\"name\":\"edit\",\"input\":\"\"}}"
+							},
+							{
+								"type": "text",
+								"data": "{\"type\":\"response.custom_tool_call_input.delta\",\"delta\":\"aaa\"}"
+							},
+							{
+								"type": "text",
+								"data": "{\"type\":\"response.output_item.done\",\"item\":{\"type\":\"custom_tool_call\",\"id\":\"ctc_1\",\"call_id\":\"call_1\",\"name\":\"edit\",\"input\":\"aaa\"}}"
+							},
+							{
+								"type": "text",
+								"data": "{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_codex\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120,\"input_tokens_details\":{\"cached_tokens\":10}}}}"
+							}
+						],
+						[
+							{
+								"type": "text",
+								"data": "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}"
+							},
+							{
+								"type": "text",
+								"data": "{\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"Hello\"}"
+							},
+							{
+								"type": "text",
+								"data": "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\",\"annotations\":[]}]}}"
+							},
+							{
+								"type": "text",
+								"data": "{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_codex\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120,\"input_tokens_details\":{\"cached_tokens\":10}}}}"
+							}
+						]
+					]
+				}
+			],
+			"turns": [
+				{
+					"options": {
+						"transport": "auto"
+					},
+					"context": {
+						"messages": [
+							{
+								"role": "system",
+								"content": "",
+								"timestamp": 0,
+								"toolsAdded": [
+									{
+										"name": "edit",
+										"description": "Edit",
+										"parameters": {
+											"type": "object",
+											"properties": {
+												"patch": {
+													"type": "string"
+												}
+											},
+											"required": [
+												"patch"
+											]
+										},
+										"constrainedSampling": {
+											"type": "grammar",
+											"variants": {
+												"openai_regex": "a+"
+											}
+										}
+									}
+								]
+							},
+							{
+								"role": "user",
+								"content": "turn 0",
+								"timestamp": 0
+							}
+						]
+					},
+					"events": [
+						"start",
+						"toolcall_start",
+						"toolcall_delta",
+						"toolcall_delta",
+						"toolcall_end",
+						"done"
+					],
+					"posts": 0,
+					"stats": {
+						"requests": 1,
+						"connectionsCreated": 1,
+						"connectionsReused": 0,
+						"cachedContextRequests": 1,
+						"storeTrueRequests": 0,
+						"fullContextRequests": 1,
+						"deltaRequests": 0,
+						"lastInputItems": 1,
+						"websocketFailures": 0,
+						"sseFallbacks": 0
+					}
+				},
+				{
+					"options": {
+						"transport": "websocket-cached"
+					},
+					"context": {
+						"messages": [
+							{
+								"role": "system",
+								"content": "",
+								"timestamp": 0,
+								"toolsAdded": [
+									{
+										"name": "edit",
+										"description": "Edit",
+										"parameters": {
+											"type": "object",
+											"properties": {
+												"patch": {
+													"type": "string"
+												}
+											},
+											"required": [
+												"patch"
+											]
+										},
+										"constrainedSampling": {
+											"type": "grammar",
+											"variants": {
+												"openai_regex": "a+"
+											}
+										}
+									}
+								]
+							},
+							{
+								"role": "user",
+								"content": "turn 0",
+								"timestamp": 0
+							},
+							{
+								"role": "assistant",
+								"content": [
+									{
+										"type": "toolCall",
+										"id": "call_1|ctc_1",
+										"name": "edit",
+										"arguments": {
+											"patch": "aaa"
+										}
+									}
+								],
+								"api": "openai-codex-responses",
+								"provider": "openai-codex",
+								"model": "gpt-5.2-codex",
+								"usage": {
+									"input": 90,
+									"output": 20,
+									"cacheRead": 10,
+									"cacheWrite": 0,
+									"reasoning": 0,
+									"totalTokens": 120,
+									"cost": {
+										"input": 0.00008999999999999999,
+										"output": 0.00004,
+										"cacheRead": 0.0000049999999999999996,
+										"cacheWrite": 0,
+										"total": 0.00013499999999999997,
+										"totalFromProvider": false
+									}
+								},
+								"stopReason": "toolUse",
+								"timestamp": 0,
+								"responseId": "resp_codex",
+								"rawStopReason": "completed"
+							},
+							{
+								"role": "toolResult",
+								"toolCallId": "call_1|ctc_1",
+								"toolName": "edit",
+								"content": [
+									{
+										"type": "text",
+										"text": "ok"
+									}
+								],
+								"isError": false,
+								"timestamp": 0
+							},
+							{
+								"role": "user",
+								"content": "turn 1",
+								"timestamp": 0
+							}
+						]
+					},
+					"events": [
+						"start",
+						"text_start",
+						"text_delta",
+						"text_end",
+						"done"
+					],
+					"posts": 0,
+					"stats": {
+						"requests": 2,
+						"connectionsCreated": 1,
+						"connectionsReused": 1,
+						"cachedContextRequests": 2,
+						"storeTrueRequests": 0,
+						"fullContextRequests": 1,
+						"deltaRequests": 1,
+						"lastInputItems": 2,
+						"websocketFailures": 0,
+						"sseFallbacks": 0,
+						"lastDeltaInputItems": 2,
+						"lastPreviousResponseId": "resp_codex"
+					}
+				}
+			],
+			"frames": [
+				[
+					"{\"type\":\"response.create\",\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"turn 0\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"trace-session\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"tools\":[{\"type\":\"custom\",\"name\":\"edit\",\"description\":\"Edit\",\"format\":{\"type\":\"grammar\",\"syntax\":\"regex\",\"definition\":\"a+\"}}],\"reasoning\":{\"effort\":\"none\"}}",
+					"{\"type\":\"response.create\",\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"type\":\"custom_tool_call_output\",\"call_id\":\"call_1\",\"output\":\"ok\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"turn 1\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"trace-session\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"tools\":[{\"type\":\"custom\",\"name\":\"edit\",\"description\":\"Edit\",\"format\":{\"type\":\"grammar\",\"syntax\":\"regex\",\"definition\":\"a+\"}}],\"reasoning\":{\"effort\":\"none\"},\"previous_response_id\":\"resp_codex\"}"
+				]
+			]
+		},
+		{
+			"name": "no-response-id",
+			"connections": [
+				{
+					"turns": [
+						[
+							{
+								"type": "text",
+								"data": "{\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120,\"input_tokens_details\":{\"cached_tokens\":10}}}}"
+							}
+						],
+						[
+							{
+								"type": "text",
+								"data": "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}"
+							},
+							{
+								"type": "text",
+								"data": "{\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"Hello\"}"
+							},
+							{
+								"type": "text",
+								"data": "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\",\"annotations\":[]}]}}"
+							},
+							{
+								"type": "text",
+								"data": "{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_codex\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120,\"input_tokens_details\":{\"cached_tokens\":10}}}}"
+							}
+						]
+					]
+				}
+			],
+			"turns": [
+				{
+					"options": {
+						"transport": "auto"
+					},
+					"context": {
+						"messages": [
+							{
+								"role": "user",
+								"content": "turn 0",
+								"timestamp": 0
+							}
+						]
+					},
+					"events": [
+						"start",
+						"done"
+					],
+					"posts": 0,
+					"stats": {
+						"requests": 1,
+						"connectionsCreated": 1,
+						"connectionsReused": 0,
+						"cachedContextRequests": 1,
+						"storeTrueRequests": 0,
+						"fullContextRequests": 1,
+						"deltaRequests": 0,
+						"lastInputItems": 1,
+						"websocketFailures": 0,
+						"sseFallbacks": 0
+					}
+				},
+				{
+					"options": {
+						"transport": "auto"
+					},
+					"context": {
+						"messages": [
+							{
+								"role": "user",
+								"content": "turn 0",
+								"timestamp": 0
+							},
+							{
+								"role": "assistant",
+								"content": [],
+								"api": "openai-codex-responses",
+								"provider": "openai-codex",
+								"model": "gpt-5.2-codex",
+								"usage": {
+									"input": 90,
+									"output": 20,
+									"cacheRead": 10,
+									"cacheWrite": 0,
+									"reasoning": 0,
+									"totalTokens": 120,
+									"cost": {
+										"input": 0.00008999999999999999,
+										"output": 0.00004,
+										"cacheRead": 0.0000049999999999999996,
+										"cacheWrite": 0,
+										"total": 0.00013499999999999997,
+										"totalFromProvider": false
+									}
+								},
+								"stopReason": "stop",
+								"timestamp": 0,
+								"rawStopReason": "completed"
+							},
+							{
+								"role": "user",
+								"content": "turn 1",
+								"timestamp": 0
+							}
+						]
+					},
+					"events": [
+						"start",
+						"text_start",
+						"text_delta",
+						"text_end",
+						"done"
+					],
+					"posts": 0,
+					"stats": {
+						"requests": 2,
+						"connectionsCreated": 1,
+						"connectionsReused": 1,
+						"cachedContextRequests": 2,
+						"storeTrueRequests": 0,
+						"fullContextRequests": 2,
+						"deltaRequests": 0,
+						"lastInputItems": 2,
+						"websocketFailures": 0,
+						"sseFallbacks": 0
+					}
+				}
+			],
+			"frames": [
+				[
+					"{\"type\":\"response.create\",\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"turn 0\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"trace-session\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}",
+					"{\"type\":\"response.create\",\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"turn 0\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"turn 1\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"trace-session\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}"
+				]
+			]
+		},
+		{
+			"name": "missing-after-start-then-limit",
+			"connections": [
+				{
+					"turns": [
+						[
+							{
+								"type": "text",
+								"data": "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}"
+							},
+							{
+								"type": "text",
+								"data": "{\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"Hello\"}"
+							},
+							{
+								"type": "text",
+								"data": "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\",\"annotations\":[]}]}}"
+							},
+							{
+								"type": "text",
+								"data": "{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_codex\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120,\"input_tokens_details\":{\"cached_tokens\":10}}}}"
+							}
+						],
+						[
+							{
+								"type": "text",
+								"data": "{\"type\":\"response.created\",\"response\":{\"id\":\"resp_pending\"}}"
+							},
+							{
+								"type": "text",
+								"data": "{\"type\":\"error\",\"code\":\"previous_response_not_found\"}"
+							}
+						]
+					]
+				},
+				{
+					"frames": [
+						{
+							"type": "text",
+							"data": "{\"type\":\"error\",\"code\":\"websocket_connection_limit_reached\"}"
+						}
+					]
+				},
+				{
+					"frames": [
+						{
+							"type": "text",
+							"data": "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}"
+						},
+						{
+							"type": "text",
+							"data": "{\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"Hello\"}"
+						},
+						{
+							"type": "text",
+							"data": "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\",\"annotations\":[]}]}}"
+						},
+						{
+							"type": "text",
+							"data": "{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_codex\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120,\"input_tokens_details\":{\"cached_tokens\":10}}}}"
+						}
+					]
+				}
+			],
+			"turns": [
+				{
+					"options": {
+						"transport": "auto"
+					},
+					"context": {
+						"messages": [
+							{
+								"role": "user",
+								"content": "turn 0",
+								"timestamp": 0
+							}
+						]
+					},
+					"events": [
+						"start",
+						"text_start",
+						"text_delta",
+						"text_end",
+						"done"
+					],
+					"posts": 0,
+					"stats": {
+						"requests": 1,
+						"connectionsCreated": 1,
+						"connectionsReused": 0,
+						"cachedContextRequests": 1,
+						"storeTrueRequests": 0,
+						"fullContextRequests": 1,
+						"deltaRequests": 0,
+						"lastInputItems": 1,
+						"websocketFailures": 0,
+						"sseFallbacks": 0
+					}
+				},
+				{
+					"options": {
+						"transport": "websocket-cached"
+					},
+					"context": {
+						"messages": [
+							{
+								"role": "user",
+								"content": "turn 0",
+								"timestamp": 0
+							},
+							{
+								"role": "assistant",
+								"content": [
+									{
+										"type": "text",
+										"text": "Hello",
+										"textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+									}
+								],
+								"api": "openai-codex-responses",
+								"provider": "openai-codex",
+								"model": "gpt-5.2-codex",
+								"usage": {
+									"input": 90,
+									"output": 20,
+									"cacheRead": 10,
+									"cacheWrite": 0,
+									"reasoning": 0,
+									"totalTokens": 120,
+									"cost": {
+										"input": 0.00008999999999999999,
+										"output": 0.00004,
+										"cacheRead": 0.0000049999999999999996,
+										"cacheWrite": 0,
+										"total": 0.00013499999999999997,
+										"totalFromProvider": false
+									}
+								},
+								"stopReason": "stop",
+								"timestamp": 0,
+								"responseId": "resp_codex",
+								"rawStopReason": "completed"
+							},
+							{
+								"role": "user",
+								"content": "turn 1",
+								"timestamp": 0
+							}
+						]
+					},
+					"events": [
+						"start",
+						"text_start",
+						"text_delta",
+						"text_end",
+						"done"
+					],
+					"posts": 0,
+					"stats": {
+						"requests": 4,
+						"connectionsCreated": 3,
+						"connectionsReused": 1,
+						"cachedContextRequests": 4,
+						"storeTrueRequests": 0,
+						"fullContextRequests": 3,
+						"deltaRequests": 1,
+						"lastInputItems": 3,
+						"websocketFailures": 0,
+						"sseFallbacks": 0
+					}
+				},
+				{
+					"options": {
+						"transport": "auto"
+					},
+					"context": {
+						"messages": [
+							{
+								"role": "user",
+								"content": "turn 0",
+								"timestamp": 0
+							},
+							{
+								"role": "assistant",
+								"content": [
+									{
+										"type": "text",
+										"text": "Hello",
+										"textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+									}
+								],
+								"api": "openai-codex-responses",
+								"provider": "openai-codex",
+								"model": "gpt-5.2-codex",
+								"usage": {
+									"input": 90,
+									"output": 20,
+									"cacheRead": 10,
+									"cacheWrite": 0,
+									"reasoning": 0,
+									"totalTokens": 120,
+									"cost": {
+										"input": 0.00008999999999999999,
+										"output": 0.00004,
+										"cacheRead": 0.0000049999999999999996,
+										"cacheWrite": 0,
+										"total": 0.00013499999999999997,
+										"totalFromProvider": false
+									}
+								},
+								"stopReason": "stop",
+								"timestamp": 0,
+								"responseId": "resp_codex",
+								"rawStopReason": "completed"
+							},
+							{
+								"role": "user",
+								"content": "turn 1",
+								"timestamp": 0
+							},
+							{
+								"role": "assistant",
+								"content": [
+									{
+										"type": "text",
+										"text": "Hello",
+										"textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+									}
+								],
+								"api": "openai-codex-responses",
+								"provider": "openai-codex",
+								"model": "gpt-5.2-codex",
+								"usage": {
+									"input": 90,
+									"output": 20,
+									"cacheRead": 10,
+									"cacheWrite": 0,
+									"reasoning": 0,
+									"totalTokens": 120,
+									"cost": {
+										"input": 0.00008999999999999999,
+										"output": 0.00004,
+										"cacheRead": 0.0000049999999999999996,
+										"cacheWrite": 0,
+										"total": 0.00013499999999999997,
+										"totalFromProvider": false
+									}
+								},
+								"stopReason": "stop",
+								"timestamp": 0,
+								"responseId": "resp_codex",
+								"rawStopReason": "completed"
+							},
+							{
+								"role": "user",
+								"content": "turn 2",
+								"timestamp": 0
+							}
+						]
+					},
+					"events": [
+						"start",
+						"text_start",
+						"text_delta",
+						"text_end",
+						"done"
+					],
+					"posts": 0,
+					"stats": {
+						"requests": 5,
+						"connectionsCreated": 3,
+						"connectionsReused": 2,
+						"cachedContextRequests": 5,
+						"storeTrueRequests": 0,
+						"fullContextRequests": 3,
+						"deltaRequests": 2,
+						"lastInputItems": 1,
+						"websocketFailures": 0,
+						"sseFallbacks": 0,
+						"lastDeltaInputItems": 1,
+						"lastPreviousResponseId": "resp_codex"
+					}
+				}
+			],
+			"frames": [
+				[
+					"{\"type\":\"response.create\",\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"turn 0\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"trace-session\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}",
+					"{\"type\":\"response.create\",\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"turn 1\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"trace-session\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"},\"previous_response_id\":\"resp_codex\"}"
+				],
+				[
+					"{\"type\":\"response.create\",\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"turn 0\"}]},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\",\"annotations\":[]}],\"status\":\"completed\",\"id\":\"msg_1\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"turn 1\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"trace-session\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}"
+				],
+				[
+					"{\"type\":\"response.create\",\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"turn 0\"}]},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\",\"annotations\":[]}],\"status\":\"completed\",\"id\":\"msg_1\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"turn 1\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"trace-session\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}",
+					"{\"type\":\"response.create\",\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"turn 2\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"trace-session\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"},\"previous_response_id\":\"resp_codex\"}"
+				]
+			]
+		},
+		{
+			"name": "missing-twice",
+			"connections": [
+				{
+					"frames": [
+						{
+							"type": "text",
+							"data": "{\"type\":\"error\",\"code\":\"previous_response_not_found\"}"
+						}
+					]
+				}
+			],
+			"turns": [
+				{
+					"options": {
+						"transport": "auto"
+					},
+					"context": {
+						"messages": [
+							{
+								"role": "user",
+								"content": "turn 0",
+								"timestamp": 0
+							}
+						]
+					},
+					"events": [
+						"error"
+					],
+					"posts": 0,
+					"stats": {
+						"requests": 2,
+						"connectionsCreated": 2,
+						"connectionsReused": 0,
+						"cachedContextRequests": 2,
+						"storeTrueRequests": 0,
+						"fullContextRequests": 2,
+						"deltaRequests": 0,
+						"lastInputItems": 1,
+						"websocketFailures": 0,
+						"sseFallbacks": 0
+					}
+				},
+				{
+					"options": {
+						"transport": "auto"
+					},
+					"context": {
+						"messages": [
+							{
+								"role": "user",
+								"content": "turn 0",
+								"timestamp": 0
+							},
+							{
+								"role": "user",
+								"content": "turn 1",
+								"timestamp": 0
+							}
+						]
+					},
+					"events": [
+						"error"
+					],
+					"posts": 0,
+					"stats": {
+						"requests": 4,
+						"connectionsCreated": 4,
+						"connectionsReused": 0,
+						"cachedContextRequests": 4,
+						"storeTrueRequests": 0,
+						"fullContextRequests": 4,
+						"deltaRequests": 0,
+						"lastInputItems": 2,
+						"websocketFailures": 0,
+						"sseFallbacks": 0
+					}
+				}
+			],
+			"frames": [
+				[
+					"{\"type\":\"response.create\",\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"turn 0\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"trace-session\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}"
+				],
+				[
+					"{\"type\":\"response.create\",\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"turn 0\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"trace-session\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}"
+				],
+				[
+					"{\"type\":\"response.create\",\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"turn 0\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"turn 1\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"trace-session\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}"
+				],
+				[
+					"{\"type\":\"response.create\",\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"turn 0\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"turn 1\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"trace-session\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}"
+				]
+			]
+		},
+		{
+			"name": "sticky-before-start",
+			"connections": [
+				{
+					"frames": [
+						{
+							"type": "close",
+							"code": 1011,
+							"reason": "lost"
+						}
+					]
+				}
+			],
+			"turns": [
+				{
+					"options": {
+						"transport": "websocket-cached"
+					},
+					"context": {
+						"messages": [
+							{
+								"role": "user",
+								"content": "turn 0",
+								"timestamp": 0
+							}
+						]
+					},
+					"events": [
+						"start",
+						"done"
+					],
+					"posts": 1,
+					"stats": {
+						"requests": 1,
+						"connectionsCreated": 1,
+						"connectionsReused": 0,
+						"cachedContextRequests": 1,
+						"storeTrueRequests": 0,
+						"fullContextRequests": 1,
+						"deltaRequests": 0,
+						"lastInputItems": 1,
+						"websocketFailures": 1,
+						"sseFallbacks": 1,
+						"lastWebSocketError": "WebSocket closed 1011 lost",
+						"websocketFallbackActive": true
+					}
+				},
+				{
+					"options": {
+						"transport": "auto"
+					},
+					"context": {
+						"messages": [
+							{
+								"role": "user",
+								"content": "turn 0",
+								"timestamp": 0
+							},
+							{
+								"role": "assistant",
+								"content": [],
+								"api": "openai-codex-responses",
+								"provider": "openai-codex",
+								"model": "gpt-5.2-codex",
+								"usage": {
+									"input": 90,
+									"output": 20,
+									"cacheRead": 10,
+									"cacheWrite": 0,
+									"reasoning": 0,
+									"totalTokens": 120,
+									"cost": {
+										"input": 0.00008999999999999999,
+										"output": 0.00004,
+										"cacheRead": 0.0000049999999999999996,
+										"cacheWrite": 0,
+										"total": 0.00013499999999999997,
+										"totalFromProvider": false
+									}
+								},
+								"stopReason": "stop",
+								"timestamp": 0,
+								"diagnostics": [
+									{
+										"type": "provider_transport_failure",
+										"timestamp": 0,
+										"error": {
+											"name": "WebSocketCloseError",
+											"message": "WebSocket closed 1011 lost",
+											"code": 1011
+										},
+										"details": {
+											"configuredTransport": "websocket-cached",
+											"fallbackTransport": "sse",
+											"eventsEmitted": false,
+											"phase": "before_message_stream_start",
+											"requestBytes": 311
+										}
+									}
+								],
+								"responseId": "resp_sse",
+								"rawStopReason": "completed"
+							},
+							{
+								"role": "user",
+								"content": "turn 1",
+								"timestamp": 0
+							}
+						]
+					},
+					"events": [
+						"start",
+						"done"
+					],
+					"posts": 2,
+					"stats": {
+						"requests": 1,
+						"connectionsCreated": 1,
+						"connectionsReused": 0,
+						"cachedContextRequests": 1,
+						"storeTrueRequests": 0,
+						"fullContextRequests": 1,
+						"deltaRequests": 0,
+						"lastInputItems": 1,
+						"websocketFailures": 1,
+						"sseFallbacks": 2,
+						"lastWebSocketError": "WebSocket closed 1011 lost",
+						"websocketFallbackActive": true
+					}
+				}
+			],
+			"frames": [
+				[
+					"{\"type\":\"response.create\",\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"turn 0\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"trace-session\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}"
+				]
+			]
+		},
+		{
+			"name": "sticky-after-start",
+			"connections": [
+				{
+					"frames": [
+						{
+							"type": "text",
+							"data": "{\"type\":\"response.created\",\"response\":{\"id\":\"resp_pending\"}}"
+						},
+						{
+							"type": "close",
+							"code": 1011,
+							"reason": "lost"
+						}
+					]
+				}
+			],
+			"turns": [
+				{
+					"options": {
+						"transport": "auto"
+					},
+					"context": {
+						"messages": [
+							{
+								"role": "user",
+								"content": "turn 0",
+								"timestamp": 0
+							}
+						]
+					},
+					"events": [
+						"start",
+						"error"
+					],
+					"posts": 0,
+					"stats": {
+						"requests": 1,
+						"connectionsCreated": 1,
+						"connectionsReused": 0,
+						"cachedContextRequests": 1,
+						"storeTrueRequests": 0,
+						"fullContextRequests": 1,
+						"deltaRequests": 0,
+						"lastInputItems": 1,
+						"websocketFailures": 1,
+						"sseFallbacks": 0,
+						"lastWebSocketError": "WebSocket closed 1011 lost",
+						"websocketFallbackActive": true
+					}
+				},
+				{
+					"options": {
+						"transport": "websocket-cached"
+					},
+					"context": {
+						"messages": [
+							{
+								"role": "user",
+								"content": "turn 0",
+								"timestamp": 0
+							},
+							{
+								"role": "user",
+								"content": "turn 1",
+								"timestamp": 0
+							}
+						]
+					},
+					"events": [
+						"start",
+						"done"
+					],
+					"posts": 1,
+					"stats": {
+						"requests": 1,
+						"connectionsCreated": 1,
+						"connectionsReused": 0,
+						"cachedContextRequests": 1,
+						"storeTrueRequests": 0,
+						"fullContextRequests": 1,
+						"deltaRequests": 0,
+						"lastInputItems": 1,
+						"websocketFailures": 1,
+						"sseFallbacks": 1,
+						"lastWebSocketError": "WebSocket closed 1011 lost",
+						"websocketFallbackActive": true
+					}
+				}
+			],
+			"frames": [
+				[
+					"{\"type\":\"response.create\",\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"turn 0\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"trace-session\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}"
+				]
+			]
+		}
+	]
+}

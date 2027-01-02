@@ -39,6 +39,7 @@ crates/ovo-ai/src/api/mistral_conversations/convert.rs	packages/ai/src/api/mistr
 crates/ovo-ai/src/api/mistral_conversations/mod.rs	packages/ai/src/api/mistral-conversations.ts
 crates/ovo-ai/src/api/mistral_conversations/stream.rs	packages/ai/src/api/mistral-conversations.ts
 crates/ovo-ai/src/api/openai_codex_responses/mod.rs	packages/ai/src/api/openai-codex-responses.ts
+crates/ovo-ai/src/api/openai_codex_responses/sessions.rs	packages/ai/src/api/openai-codex-responses.ts
 crates/ovo-ai/src/api/openai_codex_responses/stream.rs	packages/ai/src/api/openai-codex-responses.ts
 crates/ovo-ai/src/api/openai_codex_responses/websocket.rs	packages/ai/src/api/openai-codex-responses.ts
 crates/ovo-ai/src/api/openai_completions/compat.rs	packages/ai/src/api/openai-completions.ts
