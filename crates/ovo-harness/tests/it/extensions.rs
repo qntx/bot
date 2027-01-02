@@ -4392,3 +4392,384 @@ async fn extension_nested_calls() {
 
     runtime.dispose().await;
 }
+
+/// parity: EXT-BOUNDARY
+#[tokio::test]
+async fn extension_boundaries() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use futures::StreamExt as _;
+    use ovo_ext::{BoundaryDraft, BoundaryResult, CustomMessageDraft};
+    use ovo_harness::{PromptOutcome, SessionEvent};
+    use ovo_testkit::faux::{
+        FauxOptions, FauxResponseStep, faux_assistant_message, faux_provider, faux_text,
+    };
+
+    // 1. Preview without disk writes, invalid draft rollback, concurrent leaf change,
+    //    aborted run skips agent_before_settle, and valid continuation triggers 1 more run.
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = faux_provider(FauxOptions::default()).expect("faux");
+
+    let mode = Arc::new(Mutex::new("preview_valid"));
+    let settle_calls = Arc::new(AtomicUsize::new(0));
+    let preview_file_bytes = Arc::new(Mutex::new(None::<Vec<u8>>));
+    let target_file = Arc::new(Mutex::new(None::<PathBuf>));
+    let continued_once = Arc::new(AtomicBool::new(false));
+    let stale_runtime = Arc::new(Mutex::new(None::<Arc<ovo_harness::AgentSession>>));
+
+    let linked = {
+        let mode = Arc::clone(&mode);
+        let settle_calls = Arc::clone(&settle_calls);
+        let preview_file_bytes = Arc::clone(&preview_file_bytes);
+        let target_file = Arc::clone(&target_file);
+        let continued_once = Arc::clone(&continued_once);
+        let stale_runtime = Arc::clone(&stale_runtime);
+        ext("boundary", move |r| {
+            let mode_turn = Arc::clone(&mode);
+            let preview_file_bytes = Arc::clone(&preview_file_bytes);
+            let target_file = Arc::clone(&target_file);
+            let stale_runtime = Arc::clone(&stale_runtime);
+            r.on(Handler::TurnEnd(Box::new(move |_event, state| {
+                let mode = *mode_turn.lock().expect("mode");
+                let file = target_file.lock().expect("file").clone();
+                let preview_file_bytes = Arc::clone(&preview_file_bytes);
+                let stale_runtime = Arc::clone(&stale_runtime);
+                let already_staged = !state.entries.is_empty();
+                Box::pin(async move {
+                    if mode == "preview_valid" && !already_staged {
+                        if let Some(path) = file {
+                            *preview_file_bytes.lock().expect("bytes") = std::fs::read(path).ok();
+                        }
+                        return Ok(Some(BoundaryResult {
+                            entries: Some(vec![BoundaryDraft::Custom {
+                                custom_type: "turn_note".to_owned(),
+                                data: Some(serde_json::json!({ "ok": true })),
+                            }]),
+                            continue_run: None,
+                        }));
+                    }
+                    if mode == "invalid_batch" {
+                        return Ok(Some(BoundaryResult {
+                            entries: Some(vec![
+                                BoundaryDraft::Custom {
+                                    custom_type: "good_before_bad".to_owned(),
+                                    data: None,
+                                },
+                                BoundaryDraft::ContextEdit {
+                                    target_id: "nonexistent-entry".to_owned(),
+                                    replacement: None,
+                                },
+                            ]),
+                            continue_run: None,
+                        }));
+                    }
+                    if mode == "stale_leaf" {
+                        let session = stale_runtime.lock().expect("session").clone();
+                        if let Some(session) = session {
+                            session
+                                .append_custom_entry("concurrent".to_owned(), None)
+                                .await
+                                .expect("concurrent append");
+                        }
+                        return Ok(Some(BoundaryResult {
+                            entries: Some(vec![BoundaryDraft::Custom {
+                                custom_type: "stale_draft".to_owned(),
+                                data: None,
+                            }]),
+                            continue_run: None,
+                        }));
+                    }
+                    Ok(None)
+                })
+            })));
+
+            let mode_settle = Arc::clone(&mode);
+            let settle_calls = Arc::clone(&settle_calls);
+            let continued_once = Arc::clone(&continued_once);
+            r.on(Handler::AgentBeforeSettle(Box::new(
+                move |_event, _state| {
+                    let mode = *mode_settle.lock().expect("mode");
+                    let calls = settle_calls.fetch_add(1, Ordering::SeqCst);
+                    let continued = Arc::clone(&continued_once);
+                    Box::pin(async move {
+                        if mode == "continue_once"
+                            && calls == 0
+                            && !continued.swap(true, Ordering::SeqCst)
+                        {
+                            return Ok(Some(BoundaryResult {
+                                entries: Some(vec![BoundaryDraft::CustomMessage(
+                                    CustomMessageDraft {
+                                        custom_type: "settle_followup".to_owned(),
+                                        content: "keep going".to_owned(),
+                                        display: true,
+                                        details: None,
+                                    },
+                                )]),
+                                continue_run: Some(true),
+                            }));
+                        }
+                        if mode == "partial_fail" {
+                            return Ok(Some(BoundaryResult {
+                                entries: Some(vec![
+                                    BoundaryDraft::Custom {
+                                        custom_type: "entry_one".to_owned(),
+                                        data: Some(serde_json::json!({ "n": 1 })),
+                                    },
+                                    BoundaryDraft::Custom {
+                                        custom_type: "entry_two".to_owned(),
+                                        data: Some(serde_json::json!({ "n": 2 })),
+                                    },
+                                ]),
+                                continue_run: Some(true),
+                            }));
+                        }
+                        Ok(None)
+                    })
+                },
+            )));
+            Ok(())
+        })
+    };
+
+    let runner = Runner::load(vec![linked]).await;
+    let runtime = start_runtime(&temp, &faux, runner.into()).await;
+    let session = Arc::clone(runtime.session());
+    *stale_runtime.lock().expect("session") = Some(Arc::clone(&session));
+    let session_file = session.session_file().expect("session file");
+    *target_file.lock().expect("file") = Some(session_file.clone());
+
+    let run_prompt = |text: &str| {
+        let session = Arc::clone(&session);
+        let text = text.to_owned();
+        async move {
+            let PromptOutcome::Started(mut run) = session
+                .prompt(text, ovo_harness::PromptOptions::default())
+                .await
+                .expect("prompt")
+            else {
+                panic!("expected started");
+            };
+            let mut events = Vec::new();
+            while let Some(event) = run.next().await {
+                events.push(event);
+            }
+            let outcome = run.outcome().await;
+            (events, outcome)
+        }
+    };
+
+    // Case A: preview commits after handler returns, file had no turn_note during preview.
+    faux.set_responses(vec![FauxResponseStep::Message(Box::new(
+        faux_assistant_message(vec![faux_text("hi")]),
+    ))]);
+    let (events, outcome) = run_prompt("hello").await;
+    outcome.expect("outcome");
+    let during = preview_file_bytes
+        .lock()
+        .expect("bytes")
+        .as_ref()
+        .map(|b| String::from_utf8_lossy(b).into_owned())
+        .unwrap_or_default();
+    assert!(
+        !during.contains("turn_note"),
+        "preview must not write to disk"
+    );
+    assert!(events.iter().any(|e| matches!(
+        e,
+        SessionEvent::EntryAppended { entry }
+            if entry.get("customType").and_then(serde_json::Value::as_str) == Some("turn_note")
+    )));
+
+    // Case B: invalid draft in batch commits zero entries (neither good_before_bad nor invalid).
+    *mode.lock().expect("mode") = "invalid_batch";
+    faux.set_responses(vec![FauxResponseStep::Message(Box::new(
+        faux_assistant_message(vec![faux_text("ok")]),
+    ))]);
+    let (events, outcome) = run_prompt("bad").await;
+    outcome.expect("outcome");
+    assert!(
+        !events.iter().any(|e| matches!(
+            e,
+            SessionEvent::EntryAppended { entry }
+                if entry.get("customType").and_then(serde_json::Value::as_str) == Some("good_before_bad")
+        )),
+        "invalid batch must commit zero entries"
+    );
+    let disk = std::fs::read_to_string(&session_file).expect("disk");
+    assert!(!disk.contains("good_before_bad"));
+
+    // Case C: concurrent leaf change commits zero entries.
+    *mode.lock().expect("mode") = "stale_leaf";
+    faux.set_responses(vec![FauxResponseStep::Message(Box::new(
+        faux_assistant_message(vec![faux_text("ok")]),
+    ))]);
+    let (events, outcome) = run_prompt("stale").await;
+    outcome.expect("outcome");
+    assert!(
+        !events.iter().any(|e| matches!(
+            e,
+            SessionEvent::EntryAppended { entry }
+                if entry.get("customType").and_then(serde_json::Value::as_str) == Some("stale_draft")
+        )),
+        "stale leaf change must commit zero entries"
+    );
+
+    // Case D: valid continuation triggers exactly 1 more provider run before agent_settled.
+    *mode.lock().expect("mode") = "continue_once";
+    settle_calls.store(0, Ordering::SeqCst);
+    faux.state.lock().expect("state").call_count = 0;
+    faux.set_responses(vec![
+        FauxResponseStep::Message(Box::new(faux_assistant_message(vec![faux_text("one")]))),
+        FauxResponseStep::Message(Box::new(faux_assistant_message(vec![faux_text("two")]))),
+    ]);
+    let (events, outcome) = run_prompt("cont").await;
+    outcome.expect("outcome");
+    assert_eq!(faux.state.lock().expect("state").call_count, 2);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, SessionEvent::AgentSettled { .. }))
+            .count(),
+        1
+    );
+
+    // Case E: aborted run skips agent_before_settle.
+    settle_calls.store(0, Ordering::SeqCst);
+    *mode.lock().expect("mode") = "abort_test";
+    faux.set_responses(vec![FauxResponseStep::Message(Box::new(
+        faux_assistant_message(vec![faux_text("aborted")]),
+    ))]);
+    let PromptOutcome::Started(mut abort_run) = session
+        .prompt("abort me".to_owned(), ovo_harness::PromptOptions::default())
+        .await
+        .expect("prompt")
+    else {
+        panic!("expected started");
+    };
+    session.abort().await;
+    while abort_run.next().await.is_some() {}
+    let _ = abort_run.outcome().await;
+    assert_eq!(settle_calls.load(Ordering::SeqCst), 0);
+
+    *stale_runtime.lock().expect("session") = None;
+    runtime.dispose().await;
+
+    // Case F: write failure on entry 2 preserves committed entry 1 with zero extra provider requests.
+    struct FailSecondSources {
+        armed: AtomicBool,
+        calls: AtomicUsize,
+        path: Mutex<Option<PathBuf>>,
+    }
+    impl ovo_session::Sources for FailSecondSources {
+        fn now_ms(&self) -> i64 {
+            SystemSources.now_ms()
+        }
+        fn random_uuid(&self) -> String {
+            if self.armed.load(Ordering::SeqCst) {
+                let n = self.calls.fetch_add(1, Ordering::SeqCst);
+                if n == 1
+                    && let Some(path) = self.path.lock().expect("path").clone()
+                {
+                    let _ = std::fs::rename(&path, path.with_extension("original"));
+                    let _ = std::fs::create_dir(&path);
+                }
+            }
+            SystemSources.random_uuid()
+        }
+        fn uuid_v7(&self) -> String {
+            SystemSources.uuid_v7()
+        }
+    }
+
+    let temp2 = tempfile::tempdir().expect("tempdir2");
+    let faux2 = faux_provider(FauxOptions::default()).expect("faux2");
+    let fail_sources = Arc::new(FailSecondSources {
+        armed: AtomicBool::new(false),
+        calls: AtomicUsize::new(0),
+        path: Mutex::new(None),
+    });
+    let armed_for_hook = Arc::clone(&fail_sources);
+    let partial_ext = ext("partial", move |r| {
+        let armed_for_hook = Arc::clone(&armed_for_hook);
+        r.on(Handler::AgentBeforeSettle(Box::new(
+            move |_event, _state| {
+                armed_for_hook.armed.store(true, Ordering::SeqCst);
+                Box::pin(async move {
+                    Ok(Some(BoundaryResult {
+                        entries: Some(vec![
+                            BoundaryDraft::Custom {
+                                custom_type: "entry_one".to_owned(),
+                                data: Some(serde_json::json!({ "n": 1 })),
+                            },
+                            BoundaryDraft::Custom {
+                                custom_type: "entry_two".to_owned(),
+                                data: Some(serde_json::json!({ "n": 2 })),
+                            },
+                        ]),
+                        continue_run: Some(true),
+                    }))
+                })
+            },
+        )));
+        Ok(())
+    });
+    let runner2 = Runner::load(vec![partial_ext]).await;
+    let store2 = SessionStore::new(temp2.path().join("agent"), fail_sources.clone());
+    let manager2 = store2
+        .create(&temp2.path().to_string_lossy(), CreateOptions::default())
+        .expect("session2");
+    let mut options2 = AgentSessionOptions::new(
+        temp2.path().to_path_buf(),
+        super::models_with(&faux2),
+        ovo_config::SettingsManager::in_memory(serde_json::Map::new()),
+        Arc::new(LocalExecutor::new()),
+        Arc::new(super::TokioSpawn),
+        fail_sources.clone(),
+        temp2.path().to_path_buf(),
+    );
+    options2.home = temp2.path().join("home");
+    options2.extensions = runner2.into();
+    let session2 = ovo_harness::AgentSession::new(options2, manager2)
+        .await
+        .expect("session2");
+    let file2 = session2.session_file().expect("file2");
+    *fail_sources.path.lock().expect("path") = Some(file2.clone());
+    faux2.state.lock().expect("state").call_count = 0;
+    faux2.set_responses(vec![
+        FauxResponseStep::Message(Box::new(faux_assistant_message(vec![faux_text("first")]))),
+        FauxResponseStep::Message(Box::new(faux_assistant_message(vec![faux_text(
+            "unexpected",
+        )]))),
+    ]);
+    let PromptOutcome::Started(mut run2) = session2
+        .prompt("go".to_owned(), ovo_harness::PromptOptions::default())
+        .await
+        .expect("prompt2")
+    else {
+        panic!("expected started2");
+    };
+    let mut events2 = Vec::new();
+    while let Some(event) = run2.next().await {
+        events2.push(event);
+    }
+    let outcome2 = run2.outcome().await;
+    assert!(
+        matches!(outcome2, Err(ovo_harness::PromptError::Persist(_))),
+        "expected persist error, got {outcome2:?}"
+    );
+    assert_eq!(faux2.state.lock().expect("state").call_count, 1);
+    assert!(events2.iter().any(|e| matches!(
+        e,
+        SessionEvent::EntryAppended { entry }
+            if entry.get("customType").and_then(serde_json::Value::as_str) == Some("entry_one")
+    )));
+    assert!(!events2.iter().any(|e| matches!(
+        e,
+        SessionEvent::EntryAppended { entry }
+            if entry.get("customType").and_then(serde_json::Value::as_str) == Some("entry_two")
+    )));
+    let original = std::fs::read_to_string(file2.with_extension("original")).expect("original");
+    assert!(original.contains("entry_one"));
+    assert!(!original.contains("entry_two"));
+    session2.close().await;
+}

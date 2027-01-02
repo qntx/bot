@@ -103,6 +103,28 @@ enum WriterCommand {
     },
 }
 
+/// Snapshot identifying the active branch tip and total entry count.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct WriterSnapshot {
+    pub(crate) leaf_id: Option<String>,
+    pub(crate) entry_count: usize,
+}
+
+/// Outcome of an atomic boundary draft batch commit.
+pub(crate) enum BoundaryCommit<E> {
+    /// All entries were validated and persisted in order.
+    Committed(Vec<Map<String, Value>>),
+    /// The writer state changed since the preview snapshot; zero entries written.
+    Stale,
+    /// Validation failed before any write; zero entries written and writer not poisoned.
+    Invalid(E),
+    /// Persistence failed mid-batch; `committed` holds the persisted prefix and the writer is poisoned.
+    PartialFailure {
+        committed: Vec<Map<String, Value>>,
+        error: WriteError,
+    },
+}
+
 /// The asynchronous handle of the blocking writer thread.
 pub(crate) struct SessionWriter {
     sender: std_mpsc::Sender<WriterCommand>,
@@ -170,6 +192,62 @@ impl SessionWriter {
                 poison.send_replace(Some(error.clone()));
             }
             respond(reply, result);
+        }));
+        let sent = self.sender.send(command).map_err(|_| WriteError::Closed);
+        async move {
+            sent?;
+            response.await.unwrap_or_else(|_| closed())
+        }
+    }
+
+    /// Atomically check `expected`, validate all boundary entries without
+    /// writing to disk, and append them in sequence.
+    pub(crate) fn commit_boundary_batch<E: Send + 'static>(
+        &self,
+        expected: WriterSnapshot,
+        build: impl FnOnce(&SessionManager) -> Result<Vec<NewEntry>, E> + Send + 'static,
+    ) -> impl Future<Output = Result<BoundaryCommit<E>, WriteError>> {
+        let (reply, response) = oneshot::channel();
+        let command = WriterCommand::Mutate(Box::new(move |session, poison| {
+            if let Some(prior) = poison.borrow().clone() {
+                respond(reply, Err(prior));
+                return;
+            }
+            let current = WriterSnapshot {
+                leaf_id: session.session().leaf_id().map(str::to_owned),
+                entry_count: session.session().entry_count(),
+            };
+            if current != expected {
+                respond(reply, Ok(BoundaryCommit::Stale));
+                return;
+            }
+            let entries = match build(session) {
+                Ok(entries) => entries,
+                Err(error) => {
+                    respond(reply, Ok(BoundaryCommit::Invalid(error)));
+                    return;
+                }
+            };
+            let mut committed = Vec::with_capacity(entries.len());
+            for entry in entries {
+                match session.append(entry) {
+                    Ok(id) => {
+                        if let Some(record) = session.session().entry(&id) {
+                            committed.push(record.as_map().clone());
+                        }
+                    }
+                    Err(append_err) => {
+                        let error = WriteError::from(append_err);
+                        poison.send_replace(Some(error.clone()));
+                        respond(
+                            reply,
+                            Ok(BoundaryCommit::PartialFailure { committed, error }),
+                        );
+                        return;
+                    }
+                }
+            }
+            respond(reply, Ok(BoundaryCommit::Committed(committed)));
         }));
         let sent = self.sender.send(command).map_err(|_| WriteError::Closed);
         async move {

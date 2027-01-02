@@ -8,6 +8,8 @@ use std::time::Duration;
 use ovo_agent::AgentMessage;
 use ovo_ai::provider::BoxFuture;
 use ovo_ai::types::content::ImageContent;
+use ovo_ai::types::message::{AssistantMessage, ToolResultMessage};
+use ovo_ai::types::usage::Usage;
 use ovo_session::SessionHeader;
 use serde_json::{Map, Value};
 use tokio::sync::{Notify, watch};
@@ -658,6 +660,106 @@ pub struct CustomMessageDraft {
     pub details: Option<Value>,
 }
 
+/// Draft entry staged by `turn_end` or `agent_before_settle` boundary handlers.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BoundaryDraft {
+    /// Extension state entry, invisible to LLM context.
+    Custom {
+        /// Extension-defined type discriminator.
+        custom_type: String,
+        /// Optional structured data.
+        data: Option<Value>,
+    },
+    /// Extension message entry, visible in LLM context.
+    CustomMessage(CustomMessageDraft),
+    /// Append-only edit or omission of an existing context entry.
+    ContextEdit {
+        /// Target entry id on the active branch.
+        target_id: String,
+        /// Replacement content, or `None` to omit from context.
+        replacement: Option<Value>,
+    },
+    /// Compaction boundary entry.
+    Compaction {
+        /// Summary text.
+        summary: String,
+        /// First kept entry id on the active branch.
+        first_kept_entry_id: String,
+        /// Optional extension-specific details.
+        details: Option<Value>,
+        /// Optional summarization usage.
+        usage: Option<Usage>,
+    },
+}
+
+/// Outcome reported to `turn_end` and `agent_before_settle` handlers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BoundaryOutcome {
+    /// Turn or run completed normally.
+    Completed,
+    /// Turn or run was aborted.
+    Aborted,
+    /// Turn or run ended with an error.
+    Error,
+}
+
+/// In-memory projection preview supplied to boundary handlers.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BoundaryContext {
+    /// Projected entry records visible to the model.
+    pub context_entries: Vec<Map<String, Value>>,
+    /// Projected agent messages.
+    pub context_messages: Vec<AgentMessage>,
+    /// Messages currently queued for delivery.
+    pub pending_messages: Vec<AgentMessage>,
+    /// Whether the previewed context can continue another turn.
+    pub can_continue: bool,
+}
+
+/// Accumulated state passed across sequential boundary handlers.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BoundaryState {
+    /// Staged drafts accumulated so far.
+    pub entries: Vec<BoundaryDraft>,
+    /// Whether a continuation turn has been requested.
+    pub continue_run: bool,
+    /// Previewed context after applying `entries`.
+    pub context: BoundaryContext,
+}
+
+/// Optional edits returned by a boundary handler.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BoundaryResult {
+    /// Replacement staged drafts, if updated.
+    pub entries: Option<Vec<BoundaryDraft>>,
+    /// Replacement continuation request, if updated.
+    pub continue_run: Option<bool>,
+}
+
+/// Payload for `turn_end`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TurnEndEvent {
+    /// Zero-based turn index within the current run.
+    pub turn_index: usize,
+    /// Assistant message ending the turn.
+    pub message: AssistantMessage,
+    /// Tool results produced during the turn.
+    pub tool_results: Vec<ToolResultMessage>,
+    /// Persisted entry id of the assistant message, when known.
+    pub message_entry_id: Option<String>,
+    /// Persisted entry ids of tool results, when known.
+    pub tool_result_entry_ids: Vec<String>,
+    /// Outcome classification of the turn.
+    pub outcome: BoundaryOutcome,
+}
+
+/// Payload for `agent_before_settle`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AgentBeforeSettleEvent {
+    /// Outcome classification of the run.
+    pub outcome: BoundaryOutcome,
+}
+
 /// Payload for `before_agent_start`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BeforeAgentStartEvent {
@@ -740,6 +842,15 @@ type MessageEndHandler = dyn Fn(&AgentMessage) -> Response<'_, Option<AgentMessa
 type ToolCallHandler = dyn Fn(&ToolCallEvent) -> Response<'_, ToolCallDecision> + Send + Sync;
 type ToolResultHandler =
     dyn Fn(&ToolResultEvent) -> Response<'_, Option<ToolResultEdit>> + Send + Sync;
+type TurnEndHandler = dyn for<'a> Fn(&'a TurnEndEvent, &'a BoundaryState) -> Response<'a, Option<BoundaryResult>>
+    + Send
+    + Sync;
+type AgentBeforeSettleHandler = dyn for<'a> Fn(
+        &'a AgentBeforeSettleEvent,
+        &'a BoundaryState,
+    ) -> Response<'a, Option<BoundaryResult>>
+    + Send
+    + Sync;
 type BusHandler = dyn Fn(&Value) -> Response<'_, ()> + Send + Sync;
 
 /// Callbacks are awaited sequentially. They must yield cooperatively.
@@ -778,6 +889,10 @@ pub enum Handler {
     ToolCall(Box<ToolCallHandler>),
     /// Rewrite a settled tool result field-wise.
     ToolResult(Box<ToolResultHandler>),
+    /// Preview and stage atomic boundary drafts when a turn ends.
+    TurnEnd(Box<TurnEndHandler>),
+    /// Preview and stage atomic boundary drafts before a run settles.
+    AgentBeforeSettle(Box<AgentBeforeSettleHandler>),
     /// Receive messages only on this channel.
     Bus(String, Box<BusHandler>),
 }
@@ -802,6 +917,8 @@ impl fmt::Debug for Handler {
             Self::MessageEnd(_) => "MessageEnd",
             Self::ToolCall(_) => "ToolCall",
             Self::ToolResult(_) => "ToolResult",
+            Self::TurnEnd(_) => "TurnEnd",
+            Self::AgentBeforeSettle(_) => "AgentBeforeSettle",
             Self::Bus(..) => "Bus",
         })
     }
@@ -1650,6 +1767,103 @@ impl Runner {
             merged.structured_content = next_structured;
         }
         changed.then_some(merged)
+    }
+
+    /// Whether any active listener handles `turn_end`.
+    #[must_use]
+    pub fn has_turn_end_handlers(&self) -> bool {
+        self.snapshot()
+            .iter()
+            .any(|l| matches!(l.handler, Handler::TurnEnd(_)))
+    }
+
+    /// Whether any active listener handles `agent_before_settle`.
+    #[must_use]
+    pub fn has_agent_before_settle_handlers(&self) -> bool {
+        self.snapshot()
+            .iter()
+            .any(|l| matches!(l.handler, Handler::AgentBeforeSettle(_)))
+    }
+
+    async fn run_boundary<E: Sync>(
+        &self,
+        event_name: &'static str,
+        event: &E,
+        preview: impl Fn(&[BoundaryDraft]) -> Result<BoundaryContext, ExtensionError> + Sync,
+        match_handler: impl Fn(
+            &Handler,
+        ) -> Option<
+            &(
+                 dyn for<'a> Fn(&'a E, &'a BoundaryState) -> Response<'a, Option<BoundaryResult>>
+                     + Send
+                     + Sync
+             ),
+        >,
+    ) -> Result<BoundaryState, ExtensionError> {
+        let mut state = BoundaryState {
+            entries: Vec::new(),
+            continue_run: false,
+            context: preview(&[])?,
+        };
+        for listener in self.snapshot() {
+            let Some(handler) = match_handler(&listener.handler) else {
+                continue;
+            };
+            let Some(result) =
+                timed(&listener.owner, event_name, || handler(event, &state)).await?
+            else {
+                continue;
+            };
+            if let Some(entries) = result.entries {
+                let context =
+                    preview(&entries).map_err(|error| error.at(&listener.owner, event_name))?;
+                state.entries = entries;
+                state.context = context;
+            }
+            if let Some(continue_run) = result.continue_run {
+                state.continue_run = continue_run;
+            }
+        }
+        Ok(state)
+    }
+
+    /// Dispatch `turn_end` boundary handlers with in-memory previewing.
+    /// Any invalid draft, error, or timeout fails closed.
+    ///
+    /// # Errors
+    /// Returns the first handler error, preview validation error, or timeout.
+    pub async fn turn_end(
+        &self,
+        event: &TurnEndEvent,
+        preview: impl Fn(&[BoundaryDraft]) -> Result<BoundaryContext, ExtensionError> + Sync,
+    ) -> Result<BoundaryState, ExtensionError> {
+        self.run_boundary("turn_end", event, preview, |handler| match handler {
+            Handler::TurnEnd(cb) => Some(cb.as_ref()),
+            _ => None,
+        })
+        .await
+    }
+
+    /// Dispatch `agent_before_settle` boundary handlers with in-memory previewing.
+    /// Any invalid draft, error, or timeout fails closed.
+    ///
+    /// # Errors
+    /// Returns the first handler error, preview validation error, or timeout.
+    pub async fn agent_before_settle(
+        &self,
+        event: &AgentBeforeSettleEvent,
+        preview: impl Fn(&[BoundaryDraft]) -> Result<BoundaryContext, ExtensionError> + Sync,
+    ) -> Result<BoundaryState, ExtensionError> {
+        self.run_boundary(
+            "agent_before_settle",
+            event,
+            preview,
+            |handler| match handler {
+                Handler::AgentBeforeSettle(cb) => Some(cb.as_ref()),
+                _ => None,
+            },
+        )
+        .await
     }
 
     /// Commands keyed by resolved invocation name.

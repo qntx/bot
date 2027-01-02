@@ -17,15 +17,16 @@ pub use registrar::{
     PendingFlagValue, Registrar, Renderer, View,
 };
 pub use runner::{
-    BashDecision, BashOperations, BeforeAgentStartEvent, BeforeAgentStartResult,
-    BeforeForkDecision, Bus, CompactDecision, CompactGateReason, CompactOverride,
+    AgentBeforeSettleEvent, BashDecision, BashOperations, BeforeAgentStartEvent,
+    BeforeAgentStartResult, BeforeForkDecision, BoundaryContext, BoundaryDraft, BoundaryOutcome,
+    BoundaryResult, BoundaryState, Bus, CompactDecision, CompactGateReason, CompactOverride,
     CustomMessageDraft, ExtensionEvent, ForkGatePosition, Handler, InputAction, InputEvent,
     InputSource, ObserveItem, ObservedEvent, Observer, ProjectTrustEvent, PromptEdits,
     ResourcesDiscoverEvent, ResourcesDiscoverReason, ResourcesDiscovery, Runner, RunnerBinding,
     SessionBeforeCompactEvent, SessionBeforeForkEvent, SessionBeforeSwitchEvent,
     SessionBeforeTreeEvent, SessionShutdownEvent, SessionShutdownReason, SessionStartEvent,
     SessionStartReason, ShellDispatch, ShellOutput, Subscription, SwitchReason, TransitionGate,
-    TreeDecision, TreeSummaryOverride, TrustDecision, UserBashEvent,
+    TreeDecision, TreeSummaryOverride, TrustDecision, TurnEndEvent, UserBashEvent,
 };
 pub use tools::{
     ExecuteToolOptions, ExtensionTool, ExtensionToolContext, LoadoutTool, LoadoutUpdate,

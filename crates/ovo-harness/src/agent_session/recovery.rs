@@ -309,6 +309,7 @@ enum Next {
     Run(ovo_agent::RunHandle),
     Append(Vec<AgentMessage>),
     Refresh,
+    BeforeSettle { has_error: bool },
     Settled,
 }
 
@@ -317,6 +318,7 @@ fn advance(
     agent: &Agent,
     decision: &mut Result<PostRun, PromptError>,
     projection: &mut BashProjection,
+    before_settle_done: bool,
 ) -> Next {
     let mut state = shared.lock();
     let aborted = state.run_token.is_cancelled();
@@ -344,6 +346,22 @@ fn advance(
         BashProjection::NeedsRead => return Next::Refresh,
         BashProjection::Ready(messages) => agent.replace_messages(std::mem::take(messages)),
         BashProjection::Unchanged => {}
+    }
+    if !aborted
+        && !before_settle_done
+        && shared.writer.persist_error().is_none()
+        && !matches!(decision, Err(PromptError::Persist(_)))
+        && shared
+            .extensions
+            .current()
+            .has_agent_before_settle_handlers()
+    {
+        let has_error = decision.is_err()
+            || state
+                .run_last_assistant
+                .as_ref()
+                .is_some_and(|a| a.stop_reason == StopReason::Error);
+        return Next::BeforeSettle { has_error };
     }
     if let Some(error) = shared.writer.persist_error() {
         state.note_writer_poison();
@@ -383,8 +401,15 @@ pub(super) async fn post_run_loop(
         let mut decision = post_run_step(&agent, &shared, &mut handle)
             .await
             .map_err(PromptError::Settings);
+        let mut before_settle_done = false;
         loop {
-            match advance(&shared, &agent, &mut decision, &mut projection) {
+            match advance(
+                &shared,
+                &agent,
+                &mut decision,
+                &mut projection,
+                before_settle_done,
+            ) {
                 Next::Run(next) => {
                     handle = next;
                     continue 'runs;
@@ -404,6 +429,21 @@ pub(super) async fn post_run_loop(
                         .projection_messages()
                         .await
                         .map_or(BashProjection::Unchanged, BashProjection::Ready);
+                }
+                Next::BeforeSettle { has_error } => {
+                    match super::boundary::run_before_settle_boundary(&shared, has_error).await {
+                        super::boundary::BeforeSettleOutcome::Continue => {
+                            decision = Ok(PostRun::Continue);
+                            before_settle_done = false;
+                        }
+                        super::boundary::BeforeSettleOutcome::Stop => {
+                            before_settle_done = true;
+                        }
+                        super::boundary::BeforeSettleOutcome::Failed(error) => {
+                            decision = Err(error);
+                            before_settle_done = true;
+                        }
+                    }
                 }
                 Next::Settled => break 'runs decision.map(|_| ()),
             }

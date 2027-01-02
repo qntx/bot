@@ -5,6 +5,7 @@
 //! Print-mode session runtime (`sdk.ts` + `AgentSession`).
 
 pub mod bash;
+mod boundary;
 pub mod compaction;
 pub mod context;
 pub mod events;
@@ -322,6 +323,7 @@ pub(crate) struct MutableState {
     prompt_recording_failure: Option<crate::writer::WriteError>,
     overflow_recovery_attempted: bool,
     run_last_assistant: Option<AssistantMessage>,
+    turn_index: usize,
     compaction_token: Option<CancellationToken>,
     branch_summary_token: Option<CancellationToken>,
     prompt_preflight: u32,
@@ -2575,6 +2577,7 @@ impl AgentSession {
             state.retry_attempt = 0;
             state.retry_cancel = None;
             state.run_last_assistant = None;
+            state.turn_index = 0;
             state.settled = Some(settled.clone());
             state.active_sender = Some(sender);
             state.startup_thinking = state.run_token.child_token();

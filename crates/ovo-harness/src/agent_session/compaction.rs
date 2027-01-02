@@ -662,6 +662,20 @@ impl AgentHooks for Hooks {
         })
     }
 
+    fn finish_turn<'a>(
+        &'a self,
+        turn: AgentTurnContext<'a>,
+        _signal: &'a CancellationToken,
+    ) -> BoxFuture<'a, Option<ovo_agent::AgentTurnDecision>> {
+        Box::pin(async move {
+            if super::boundary::run_turn_end_boundary(&self.shared, &turn).await {
+                Some(ovo_agent::AgentTurnDecision::Continue)
+            } else {
+                None
+            }
+        })
+    }
+
     fn prepare_next_turn<'a>(
         &'a self,
         turn: AgentTurnContext<'a>,

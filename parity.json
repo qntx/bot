@@ -1454,6 +1454,18 @@
       }
     },
     {
+      "id": "EXT-BOUNDARY",
+      "upstream": ["packages/coding-agent/src/core/agent-session.ts"],
+      "vectors": [],
+      "rust": ["crates/ovo-harness/tests/it/extensions.rs"],
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
+    },
+    {
       "id": "TOOL-NESTED",
       "upstream": [
         "packages/coding-agent/src/core/nested-tool-calls.ts",
