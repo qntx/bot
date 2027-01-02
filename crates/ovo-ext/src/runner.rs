@@ -16,7 +16,8 @@ use tokio::time::{self, Instant};
 
 use crate::registrar::Registrations;
 use crate::{
-    Command, Contribution, Extension, ExtensionError, ExtensionKind, Flag, Registrar, Renderer,
+    Command, Contribution, Extension, ExtensionError, ExtensionKind, Flag, FlagError, FlagKind,
+    FlagValue, PendingFlag, PendingFlagValue, Registrar, Renderer,
 };
 
 /// Why `session_start` fired.
@@ -833,10 +834,16 @@ impl Listener {
 #[derive(Clone, Copy, Debug)]
 pub struct Bus<'a>(&'a Runner);
 
-impl Bus<'_> {
+impl<'a> Bus<'a> {
     /// Await subscribed callbacks in order, isolating notification failures.
     pub async fn emit(self, channel: &str, payload: Value) {
         self.0.emit(channel, &payload).await;
+    }
+
+    /// Read a resolved extension flag value.
+    #[must_use]
+    pub fn flag(self, name: &str) -> Option<&'a FlagValue> {
+        self.0.flag(name)
     }
 }
 
@@ -904,7 +911,25 @@ impl RunnerBinding {
     pub async fn stage(&self) -> Runner {
         let old = self.current();
         let disabled = old.disabled.iter().map(String::as_str).collect::<Vec<_>>();
-        Runner::load_with_disabled(old.factories.clone(), &disabled).await
+        let mut next = Runner::load_with_disabled(old.factories.clone(), &disabled).await;
+        for (name, value) in &old.cli_flags {
+            let matches_kind = next
+                .registrations
+                .flags
+                .iter()
+                .find(|flag| flag.name == *name)
+                .is_some_and(|flag| match (&flag.value.kind, value) {
+                    (FlagKind::Boolean(_), FlagValue::Bool(_))
+                    | (FlagKind::String(_), FlagValue::String(_)) => true,
+                    (FlagKind::Boolean(_), FlagValue::String(_))
+                    | (FlagKind::String(_), FlagValue::Bool(_)) => false,
+                });
+            if matches_kind {
+                next.flag_values.insert(name.clone(), value.clone());
+                next.cli_flags.push((name.clone(), value.clone()));
+            }
+        }
+        next
     }
 
     /// Install staged registrations after the session has settled its old listeners.
@@ -928,6 +953,8 @@ pub struct Runner {
     factories: Vec<Arc<dyn Extension>>,
     disabled: Vec<String>,
     registrations: Registrations,
+    flag_values: BTreeMap<String, FlagValue>,
+    cli_flags: Vec<(String, FlagValue)>,
     diagnostics: Vec<ExtensionError>,
     errors: watch::Sender<Option<ExtensionError>>,
     observers: Arc<Mutex<Observers>>,
@@ -968,6 +995,8 @@ impl Runner {
             factories: Vec::new(),
             disabled: Vec::new(),
             registrations: Registrations::default(),
+            flag_values: BTreeMap::new(),
+            cli_flags: Vec::new(),
             diagnostics: Vec::new(),
             errors: watch::Sender::new(None),
             observers: Arc::default(),
@@ -994,10 +1023,25 @@ impl Runner {
                 Err(error) => diagnostics.push(error.at(&r.owner, "register")),
             }
         }
+        let registrations = Registrations::resolve(staged, &mut diagnostics);
+        let mut flag_values = BTreeMap::new();
+        for flag in &registrations.flags {
+            match &flag.value.kind {
+                FlagKind::Boolean(Some(default)) => {
+                    flag_values.insert(flag.name.clone(), FlagValue::Bool(*default));
+                }
+                FlagKind::String(Some(default)) => {
+                    flag_values.insert(flag.name.clone(), FlagValue::String(default.clone()));
+                }
+                FlagKind::Boolean(None) | FlagKind::String(None) => {}
+            }
+        }
         Self {
             factories: items,
             disabled: disabled.iter().map(|id| (*id).to_owned()).collect(),
-            registrations: Registrations::resolve(staged, &mut diagnostics),
+            registrations,
+            flag_values,
+            cli_flags: Vec::new(),
             diagnostics,
             errors: watch::Sender::new(None),
             observers: Arc::default(),
@@ -1545,6 +1589,80 @@ impl Runner {
     #[must_use]
     pub fn flags(&self) -> &[Contribution<Flag>] {
         &self.registrations.flags
+    }
+
+    /// Look up the resolved value of a registered extension flag.
+    #[must_use]
+    pub fn flag(&self, name: &str) -> Option<&FlagValue> {
+        self.flag_values.get(name)
+    }
+
+    /// Resolved extension flag values keyed by flag name.
+    #[must_use]
+    pub const fn flag_values(&self) -> &BTreeMap<String, FlagValue> {
+        &self.flag_values
+    }
+
+    /// Resolve pending CLI flags against winning registrations atomically.
+    ///
+    /// Repeated occurrences collapse in first-seen order with the last value
+    /// winning. On any error, no flag values are modified.
+    ///
+    /// # Errors
+    /// Returns [`FlagError::MissingValue`] for bare string flags and a single
+    /// [`FlagError::Unknown`] containing all unrecognized names in first-seen
+    /// order.
+    pub fn resolve_flags(&mut self, pending: &[PendingFlag]) -> Result<(), Vec<FlagError>> {
+        let mut collapsed: Vec<(&str, &PendingFlagValue)> = Vec::new();
+        for flag in pending {
+            if let Some((_, slot)) = collapsed.iter_mut().find(|(name, _)| *name == flag.name) {
+                *slot = &flag.value;
+            } else {
+                collapsed.push((flag.name.as_str(), &flag.value));
+            }
+        }
+        let mut resolved = Vec::new();
+        let mut errors = Vec::new();
+        let mut unknowns = Vec::new();
+        for (name, value) in collapsed {
+            let Some(declaration) = self
+                .registrations
+                .flags
+                .iter()
+                .find(|entry| entry.name == name)
+            else {
+                unknowns.push(name.to_owned());
+                continue;
+            };
+            match (&declaration.value.kind, value) {
+                (FlagKind::Boolean(_), PendingFlagValue::Present | PendingFlagValue::Value(_)) => {
+                    resolved.push((name.to_owned(), FlagValue::Bool(true)));
+                }
+                (FlagKind::String(_), PendingFlagValue::Value(text)) => {
+                    resolved.push((name.to_owned(), FlagValue::String(text.clone())));
+                }
+                (FlagKind::String(_), PendingFlagValue::Present) => {
+                    errors.push(FlagError::MissingValue {
+                        name: name.to_owned(),
+                    });
+                }
+            }
+        }
+        if !unknowns.is_empty() {
+            errors.push(FlagError::Unknown { names: unknowns });
+        }
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+        for (name, value) in resolved {
+            self.flag_values.insert(name.clone(), value.clone());
+            if let Some((_, slot)) = self.cli_flags.iter_mut().find(|(k, _)| k == &name) {
+                *slot = value;
+            } else {
+                self.cli_flags.push((name, value));
+            }
+        }
+        Ok(())
     }
 
     /// Custom message renderers by type.

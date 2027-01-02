@@ -12,7 +12,8 @@ pub use context::{
     TransitionResult,
 };
 pub use registrar::{
-    Command, CommandHandler, Contribution, Flag, FlagKind, Registrar, Renderer, View,
+    Command, CommandHandler, Contribution, Flag, FlagError, FlagKind, FlagValue, PendingFlag,
+    PendingFlagValue, Registrar, Renderer, View,
 };
 pub use runner::{
     BashDecision, BashOperations, BeforeAgentStartEvent, BeforeAgentStartResult,

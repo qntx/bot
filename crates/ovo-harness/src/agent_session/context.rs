@@ -12,8 +12,8 @@ use futures::future::BoxFuture;
 use ovo_ai::types::model::ModelThinkingLevel;
 use ovo_ext::{
     CommandContext, CommandForkPosition, CommandHost, ContextGate, ContextSnapshot, ExecRequest,
-    ExecResult, ExtensionContext, ExtensionError, HostContext, NavigateOptions, NavigateResult,
-    TransitionResult,
+    ExecResult, ExtensionContext, ExtensionError, FlagValue, HostContext, NavigateOptions,
+    NavigateResult, TransitionResult,
 };
 use ovo_session::NewEntry;
 use ovo_tools::{ExecCommand, ExecError, ExecEvent, ExecPolicy};
@@ -349,6 +349,13 @@ impl HostContext for SessionHostContext {
                 }
                 Err(_) => Err(ExtensionError::Failed),
             }
+        })
+    }
+
+    fn flag(&self, name: String) -> BoxFuture<'_, Result<Option<FlagValue>, ExtensionError>> {
+        Box::pin(async move {
+            let session = self.live_session()?;
+            Ok(session.extensions().flag(&name).cloned())
         })
     }
 }

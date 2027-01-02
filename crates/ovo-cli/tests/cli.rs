@@ -1314,3 +1314,193 @@ mod json_pipe {
         wait_for_exit(child, 129);
     }
 }
+
+fn write_flag_spec(root: &Root, ext_log: &Path) -> PathBuf {
+    let ext_spec = root.path().join("extensions.json");
+    std::fs::write(
+        &ext_spec,
+        serde_json::json!({
+            "log": ext_log,
+            "extensions": [
+                {
+                    "id": "primary",
+                    "kind": "linked",
+                    "flags": [
+                        {
+                            "name": "strict",
+                            "type": "boolean",
+                            "default": false,
+                            "description": "Enable strict mode"
+                        },
+                        {
+                            "name": "label",
+                            "type": "string",
+                            "default": "default-label"
+                        },
+                        {
+                            "name": "tag",
+                            "type": "string",
+                            "description": "Tag value"
+                        }
+                    ]
+                },
+                {
+                    "id": "replaceable",
+                    "kind": "replaceable",
+                    "flags": [
+                        {
+                            "name": "strict",
+                            "type": "string",
+                            "default": "displaced"
+                        },
+                        {
+                            "name": "only-replaceable",
+                            "type": "boolean",
+                            "default": true,
+                            "description": "Should be displaced"
+                        }
+                    ]
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .expect("spec");
+    ext_spec
+}
+
+fn run_with_extensions(
+    root: &Root,
+    ext_spec: &Path,
+    argv: &[&str],
+    script_content: Option<&str>,
+) -> (String, String, i32) {
+    let mut command = root.command(argv);
+    command.env("OVO_TEST_FAUX_EXTENSIONS", ext_spec);
+    if let Some(content) = script_content {
+        command
+            .env("OVO_TEST_FAUX_SCRIPT", root.write_script(content))
+            .env("OVO_TEST_FAUX_LOG", root.path().join("requests.jsonl"));
+    }
+    let mut child = command.spawn().expect("spawn");
+    drop(child.stdin.take());
+    let output = child.wait_with_output().expect("wait");
+    (
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+        output.status.code().unwrap_or(-1),
+    )
+}
+
+fn read_ext_log(path: &Path) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(path)
+        .expect("ext log")
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("json"))
+        .collect()
+}
+
+/// parity: EXT-FLAGS
+#[test]
+fn extension_flags() {
+    let root = Root::new();
+    let ext_log = root.path().join("ext-events.jsonl");
+    let ext_spec = write_flag_spec(&root, &ext_log);
+    let displaced_warning =
+        "Warning: replaceable (register): built-in displaced by another extension\n";
+
+    let (stdout, stderr, code) = run_with_extensions(&root, &ext_spec, &["--help"], None);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("Extension CLI Flags:"), "{stdout}");
+    assert!(
+        stdout.contains("  --strict") && stdout.contains("Enable strict mode"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("  --label <value>") && stdout.contains("Registered by primary"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("  --tag <value>") && stdout.contains("Tag value"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("--only-replaceable"), "{stdout}");
+    assert!(!ext_log.exists(), "help must not fire session_start");
+
+    let faux = script("ok");
+    let cases = [
+        (
+            &["--unknown", "-p", "hi", "--model", "faux/faux-1"][..],
+            "Error: Unknown option: --unknown\n",
+        ),
+        (
+            &["--only-replaceable", "-p", "hi", "--model", "faux/faux-1"][..],
+            "Error: Unknown option: --only-replaceable\n",
+        ),
+        (
+            &["--label"][..],
+            "Error: Extension flag \"--label\" requires a value\n",
+        ),
+        (
+            &["--label", "-p", "hi", "--model", "faux/faux-1"][..],
+            "Error: Extension flag \"--label\" requires a value\n",
+        ),
+        (
+            &["--mode", "rpc", "--unknown"][..],
+            "Error: Unknown option: --unknown\n",
+        ),
+    ];
+    for (argv, error) in cases {
+        let (_, stderr, code) = run_with_extensions(&root, &ext_spec, argv, Some(&faux));
+        assert_eq!(code, 1, "{argv:?}");
+        assert_eq!(stderr, format!("{displaced_warning}{error}"), "{argv:?}");
+        assert!(!ext_log.exists(), "{argv:?}");
+        assert_eq!(root.session_files(), Vec::<PathBuf>::new(), "{argv:?}");
+        assert!(!root.path().join("requests.jsonl").exists(), "{argv:?}");
+    }
+
+    let (stdout, stderr, code) = run_with_extensions(
+        &root,
+        &ext_spec,
+        &[
+            "--strict",
+            "--label",
+            "first",
+            "--label",
+            "second",
+            "--tag=final",
+            "--model",
+            "faux/faux-1",
+            "-p",
+            "hi",
+        ],
+        Some(&faux),
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(stdout, "ok\n");
+    assert_eq!(
+        read_ext_log(&ext_log),
+        vec![serde_json::json!({
+            "event": "session_start",
+            "owner": "primary",
+            "flags": {"strict": true, "label": "second", "tag": "final"}
+        })]
+    );
+
+    std::fs::remove_file(&ext_log).expect("clear log");
+    let (_, stderr, code) = run_with_extensions(
+        &root,
+        &ext_spec,
+        &["--no-session", "--model", "faux/faux-1", "-p", "hi"],
+        Some(&faux),
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(
+        read_ext_log(&ext_log),
+        vec![serde_json::json!({
+            "event": "session_start",
+            "owner": "primary",
+            "flags": {"strict": false, "label": "default-label", "tag": null}
+        })]
+    );
+}

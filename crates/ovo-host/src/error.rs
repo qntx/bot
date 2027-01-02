@@ -57,7 +57,18 @@ pub enum HostError {
     /// operator-facing source chain where one exists.
     #[error("{0}")]
     CreateSession(String),
+    /// Resolving pending CLI extension flags failed.
+    #[error("{}", format_flag_errors(.0))]
+    ExtensionFlags(Vec<ovo_ext::FlagError>),
     /// The harness runtime failed outside the session factory.
     #[error("{0}")]
     Runtime(#[from] ovo_harness::RuntimeError),
+}
+
+fn format_flag_errors(errors: &[ovo_ext::FlagError]) -> String {
+    errors
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
 }

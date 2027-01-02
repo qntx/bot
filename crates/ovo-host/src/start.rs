@@ -643,13 +643,19 @@ async fn start_inner(
         .iter()
         .map(String::as_str)
         .collect();
-    let extensions =
+    let mut extensions =
         ovo_ext::Runner::load_with_disabled(options.extensions.clone(), &disabled).await;
     let mut startup_diagnostics: Vec<Diagnostic> = extensions
         .diagnostics()
         .iter()
         .map(|error| Diagnostic::warning(error.to_string()))
         .collect();
+    if let Err(errors) = extensions.resolve_flags(&options.extension_flags) {
+        for diagnostic in startup_diagnostics {
+            report(diagnostic);
+        }
+        return Err(HostError::ExtensionFlags(errors));
+    }
 
     let bootstrap =
         ovo_config::SettingsManager::load(&options.agent_dir, &options.working_dir, false);

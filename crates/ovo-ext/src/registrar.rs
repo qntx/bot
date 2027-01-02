@@ -42,6 +42,63 @@ pub enum FlagKind {
     String(Option<String>),
 }
 
+/// Raw CLI token value captured before extension flag declarations resolve.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PendingFlagValue {
+    /// Bare `--flag` without a value token.
+    Present,
+    /// `--flag value` or `--flag=value`.
+    Value(String),
+}
+
+/// Pending long CLI flag queued for resolution after extension registration.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingFlag {
+    /// Flag name without the leading `--`.
+    pub name: String,
+    /// Raw token value.
+    pub value: PendingFlagValue,
+}
+
+/// Resolved extension flag value.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum FlagValue {
+    /// Boolean flag state.
+    Bool(bool),
+    /// String flag value.
+    String(String),
+}
+
+/// Failure while resolving pending CLI flags against winning registrations.
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum FlagError {
+    /// A string-typed extension flag was provided without a value.
+    #[error("Extension flag \"--{name}\" requires a value")]
+    MissingValue {
+        /// Registered flag name without the leading `--`.
+        name: String,
+    },
+    /// One or more long options did not match any winning extension flag.
+    #[error("{}", format_unknown_flags(names))]
+    Unknown {
+        /// Deduplicated unknown flag names in first-seen order.
+        names: Vec<String>,
+    },
+}
+
+fn format_unknown_flags(names: &[String]) -> String {
+    if let [single] = names {
+        format!("Unknown option: --{single}")
+    } else {
+        let formatted = names
+            .iter()
+            .map(|name| format!("--{name}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("Unknown options: {formatted}")
+    }
+}
+
 /// Slash command callback receiving argument text and a live command context.
 pub type CommandHandler = Arc<
     dyn Fn(String, CommandContext) -> BoxFuture<'static, Result<(), ExtensionError>> + Send + Sync,

@@ -14,7 +14,7 @@ use ovo_ai::types::model::ModelThinkingLevel;
 use serde_json::Value;
 use tokio::sync::watch;
 
-use crate::ExtensionError;
+use crate::{ExtensionError, FlagValue};
 
 /// Host mode exposed to extension contexts.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -260,6 +260,9 @@ pub trait HostContext: Send + Sync {
 
     /// Execute a program through the session's sandboxed executor.
     fn exec(&self, request: ExecRequest) -> BoxFuture<'_, Result<ExecResult, ExtensionError>>;
+
+    /// Read a resolved extension flag value.
+    fn flag(&self, name: String) -> BoxFuture<'_, Result<Option<FlagValue>, ExtensionError>>;
 }
 
 /// Host backing for slash-command-only actions on [`CommandContext`].
@@ -435,6 +438,15 @@ impl ExtensionContext {
     pub async fn exec(&self, request: ExecRequest) -> Result<ExecResult, ExtensionError> {
         self.gate.check()?;
         self.host.exec(request).await
+    }
+
+    /// Read a resolved extension flag value from the live session runner.
+    ///
+    /// # Errors
+    /// Returns [`ExtensionError::StaleContext`] once the session is retired.
+    pub async fn flag(&self, name: impl Into<String>) -> Result<Option<FlagValue>, ExtensionError> {
+        self.gate.check()?;
+        self.host.flag(name.into()).await
     }
 }
 

@@ -3141,7 +3141,7 @@ impl ovo_tools::Executor for UnavailableExecutor {
 async fn extension_context() {
     use ovo_ext::{
         Command, CommandContext, CommandForkPosition, ContextSnapshot, ExecRequest,
-        ExtensionContext, InputAction, Mode, NavigateOptions,
+        ExtensionContext, Flag, FlagKind, FlagValue, InputAction, Mode, NavigateOptions,
     };
     use ovo_harness::{PromptOptions, PromptOutcome};
 
@@ -3207,6 +3207,11 @@ async fn extension_context() {
     let second_err_ref = Arc::clone(&second_switch_err);
     let runner = RunnerBinding::from(
         Runner::load(vec![ext("ctx-ext", move |r| {
+            r.register_flag(Flag {
+                name: "ctx-flag".into(),
+                description: Some("context flag".into()),
+                kind: FlagKind::Boolean(Some(true)),
+            })?;
             let input_ref = Arc::clone(&input_ref);
             r.on(Handler::Input(Box::new(move |_| {
                 input_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -3227,6 +3232,7 @@ async fn extension_context() {
                     Box::pin(async move {
                         args_ref.lock().expect("args").push(args);
                         let snap = ctx.snapshot().await?;
+                        assert_eq!(ctx.flag("ctx-flag").await?, Some(FlagValue::Bool(true)));
                         *snap_ref.lock().expect("snap") = Some(snap);
                         *old_ctx_ref.lock().expect("old ctx") = Some((*ctx).clone());
                         *old_cmd_ref.lock().expect("old cmd") = Some(ctx);
@@ -3392,6 +3398,10 @@ async fn extension_context() {
     );
     assert_eq!(
         old_ctx.exec(ExecRequest::new("true")).await,
+        Err(ExtensionError::StaleContext)
+    );
+    assert_eq!(
+        old_ctx.flag("ctx-flag").await,
         Err(ExtensionError::StaleContext)
     );
     assert_eq!(
