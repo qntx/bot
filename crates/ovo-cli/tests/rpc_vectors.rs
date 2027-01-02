@@ -564,6 +564,68 @@ mod tests {
         assert_eq!(code, 0);
     }
 
+    /// parity: EXT-EVENTS
+    #[tokio::test]
+    async fn extension_gate_clone_no_leaf() {
+        use std::sync::atomic::AtomicBool;
+
+        use futures::FutureExt as _;
+
+        let dir = tempfile::tempdir().expect("temp");
+        let file = dir.path().join("history.jsonl");
+        let header = json!({"type":"session","version":3,"id":"history","cwd":dir.path()});
+        let entry = json!({"type":"message","id":"first","parentId":null,"message":{"role":"user","content":"root","timestamp":0}});
+        std::fs::write(&file, format!("{header}\n{entry}\n")).expect("history");
+        let mut options = ovo_host::HostOptions::new(
+            dir.path().to_owned(),
+            ovo_config::AgentDir::new(dir.path().join("agent")),
+            Arc::new(ovo_session::SystemSources),
+        );
+        options.session.mode = ovo_host::SessionMode::Open(file.to_string_lossy().into_owned());
+        options
+            .extensions
+            .push(Arc::new(Gate(Arc::new(AtomicBool::new(true)))));
+        let executor = Arc::new(LocalExecutor::new());
+        let runtime = ovo_host::start(options, Arc::<LocalExecutor>::clone(&executor), |_| {})
+            .await
+            .expect("host");
+        runtime
+            .session()
+            .navigate_tree("first", ovo_harness::NavigateTreeOptions::default())
+            .await
+            .outcome()
+            .await
+            .expect("reset leaf");
+        let mut observer = runtime.session().extensions().observe(4);
+        let (mut client, input) = tokio::io::duplex(256);
+        let (tx, mut rx) = mpsc::channel(2);
+        let server = Box::pin(run_rpc_mode(
+            std::future::ready(Startup::Session(runtime, CatalogRefresh::Offline)),
+            executor,
+            tokio::runtime::Handle::current(),
+            input,
+            Box::new(Output(tx)),
+            futures::stream::pending(),
+            |e| panic!("{e}"),
+        ));
+        let dialogue = async move {
+            request(&mut client, json!({"type":"clone","id":"no-leaf"})).await;
+            assert_eq!(
+                record(&mut rx).await,
+                json!({"type":"response","command":"clone","id":"no-leaf","success":false,"error":"Cannot clone session: no current entry selected"})
+            );
+            assert!(observer.next().now_or_never().is_none());
+            drop(client);
+            assert!(rx.recv().await.is_none());
+        };
+        let (code, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(server, dialogue)
+        })
+        .await
+        .expect("no-leaf clone stalled");
+        assert_eq!(code, 0);
+    }
+
     /// parity: RPC-COMMANDS
     #[test]
     fn all_rpc_commands_match_pi() {
