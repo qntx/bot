@@ -99,7 +99,8 @@ impl NewSessionOptions {
 
 /// `assertValidSessionId`: alphanumeric start and end, inner alphanumerics
 /// plus `-`, `_`, `.` (ASCII).
-pub(crate) fn is_valid_session_id(id: &str) -> bool {
+#[must_use]
+pub fn is_valid_session_id(id: &str) -> bool {
     let bytes = id.as_bytes();
     let (first, last) = (bytes.first(), bytes.last());
     let (Some(first), Some(last)) = (first, last) else {

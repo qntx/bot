@@ -5,7 +5,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use ovo_session::{CreateOptions, OpenOptions, SessionManager, SessionStore};
+use ovo_harness::diagnostics::Diagnostic;
+use ovo_session::{CreateOptions, ForkOptions, OpenOptions, SessionManager, SessionStore};
 
 use crate::{HostError, SessionMode, SessionOptions, home_dir};
 
@@ -131,24 +132,71 @@ pub(crate) fn select_session(
     cwd: &str,
     session_dir: Option<&Path>,
     sources: &Arc<dyn ovo_session::Sources>,
-) -> Result<SessionManager, HostError> {
-    if matches!(options.mode, SessionMode::InMemory) {
-        let session = ovo_session::Session::new(
-            cwd,
-            ovo_session::NewSessionOptions::default(),
-            Arc::clone(sources),
-        )?;
-        return Ok(SessionManager::in_memory(session));
+) -> Result<(SessionManager, Vec<Diagnostic>), HostError> {
+    if let Some(id) = &options.session_id
+        && !ovo_session::is_valid_session_id(id)
+    {
+        return Err(HostError::SessionCreate(
+            ovo_session::CreateError::InvalidSessionId,
+        ));
     }
-    if let SessionMode::Open(session_arg) = &options.mode {
-        return open_session_arg(store, cwd, session_dir, session_arg);
-    }
-    if matches!(options.mode, SessionMode::Continue) {
-        return Ok(store.continue_recent(cwd, session_dir)?);
-    }
-    Ok(store.create(cwd, {
-        let mut create_options = CreateOptions::default();
-        create_options.session_dir = session_dir.map(Path::to_path_buf);
-        create_options
-    })?)
+    let mut diagnostics = Vec::new();
+    let manager = match &options.mode {
+        SessionMode::InMemory => {
+            let mut new_options = ovo_session::NewSessionOptions::default();
+            new_options.id.clone_from(&options.session_id);
+            let session = ovo_session::Session::new(cwd, new_options, Arc::clone(sources))?;
+            SessionManager::in_memory(session)
+        }
+        SessionMode::Fork(session_arg) => {
+            if let Some(target_id) = &options.session_id
+                && store.find_by_id(cwd, target_id, session_dir).is_some()
+            {
+                return Err(HostError::SessionSelection(format!(
+                    "Session already exists with id '{target_id}'"
+                )));
+            }
+            let resolved = resolve_session_arg(store, cwd, session_dir, session_arg)
+                .map_err(HostError::SessionSelection)?;
+            let mut fork_options = ForkOptions::default();
+            fork_options.session_dir = session_dir.map(Path::to_path_buf);
+            fork_options.id.clone_from(&options.session_id);
+            store.fork_from(&resolved.path, cwd, fork_options)?
+        }
+        SessionMode::Open(session_arg) => open_session_arg(store, cwd, session_dir, session_arg)?,
+        SessionMode::Continue => store.continue_recent(cwd, session_dir)?,
+        SessionMode::ExactId(id) => {
+            if !ovo_session::is_valid_session_id(id) {
+                return Err(HostError::SessionCreate(
+                    ovo_session::CreateError::InvalidSessionId,
+                ));
+            }
+            if let Some(path) = store.find_by_id(cwd, id, session_dir) {
+                let mut open_options = OpenOptions::default();
+                open_options.session_dir = session_dir.map(Path::to_path_buf);
+                let manager = store.open(&path, open_options)?;
+                if manager.session().session_id() != id {
+                    return Err(HostError::SessionSelection(
+                        "Session ID does not match the selected session".to_owned(),
+                    ));
+                }
+                manager
+            } else {
+                diagnostics.push(Diagnostic::warning(format!(
+                    "No project session found with id '{id}'; creating a new session with that id."
+                )));
+                let mut create_options = CreateOptions::default();
+                create_options.session_dir = session_dir.map(Path::to_path_buf);
+                create_options.id = Some(id.clone());
+                store.create(cwd, create_options)?
+            }
+        }
+        SessionMode::Create => {
+            let mut create_options = CreateOptions::default();
+            create_options.session_dir = session_dir.map(Path::to_path_buf);
+            create_options.id.clone_from(&options.session_id);
+            store.create(cwd, create_options)?
+        }
+    };
+    Ok((manager, diagnostics))
 }

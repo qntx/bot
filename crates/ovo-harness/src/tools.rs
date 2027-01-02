@@ -15,7 +15,7 @@ use ovo_tools::{
 };
 use serde_json::Value;
 
-/// Tool selection option (`--tools` / `--no-tools`).
+/// Tool selection option (`--tools` / `--no-tools` / `--no-builtin-tools`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ToolsOption {
@@ -26,6 +26,10 @@ pub enum ToolsOption {
     Allow(Vec<String>),
     /// Only `+name`/`-name` modifiers change the default list.
     Modify(Vec<String>),
+    /// Disable built-in default tools while keeping contributed extension tools active.
+    NoBuiltin,
+    /// Apply `+name`/`-name` modifiers against an empty built-in base.
+    NoBuiltinModify(Vec<String>),
     /// No tools (`--no-tools`).
     None,
 }
@@ -39,20 +43,25 @@ pub enum ToolListError {
     Message(String),
 }
 
-/// Build a typed tools option from CLI-style entries. `None` means
-/// `--no-tools`; `None` entries mean the default.
+/// Build a typed tools option from CLI-style entries. `no_tools`
+/// overrides both `entries` and `no_builtin_tools`.
 ///
 /// # Errors
 /// Returns [`ToolListError`] for invalid modifier use.
 pub fn parse_tools_option(
     entries: Option<Vec<String>>,
     no_tools: bool,
+    no_builtin_tools: bool,
 ) -> Result<ToolsOption, ToolListError> {
     if no_tools {
         return Ok(ToolsOption::None);
     }
     let Some(entries) = entries else {
-        return Ok(ToolsOption::Default);
+        return Ok(if no_builtin_tools {
+            ToolsOption::NoBuiltin
+        } else {
+            ToolsOption::Default
+        });
     };
     if let Some(error) = ovo_config::settings::tool_list_error(&entries) {
         return Err(ToolListError::Message(error));
@@ -61,7 +70,11 @@ pub fn parse_tools_option(
         .iter()
         .any(|entry| ovo_config::settings::is_tool_modifier(entry))
     {
-        Ok(ToolsOption::Modify(entries))
+        Ok(if no_builtin_tools {
+            ToolsOption::NoBuiltinModify(entries)
+        } else {
+            ToolsOption::Modify(entries)
+        })
     } else {
         Ok(ToolsOption::Allow(entries))
     }
@@ -130,7 +143,7 @@ pub fn selected_tool_names(
     );
     match option {
         ToolsOption::Default => Ok(base),
-        ToolsOption::None => Ok(Vec::new()),
+        ToolsOption::NoBuiltin | ToolsOption::None => Ok(Vec::new()),
         ToolsOption::Allow(entries) => {
             if let Some(error) = ovo_config::settings::tool_list_error(entries) {
                 return Err(ToolListError::Message(error));
@@ -142,6 +155,12 @@ pub fn selected_tool_names(
                 return Err(ToolListError::Message(error));
             }
             Ok(ovo_config::settings::apply_tool_modifiers(&base, entries))
+        }
+        ToolsOption::NoBuiltinModify(entries) => {
+            if let Some(error) = ovo_config::settings::tool_list_error(entries) {
+                return Err(ToolListError::Message(error));
+            }
+            Ok(ovo_config::settings::apply_tool_modifiers(&[], entries))
         }
     }
 }
@@ -157,16 +176,17 @@ pub const fn uses_default_tools(option: &ToolsOption) -> bool {
 #[must_use]
 pub fn default_tool_modifiers(option: &ToolsOption) -> Vec<String> {
     match option {
-        ToolsOption::Modify(entries) => entries.clone(),
+        ToolsOption::Modify(entries) | ToolsOption::NoBuiltinModify(entries) => entries.clone(),
         _ => Vec::new(),
     }
 }
 
 /// Registry of the eight built-in tools in upstream order
 /// (`createAllToolDefinitions`: read, bash, powershell, edit, write, grep,
-/// find, ls).
+/// find, ls) plus extension-contributed tools.
 pub struct ToolRegistry {
     tools: Vec<Arc<dyn AgentTool>>,
+    extension_names: Vec<String>,
     snippets: Vec<(String, String)>,
     guidelines: Vec<(String, Vec<String>)>,
 }
@@ -279,9 +299,31 @@ impl ToolRegistry {
                 Arc::new(find),
                 Arc::new(ls),
             ],
+            extension_names: Vec::new(),
             snippets,
             guidelines,
         }
+    }
+
+    /// Overlay extension-contributed tools. Same-name tools override built-ins silently.
+    pub fn with_extension_tools(&mut self, tools: Vec<Arc<dyn AgentTool>>) {
+        for tool in tools {
+            let name = tool.tool().name.clone();
+            if let Some(slot) = self.tools.iter_mut().find(|old| old.tool().name == name) {
+                *slot = tool;
+            } else {
+                self.tools.push(tool);
+            }
+            if !self.extension_names.contains(&name) {
+                self.extension_names.push(name);
+            }
+        }
+    }
+
+    /// Extension-contributed tool names in registration order.
+    #[must_use]
+    pub fn extension_names(&self) -> &[String] {
+        &self.extension_names
     }
 
     /// Registered names in registry order.
@@ -414,27 +456,38 @@ mod tests {
 
     #[test]
     fn parse_tools_option_classifies_defaults_allow_modify_none_and_errors() {
-        assert_eq!(parse_tools_option(None, false), Ok(ToolsOption::Default));
         assert_eq!(
-            parse_tools_option(Some(owned(&["read"])), true),
+            parse_tools_option(None, false, false),
+            Ok(ToolsOption::Default)
+        );
+        assert_eq!(
+            parse_tools_option(None, false, true),
+            Ok(ToolsOption::NoBuiltin)
+        );
+        assert_eq!(
+            parse_tools_option(Some(owned(&["read"])), true, true),
             Ok(ToolsOption::None)
         );
         assert_eq!(
-            parse_tools_option(Some(owned(&["read", "mcp_*"])), false),
+            parse_tools_option(Some(owned(&["read", "mcp_*"])), false, false),
             Ok(ToolsOption::Allow(owned(&["read", "mcp_*"])))
         );
         assert_eq!(
-            parse_tools_option(Some(owned(&["+write", "-bash"])), false),
+            parse_tools_option(Some(owned(&["+write", "-bash"])), false, false),
             Ok(ToolsOption::Modify(owned(&["+write", "-bash"])))
         );
         assert_eq!(
-            parse_tools_option(Some(owned(&["read", "+bash"])), false),
+            parse_tools_option(Some(owned(&["+ext"])), false, true),
+            Ok(ToolsOption::NoBuiltinModify(owned(&["+ext"])))
+        );
+        assert_eq!(
+            parse_tools_option(Some(owned(&["read", "+bash"])), false, false),
             Err(ToolListError::Message(String::from(
                 "tool names cannot be mixed with +name or -name entries"
             )))
         );
         assert_eq!(
-            parse_tools_option(Some(owned(&["+re*"])), false),
+            parse_tools_option(Some(owned(&["+re*"])), false, false),
             Err(ToolListError::Message(String::from(
                 "+name and -name entries take exact tool names, not patterns: +re*"
             )))

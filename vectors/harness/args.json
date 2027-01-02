@@ -1441,6 +1441,209 @@
       "classes": []
     },
     {
+      "name": "session-id-exact",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "--session-id",
+          "alpha-1",
+          "-p",
+          "q"
+        ]
+      },
+      "expected": {
+        "print": true,
+        "messages": [
+          "q"
+        ],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": null,
+        "noExtensions": false,
+        "sessionId": "alpha-1",
+        "unknownFlags": [],
+        "diagnostics": []
+      },
+      "classes": []
+    },
+    {
+      "name": "fork-arg",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "--fork",
+          "alpha-1",
+          "-p",
+          "q"
+        ]
+      },
+      "expected": {
+        "print": true,
+        "messages": [
+          "q"
+        ],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": null,
+        "noExtensions": false,
+        "fork": "alpha-1",
+        "unknownFlags": [],
+        "diagnostics": []
+      },
+      "classes": []
+    },
+    {
+      "name": "name-short",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "-n",
+          "  Demo  ",
+          "-p",
+          "q"
+        ]
+      },
+      "expected": {
+        "print": true,
+        "messages": [
+          "q"
+        ],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": "  Demo  ",
+        "noExtensions": false,
+        "unknownFlags": [],
+        "diagnostics": []
+      },
+      "classes": []
+    },
+    {
+      "name": "name-missing-value",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "-n"
+        ]
+      },
+      "expected": {
+        "print": false,
+        "messages": [],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": null,
+        "noExtensions": false,
+        "unknownFlags": [],
+        "diagnostics": [
+          {
+            "type": "error",
+            "message": "--name requires a value"
+          }
+        ]
+      },
+      "classes": []
+    },
+    {
+      "name": "no-builtin-tools",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "--no-builtin-tools",
+          "-nbt",
+          "-p",
+          "q"
+        ]
+      },
+      "expected": {
+        "print": true,
+        "messages": [
+          "q"
+        ],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": null,
+        "noExtensions": false,
+        "noBuiltinTools": true,
+        "unknownFlags": [],
+        "diagnostics": []
+      },
+      "classes": []
+    },
+    {
       "name": "approve-long",
       "input": {
         "upstreamTests": [

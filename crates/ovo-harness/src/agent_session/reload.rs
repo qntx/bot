@@ -268,6 +268,7 @@ impl AgentSession {
             shell.bin_dir.as_ref(),
             &settings,
             &self.home,
+            &self.extensions(),
         )?;
         drop(settings);
         // `_buildRuntime` replaces the registry wholesale. Navigation and

@@ -96,10 +96,18 @@ pub(crate) struct Args {
     pub tools: Option<Vec<String>>,
     /// `--no-tools` / `-nt`.
     pub no_tools: bool,
+    /// `--no-builtin-tools` / `-nbt`.
+    pub no_builtin_tools: bool,
     /// `--continue` / `-c`.
     pub continue_: bool,
     /// `--session`.
     pub session: Option<String>,
+    /// `--session-id`.
+    pub session_id: Option<String>,
+    /// `--fork`.
+    pub fork: Option<String>,
+    /// `--name` / `-n`.
+    pub name: Option<String>,
     /// `--no-session`.
     pub no_session: bool,
     /// `--session-dir`.
@@ -234,6 +242,9 @@ fn assign_value_flag(result: &mut Args, arg: &str, value: &str) {
         "--model" => result.model = Some(value.to_owned()),
         "--api-key" => result.api_key = Some(SecretString::from(value.to_owned())),
         "--session" => result.session = Some(value.to_owned()),
+        "--session-id" => result.session_id = Some(value.to_owned()),
+        "--fork" => result.fork = Some(value.to_owned()),
+        "--name" | "-n" => result.name = Some(value.to_owned()),
         "--session-dir" => result.session_dir = Some(value.to_owned()),
         "--thinking" => {
             if let Some(level) = thinking_level(value) {
@@ -363,6 +374,10 @@ fn parse_one(result: &mut Args, args: &[String], index: usize, seen_positional: 
         | "--model"
         | "--api-key"
         | "--session"
+        | "--session-id"
+        | "--fork"
+        | "--name"
+        | "-n"
         | "--session-dir"
         | "--thinking"
         | "--tools"
@@ -415,7 +430,7 @@ fn parse_one(result: &mut Args, args: &[String], index: usize, seen_positional: 
         }
         // Flags upstream's parser knows, rejected in this slice; consume
         // the value upstream would consume.
-        "--session-id" | "--fork" | "--name" | "-n" | "--extension" | "-e" | "--theme" => {
+        "--extension" | "-e" | "--theme" => {
             if next.is_some() {
                 consumed += 1;
             }
@@ -441,8 +456,9 @@ fn parse_one(result: &mut Args, args: &[String], index: usize, seen_positional: 
         "--no-skills" | "-ns" => result.no_skills = true,
         "--no-prompt-templates" | "-np" => result.no_prompt_templates = true,
         "--no-context-files" | "-nc" => result.no_context_files = true,
-        "--resume" | "-r" | "--no-builtin-tools" | "-nbt" | "--no-extensions" | "-ne"
-        | "--no-mcp" | "--no-themes" | "--verbose" => {
+        "--no-builtin-tools" | "-nbt" => result.no_builtin_tools = true,
+        "--resume" | "-r" | "--no-extensions" | "-ne" | "--no-mcp" | "--no-themes"
+        | "--verbose" => {
             unsupported(result, arg);
         }
         "--offline" => result.offline = true,
@@ -486,6 +502,7 @@ pub(crate) fn flag_value<'a>(flag: &str, next: Option<&'a String>) -> Result<&'a
     }
     let name = match flag {
         "--agent-dir" => return Err("--agent-dir requires a directory".to_owned()),
+        "-n" => "--name",
         "-t" => "--tools",
         "-xt" => "--exclude-tools",
         _ => flag,
@@ -809,7 +826,6 @@ mod tests {
                 .expect("unknownFlags")
                 .is_empty()
                 && !expected["resume"].as_bool().unwrap_or(false)
-                && expected["name"].is_null()
                 && !expected["noExtensions"].as_bool().unwrap_or(false));
             assert_supported_fields(name, &parsed, expected);
             if matches!(
@@ -920,6 +936,11 @@ mod tests {
             "{name}"
         );
         assert_eq!(
+            parsed.no_builtin_tools,
+            expected["noBuiltinTools"].as_bool().unwrap_or(false),
+            "{name}"
+        );
+        assert_eq!(
             parsed.continue_,
             expected["continue"].as_bool().unwrap_or(false),
             "{name}"
@@ -929,6 +950,13 @@ mod tests {
             expected["session"].as_str(),
             "{name}"
         );
+        assert_eq!(
+            parsed.session_id.as_deref(),
+            expected["sessionId"].as_str(),
+            "{name}"
+        );
+        assert_eq!(parsed.fork.as_deref(), expected["fork"].as_str(), "{name}");
+        assert_eq!(parsed.name.as_deref(), expected["name"].as_str(), "{name}");
         assert_eq!(
             parsed.no_session,
             expected["noSession"].as_bool().unwrap_or(false),

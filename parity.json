@@ -1347,12 +1347,12 @@
       "id": "HARNESS-ARGS",
       "upstream": ["packages/coding-agent/src/cli/args.ts"],
       "vectors": ["vectors/harness/args.json"],
-      "rust": ["crates/ovo-cli/src/args.rs"],
+      "rust": ["crates/ovo-cli/src/args.rs", "crates/ovo-cli/tests/cli.rs"],
       "classes": ["missing-value-error"],
       "audit": {
         "round": 1,
-        "status": "missing",
-        "issues": [285, 298, 341, 342, 343, 344]
+        "status": "partial",
+        "issues": [298]
       }
     },
     {

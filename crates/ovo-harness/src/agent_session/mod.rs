@@ -1420,11 +1420,12 @@ fn build_tool_loadout(
         options.shell_bin_dir.as_ref(),
         &options.settings,
         &options.home,
+        &options.extensions.current(),
     )
     .map_err(CreateError::ToolContext)?;
     let selected =
         selected_tool_names(&options.tools, options.settings.default_tools().as_deref())?;
-    let (current, requested) = if uses_default_tools(&options.tools) && snapshot.has_existing {
+    let (current, mut requested) = if uses_default_tools(&options.tools) && snapshot.has_existing {
         match restored_tool_names(
             &snapshot.branch_entries,
             &default_tool_modifiers(&options.tools),
@@ -1435,8 +1436,20 @@ fn build_tool_loadout(
     } else {
         (Vec::new(), selected)
     };
+    if matches!(
+        options.tools,
+        ToolsOption::Default
+            | ToolsOption::Modify(_)
+            | ToolsOption::NoBuiltin
+            | ToolsOption::NoBuiltinModify(_)
+    ) {
+        for name in registry.extension_names() {
+            if !requested.contains(name) {
+                requested.push(name.clone());
+            }
+        }
+    }
     let excluded = crate::tools::create_tool_name_matcher(&options.exclude_tools);
-    let mut requested = requested;
     if let ToolsOption::Allow(entries) = &options.tools {
         requested.extend(registry.allowlist_additions(entries, &requested, &excluded));
     }
@@ -1462,6 +1475,7 @@ fn create_tool_registry(
     shell_bin_dir: Option<&PathBuf>,
     settings: &ovo_config::SettingsManager,
     home: &std::path::Path,
+    extensions: &ovo_ext::Runner,
 ) -> Result<(Arc<ToolRegistry>, ShellEnvironment), ovo_tools::ToolContextError> {
     let mut tool_context = ToolContext::new(cwd.to_path_buf(), Arc::clone(executor))?;
     if let Some(temp_dir) = shell_temp_dir {
@@ -1478,7 +1492,14 @@ fn create_tool_registry(
         .shell_path(home)
         .filter(|path| !path.is_empty())
         .map(PathBuf::from);
-    let registry = Arc::new(ToolRegistry::new(&tool_context, bash_options));
+    let mut registry = ToolRegistry::new(&tool_context, bash_options);
+    let ext_tools = extensions
+        .tools()
+        .iter()
+        .map(|entry| Arc::clone(&entry.value))
+        .collect();
+    registry.with_extension_tools(ext_tools);
+    let registry = Arc::new(registry);
     let shell_environment = ShellEnvironment {
         temp_dir: tool_context.temp_dir.clone(),
         bin_dir: tool_context.bin_dir.clone(),

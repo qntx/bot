@@ -44,6 +44,9 @@ pub(crate) fn help_text(extension_flags: &[ovo_ext::Contribution<ovo_ext::Flag>]
          \x20 --print, -p                    Non-interactive mode: process prompt and exit\n\
          \x20 --continue, -c                 Continue the most recent session for the current directory\n\
          \x20 --session <path|id>            Open a session by file path or full/partial ID\n\
+         \x20 --session-id <id>              Select an exact project-local session ID (creates it when absent)\n\
+         \x20 --fork <path|id>               Fork a local or cross-project v3 session into the current project\n\
+         \x20 --name, -n <text>              Set the session display name\n\
          \x20 --session-dir <dir>            Directory for session storage and lookup (overrides {ENV_SESSION_DIR} and the sessionDir setting)\n\
          \x20 --agent-dir <dir>              Config directory for settings, auth, and resources (overrides {ENV_AGENT_DIR})\n\
          \x20 --no-session                   Don't save session (ephemeral)\n\
@@ -51,6 +54,7 @@ pub(crate) fn help_text(extension_flags: &[ovo_ext::Contribution<ovo_ext::Flag>]
          \x20                                Supports globs (anthropic/*, *sonnet*) and fuzzy matching\n\
          \x20 --list-models [search]         List available models (with optional fuzzy search)\n\
          \x20 --no-tools, -nt                Disable all tools\n\
+         \x20 --no-builtin-tools, -nbt       Disable built-in tools while keeping extension tools active\n\
          \x20 --tools, -t <tools>            Comma-separated allowlist of tool names or patterns (*) to enable\n\
          \x20                                Only +name/-name entries add to or remove from the defaults\n\
          \x20 --exclude-tools, -xt <tools>   Comma-separated denylist of tool names or patterns (*) to disable\n\

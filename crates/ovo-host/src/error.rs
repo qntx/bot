@@ -20,9 +20,15 @@ pub enum HostError {
     /// Opening a session failed.
     #[error("{0}")]
     SessionOpen(#[from] ovo_session::OpenError),
+    /// Forking a session failed.
+    #[error("{0}")]
+    SessionFork(#[from] ovo_session::ForkError),
     /// Creating an in-memory session failed.
     #[error("{0}")]
     SessionNew(#[from] ovo_session::NewSessionError),
+    /// A session CLI flag was invalid or conflicted with another flag.
+    #[error("{0}")]
+    SessionFlag(String),
     /// A provider constraint has no model pattern.
     #[error("--provider requires --model (for example: --provider {provider} --model <pattern>)")]
     ProviderRequiresModel {

@@ -636,7 +636,11 @@ async fn build_session(
         extensions,
         project_trusted,
     } = parts;
-    let tools = parse_tools_option(host_options.tools.entries.clone(), host_options.tools.none)?;
+    let tools = parse_tools_option(
+        host_options.tools.entries.clone(),
+        host_options.tools.none,
+        host_options.tools.no_builtin,
+    )?;
     let startup = tokio::runtime::Handle::try_current()
         .map_err(|error| HostError::CreateSession(error.to_string()))?;
     let mut options = AgentSessionOptions::new(
@@ -760,19 +764,31 @@ async fn start_inner(
         ovo_config::SettingsManager::load(&options.agent_dir, &options.working_dir, trusted);
     startup_diagnostics.extend(collect_settings_diagnostics(&mut startup_settings));
 
+    let normalized_name = if let Some(raw) = &options.session.name {
+        let trimmed = ovo_ai::text::js_trim(raw);
+        if trimmed.is_empty() {
+            return Err(HostError::SessionFlag(
+                "--name requires a non-empty value".to_owned(),
+            ));
+        }
+        Some(trimmed.to_owned())
+    } else {
+        None
+    };
+
     let session_dir = custom_session_dir(
         options.session.directory.as_deref(),
         &startup_settings,
         &options.working_dir,
-    )
-    .or_else(|| store.default_session_dir(&cwd_string).ok());
-    let manager = crate::sessions::select_session(
+    );
+    let (mut manager, selection_diagnostics) = crate::sessions::select_session(
         &options.session,
         &store,
         &cwd_string,
         session_dir.as_deref(),
         &options.sources,
     )?;
+    startup_diagnostics.extend(selection_diagnostics);
     let session_cwd = manager.session().cwd();
     let cwd = if session_cwd == cwd_string {
         options.working_dir.clone()
@@ -782,6 +798,11 @@ async fn start_inner(
 
     if let Err(missing) = ovo_session::assert_session_cwd_exists(&manager, &cwd_string) {
         return Err(missing.into());
+    }
+    if let Some(name) = normalized_name {
+        manager
+            .append(ovo_session::NewEntry::SessionInfo { name })
+            .map_err(|error| HostError::CreateSession(error.to_string()))?;
     }
 
     let factory = Arc::new(HostSessionFactory {

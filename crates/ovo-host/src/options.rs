@@ -21,6 +21,10 @@ pub enum SessionMode {
     Continue,
     /// Open a session path or id.
     Open(String),
+    /// Open an exact project-local session id or create it when absent.
+    ExactId(String),
+    /// Fork a local or cross-project session by path or id into the current project.
+    Fork(String),
     /// Keep the session in memory only.
     InMemory,
 }
@@ -33,6 +37,10 @@ pub struct SessionOptions {
     pub mode: SessionMode,
     /// A custom session directory override.
     pub directory: Option<String>,
+    /// Explicit session id for new, forked, or in-memory sessions.
+    pub session_id: Option<String>,
+    /// Initial session display name normalized before persistence.
+    pub name: Option<String>,
 }
 
 /// Model selection options.
@@ -72,6 +80,8 @@ pub struct ToolSelection {
     pub entries: Option<Vec<String>>,
     /// Disable all tools.
     pub none: bool,
+    /// Disable built-in tools while keeping contributed extension tools active.
+    pub no_builtin: bool,
     /// Tools excluded after selection.
     pub exclude: Vec<String>,
 }
