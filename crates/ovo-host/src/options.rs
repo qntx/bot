@@ -97,6 +97,7 @@ pub struct ResourceSelection {
 }
 
 /// Typed options for starting one host session.
+/// Extensions to load and disabled built-ins.
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct HostOptions {
@@ -120,6 +121,10 @@ pub struct HostOptions {
     pub command_runner: Arc<ovo_ai::auth::resolve::ProcessCommandRunner>,
     /// Providers registered after the built-in registry is created.
     pub providers: Vec<ProviderRegistration>,
+    /// In-process extensions to load for the session runtime.
+    pub extensions: Vec<Arc<dyn ovo_ext::Extension>>,
+    /// Built-in extension identifiers to skip before invoking their factories.
+    pub disabled_extensions: Vec<String>,
 }
 
 impl HostOptions {
@@ -141,6 +146,8 @@ impl HostOptions {
             sources,
             command_runner: Arc::default(),
             providers: Vec::new(),
+            extensions: Vec::new(),
+            disabled_extensions: Vec::new(),
         }
     }
 }

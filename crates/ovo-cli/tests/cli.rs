@@ -535,6 +535,7 @@ fn append_message_entry(
     .expect("append entry");
 }
 
+/// parity: EXT-COMPOSE
 #[test]
 fn text_uses_only_final_role_after_resume() {
     let root = Root::new();
@@ -642,6 +643,13 @@ fn text_uses_only_final_role_after_resume() {
             "stopReason": "error", "errorMessage": "boom", "timestamp": 1_767_323_047_000_i64
         }),
     );
+    let (out, err, status) = resume_text();
+    assert_eq!((status, out.as_str(), err.as_str()), (1, "", "boom\n"));
+    assert!(
+        !log_path.exists(),
+        "resuming an error must not call the provider"
+    );
+
     append_message_entry(
         &file,
         "feed0004",

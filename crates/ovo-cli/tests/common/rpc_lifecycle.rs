@@ -1362,23 +1362,49 @@ async fn check_skill_snapshots() {
     let (open, gate) = oneshot::channel();
     let blocker = tokio::task::spawn_blocking(move || gate.blocking_recv());
     let initial = Arc::strong_count(&before.templates);
-    let mut steer = std::pin::pin!(session.steer("/skill:demo".into(), vec![]));
-    let mut follow = std::pin::pin!(session.follow_up("/skill:demo".into(), vec![]));
+    let mut steer = std::pin::pin!(session.steer(
+        "/skill:demo".into(),
+        vec![],
+        ovo_harness::InputSource::Interactive
+    ));
+    let mut follow = std::pin::pin!(session.follow_up(
+        "/skill:demo".into(),
+        vec![],
+        ovo_harness::InputSource::Interactive
+    ));
     assert!(futures::poll!(&mut steer).is_pending());
     assert!(futures::poll!(&mut follow).is_pending());
     assert_eq!(Arc::strong_count(&before.templates), initial + 2);
     open.send(()).expect("release");
     blocker.await.expect("worker").expect("gate");
     let (first, second) = tokio::join!(steer, follow);
-    assert!(first.is_none() && second.is_none());
+    assert!(
+        matches!(
+            first,
+            Ok(ovo_harness::QueueOutcome::Queued {
+                expansion_error: None
+            })
+        ) && matches!(
+            second,
+            Ok(ovo_harness::QueueOutcome::Queued {
+                expansion_error: None
+            })
+        )
+    );
     assert!(session.steering_messages()[0].starts_with("<skill "));
     std::fs::remove_file(skill).expect("remove");
-    assert!(
+    assert!(matches!(
         session
-            .steer("/skill:demo arg".into(), vec![])
-            .await
-            .is_some()
-    );
+            .steer(
+                "/skill:demo arg".into(),
+                vec![],
+                ovo_harness::InputSource::Interactive
+            )
+            .await,
+        Ok(ovo_harness::QueueOutcome::Queued {
+            expansion_error: Some(_)
+        })
+    ));
     assert_eq!(session.steering_messages()[1], "fallback arg");
     let after = session.resources();
     assert!(Arc::ptr_eq(&before.templates, &after.templates));

@@ -2,17 +2,16 @@
 //! `AgentSessionRuntime` (core/agent-session-runtime.ts): owns the current
 //! session and the factory that builds its replacements.
 //!
-//! Upstream's `{cancelled}` results only become true through extension
-//! `session_before_*` handlers; ovo has no extensions, so nothing returns
-//! them, and `withSession` plus the
-//! `session_start`/`session_shutdown` extension events are not built.
+//! Extension gates run before teardown. Once accepted, the runtime owns the
+//! replacement even when the caller stops awaiting the transition.
 //! Upstream's "Persisted session is missing a session file" and "Failed to
 //! create forked session" errors are unreachable with ovo's types and have
 //! no variants here.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
+use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use ovo_session::{
     CreateOptions, NewSessionOptions, OpenCwd, OpenOptions, SessionManager, SessionStore,
@@ -20,7 +19,10 @@ use ovo_session::{
 };
 use serde_json::Value;
 use tempfile::NamedTempFile;
+use tokio::sync::oneshot;
+use tokio_util::sync::{CancellationToken, DropGuard};
 
+use crate::agent_session::extensions::UnclaimedStart;
 use crate::agent_session::tree::content_text;
 use crate::diagnostics::Diagnostic;
 use crate::{AgentSession, WriteError};
@@ -33,8 +35,9 @@ use crate::{AgentSession, WriteError};
 /// Implementations must not start another replacement inside the callback.
 pub trait RebindSession: Send + Sync {
     /// Stop session-bound work after validation but before the writer closes.
-    /// Keep draining events until `rebind`: teardown can still publish them.
-    fn retire(&mut self) -> BoxFuture<'_, ()> {
+    /// The replacement worker waits for acknowledgement unless disposed.
+    /// Drain events until `rebind`.
+    fn retire(&mut self) -> BoxFuture<'static, ()> {
         Box::pin(std::future::ready(()))
     }
 
@@ -106,6 +109,16 @@ impl CreatedSession {
     ) -> Self {
         self.credentials = Some(credentials);
         self
+    }
+
+    fn install(mut self, cwd: PathBuf) -> Arc<Installed> {
+        // Startup and teardown may outlive the runtime or its replacement waiter.
+        self.session.credentials = self.credentials;
+        Arc::new(Installed {
+            session: Arc::new(self.session),
+            cwd,
+            diagnostics: self.diagnostics,
+        })
     }
 }
 
@@ -190,6 +203,35 @@ pub enum RuntimeError {
     /// The factory failed to build the replacement session.
     #[error(transparent)]
     Factory(#[from] FactoryError),
+    /// An extension transition gate failed or timed out.
+    #[error(transparent)]
+    Extension(#[from] ovo_ext::ExtensionError),
+}
+
+/// Outcome of a gateable session transition.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TransitionOutcome<T> {
+    /// The transition completed with its value.
+    Applied(T),
+    /// An extension vetoed the transition before teardown or mutation.
+    Cancelled,
+}
+
+impl<T> TransitionOutcome<T> {
+    /// Whether an extension cancelled the transition.
+    #[must_use]
+    pub const fn is_cancelled(&self) -> bool {
+        matches!(self, Self::Cancelled)
+    }
+
+    /// Unwrap the applied value, returning `None` if cancelled.
+    #[must_use]
+    pub fn into_applied(self) -> Option<T> {
+        match self {
+            Self::Applied(value) => Some(value),
+            Self::Cancelled => None,
+        }
+    }
 }
 
 /// Everything a replacement needs to know about the outgoing session,
@@ -293,6 +335,35 @@ impl SessionFile {
     }
 }
 
+struct Installed {
+    session: Arc<AgentSession>,
+    cwd: PathBuf,
+    diagnostics: Vec<Diagnostic>,
+}
+
+/// A cancelled waiter leaves the runtime owning both the worker and its
+/// installed session. Session admission waits for discovery, not for rebind.
+struct Replacement {
+    installed: Arc<OnceLock<Arc<Installed>>>,
+    owner: Option<DropGuard>,
+    worker: oneshot::Receiver<Result<Option<UnclaimedStart>, RuntimeError>>,
+}
+
+// Forward the executor's Tokio context for factories using async I/O, without
+// requiring one for embedded sessions.
+async fn create_replacement(
+    factory: Arc<dyn SessionFactory>,
+    request: SessionRequest,
+) -> Result<CreatedSession, RuntimeError> {
+    let context = tokio::runtime::Handle::try_current().ok();
+    crate::agent_session::on_session_thread("ovo-session-factory", move || {
+        let _entered = context.as_ref().map(tokio::runtime::Handle::enter);
+        futures::executor::block_on(factory.create(request))
+    })
+    .await?
+    .map_err(RuntimeError::Factory)
+}
+
 /// Owns the current [`AgentSession`] and the factory that builds its
 /// replacements (`AgentSessionRuntime`).
 ///
@@ -300,14 +371,11 @@ impl SessionFile {
 /// receives [`RebindSession::retire`], teardown is irreversible: if the
 /// replacement fails, dispose the runtime instead of using the old session.
 pub struct AgentSessionRuntime {
-    session: Arc<AgentSession>,
+    current: Arc<Installed>,
+    pending: Option<Replacement>,
     store: SessionStore,
     factory: Arc<dyn SessionFactory>,
-    cwd: PathBuf,
-    diagnostics: Vec<Diagnostic>,
     reported: std::collections::HashSet<Diagnostic>,
-    /// The current session owns this overlay until replacement or exit.
-    credentials: Option<Arc<ovo_ai::auth::store::RuntimeCredentials>>,
     rebind_session: Option<Box<dyn RebindSession>>,
 }
 
@@ -328,7 +396,7 @@ impl std::fmt::Debug for AgentSessionRuntime {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("AgentSessionRuntime")
-            .field("cwd", &self.cwd)
+            .field("cwd", &self.cwd())
             .finish_non_exhaustive()
     }
 }
@@ -378,14 +446,22 @@ impl AgentSessionRuntime {
             .create(request)
             .await
             .map_err(RuntimeError::Factory)?;
+        let current = created.install(cwd);
+        current
+            .session
+            .start_extensions(
+                ovo_ext::SessionStartReason::Startup,
+                ovo_ext::ResourcesDiscoverReason::Startup,
+                None,
+            )
+            .await?
+            .claim();
         Ok(Self {
-            session: Arc::new(created.session),
+            current,
+            pending: None,
             store,
             factory,
-            cwd,
-            diagnostics: created.diagnostics,
             reported: std::collections::HashSet::new(),
-            credentials: created.credentials,
             rebind_session: None,
         })
     }
@@ -397,22 +473,30 @@ impl AgentSessionRuntime {
         self.rebind_session = Some(Box::new(rebind));
     }
 
-    /// The current session.
+    fn installed(&self) -> &Arc<Installed> {
+        self.pending
+            .as_ref()
+            .and_then(|pending| pending.installed.get())
+            .unwrap_or(&self.current)
+    }
+
+    /// The current session. During replacement its identity is available
+    /// before startup completes, but prompts wait for resource discovery.
     #[must_use]
-    pub const fn session(&self) -> &Arc<AgentSession> {
-        &self.session
+    pub fn session(&self) -> &Arc<AgentSession> {
+        &self.installed().session
     }
 
     /// The cwd the current session runs in.
     #[must_use]
     pub fn cwd(&self) -> &Path {
-        &self.cwd
+        &self.installed().cwd
     }
 
     /// Diagnostics collected while building the current session.
     #[must_use]
     pub fn diagnostics(&self) -> &[Diagnostic] {
-        &self.diagnostics
+        &self.installed().diagnostics
     }
 
     /// Return the diagnostics not reported yet and mark them reported. A
@@ -420,11 +504,12 @@ impl AgentSessionRuntime {
     /// left out, so an unchanged settings warning is not repeated on every
     /// replacement (agent-session-runtime.ts L127-L134).
     pub fn take_unreported_diagnostics(&mut self) -> Vec<Diagnostic> {
-        crate::diagnostics::deduplicate_diagnostics(&self.diagnostics, &mut self.reported)
+        let current = Arc::clone(self.installed());
+        crate::diagnostics::deduplicate_diagnostics(&current.diagnostics, &mut self.reported)
     }
 
     async fn outgoing(&self) -> Result<OutgoingSession, RuntimeError> {
-        self.session
+        self.session()
             .read_session(|manager| OutgoingSession {
                 persisted: manager.is_persisted(),
                 custom_session_dir: manager.custom_session_dir().map(Path::to_path_buf),
@@ -433,43 +518,95 @@ impl AgentSessionRuntime {
             .map_err(RuntimeError::Write)
     }
 
-    /// Abort the active response first so the aborted turn (including tool
-    /// results) is persisted to the outgoing session, then flush and join
-    /// the writer (upstream abort + dispose). Returns the manager the
-    /// writer owned.
-    async fn teardown(&mut self) -> Option<SessionManager> {
-        if let Some(binding) = &mut self.rebind_session {
-            binding.retire().await;
-        }
-        self.session.close_with_manager().await
-    }
-
-    async fn settle_credentials(&self) {
-        if let Some(credentials) = &self.credentials {
-            drop(credentials.settled().await);
-        }
-    }
-
-    async fn apply(
+    async fn apply<F>(
         &mut self,
-        request_cwd: PathBuf,
-        manager: SessionManager,
-    ) -> Result<(), RuntimeError> {
-        // The new factory may open the same auth file via a different
-        // overlay. Drain the outgoing one before losing its owner.
-        self.settle_credentials().await;
-        let created = self
-            .factory
-            .create(SessionRequest {
-                cwd: request_cwd.clone(),
-                manager,
-            })
-            .await
-            .map_err(RuntimeError::Factory)?;
-        self.credentials = created.credentials;
-        self.session = Arc::new(created.session);
-        self.diagnostics = created.diagnostics;
-        self.cwd = request_cwd;
+        shutdown: ovo_ext::SessionShutdownReason,
+        target: Option<PathBuf>,
+        reason: ovo_ext::SessionStartReason,
+        prepare: impl FnOnce(Option<SessionManager>) -> F + Send + 'static,
+    ) -> Result<(), RuntimeError>
+    where
+        F: Future<Output = Result<SessionRequest, RuntimeError>> + Send + 'static,
+    {
+        let outgoing = Arc::clone(self.session());
+        let previous_file = outgoing.session_file();
+        let factory = Arc::clone(&self.factory);
+        let installed = Arc::new(OnceLock::new());
+        let slot = Arc::clone(&installed);
+        let activity = outgoing.activity().await;
+        let retire = self.rebind_session.as_mut().map(|binding| binding.retire());
+        let disposed = CancellationToken::new();
+        let owner = disposed.clone().drop_guard();
+        let replace = async move {
+            if let Some(retire) = retire {
+                tokio::select! {
+                    biased;
+                    () = disposed.cancelled() => {
+                        // The result receiver may already be gone. This worker
+                        // is the last owner of the outgoing session's cleanup.
+                        outgoing.quit().await;
+                        return Ok(None);
+                    },
+                    () = retire => {},
+                }
+            }
+            let manager = outgoing.close_with_manager(Some((shutdown, target))).await;
+            drop(activity);
+            let request = prepare(manager).await?;
+            let cwd = request.cwd.clone();
+            let next = create_replacement(factory, request).await?.install(cwd);
+            let publication = next
+                .session
+                .begin_publication()
+                .map_err(|error| RuntimeError::Factory(Box::new(error)))?;
+            let next = slot.get_or_init(|| next);
+            let start = next
+                .session
+                .start_extensions(
+                    reason,
+                    ovo_ext::ResourcesDiscoverReason::Startup,
+                    previous_file,
+                )
+                .await?;
+            // An abandoned replacement finishes discovery but must not admit
+            // waiting inputs before its cleanup worker can run.
+            if !disposed.is_cancelled() {
+                publication.finish();
+            }
+            Ok(Some(start))
+        };
+        let (done, worker) = oneshot::channel();
+        self.session().spawner.spawn(Box::pin(async move {
+            // Dropping an undelivered result also drops its unclaimed start.
+            drop(done.send(replace.await));
+        }));
+        self.pending = Some(Replacement {
+            installed,
+            owner: Some(owner),
+            worker,
+        });
+        self.finish_replacement().await
+    }
+
+    async fn adopt_replacement(&mut self) -> Result<bool, RuntimeError> {
+        let Some(pending) = &mut self.pending else {
+            return Ok(false);
+        };
+        let result = (&mut pending.worker).await;
+        // Once installed, the successor owns the writer even if startup is interrupted.
+        self.current = Arc::clone(self.installed());
+        self.pending = None;
+        let Some(start) = result.map_err(std::io::Error::other)?? else {
+            return Ok(false);
+        };
+        start.claim();
+        Ok(true)
+    }
+
+    async fn finish_replacement(&mut self) -> Result<(), RuntimeError> {
+        if !self.adopt_replacement().await? {
+            return Ok(());
+        }
         let mut guard = RebindGuard {
             callback: self.rebind_session.take(),
             runtime: self,
@@ -485,10 +622,27 @@ impl AgentSessionRuntime {
     /// new in-memory session; `parent_session` is recorded in the header.
     ///
     /// # Errors
-    /// Returns the session creation or factory failure.
-    pub async fn new_session(&mut self, parent_session: Option<&str>) -> Result<(), RuntimeError> {
+    /// Returns the gate, session creation or factory failure.
+    pub async fn new_session(
+        &mut self,
+        parent_session: Option<&str>,
+    ) -> Result<TransitionOutcome<()>, RuntimeError> {
+        self.finish_replacement().await?;
+        let _activity = self.session().activity().await;
+        let gate = self
+            .session()
+            .extensions()
+            .before_switch(&ovo_ext::SessionBeforeSwitchEvent {
+                reason: ovo_ext::SwitchReason::New,
+                target_session_file: None,
+            })
+            .await?;
+        if gate == ovo_ext::TransitionGate::Cancel {
+            return Ok(TransitionOutcome::Cancelled);
+        }
         let outgoing = self.outgoing().await?;
-        let cwd_string = self.cwd.to_string_lossy().into_owned();
+        let cwd = self.cwd().to_owned();
+        let cwd_string = cwd.to_string_lossy().into_owned();
         let manager = if outgoing.persisted {
             self.store.create(&cwd_string, {
                 let mut options = CreateOptions::default();
@@ -508,9 +662,15 @@ impl AgentSessionRuntime {
             )?;
             SessionManager::in_memory(session)
         };
-        self.teardown().await;
-        let cwd = self.cwd.clone();
-        self.apply(cwd, manager).await
+        let target_file = manager.session_file().map(Path::to_path_buf);
+        self.apply(
+            ovo_ext::SessionShutdownReason::New,
+            target_file,
+            ovo_ext::SessionStartReason::New,
+            move |_| async move { Ok(SessionRequest::new(cwd, manager)) },
+        )
+        .await?;
+        Ok(TransitionOutcome::Applied(()))
     }
 
     /// Switch to a session file (`switchSession`). Switching back to the
@@ -522,20 +682,34 @@ impl AgentSessionRuntime {
     /// runtime cwd stands in for).
     ///
     /// # Errors
-    /// Returns the open, missing-cwd, or factory failure.
+    /// Returns the gate, open, missing-cwd, or factory failure.
     pub async fn switch_session(
         &mut self,
         path: &Path,
         cwd_override: Option<&Path>,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<TransitionOutcome<()>, RuntimeError> {
+        self.finish_replacement().await?;
+        let _activity = self.session().activity().await;
+        let gate = self
+            .session()
+            .extensions()
+            .before_switch(&ovo_ext::SessionBeforeSwitchEvent {
+                reason: ovo_ext::SwitchReason::Resume,
+                target_session_file: Some(path.to_path_buf()),
+            })
+            .await?;
+        if gate == ovo_ext::TransitionGate::Cancel {
+            return Ok(TransitionOutcome::Cancelled);
+        }
         let outgoing = self.outgoing().await?;
         let cwd = cwd_override.map_or_else(
-            || OpenCwd::IfMissing(self.cwd.to_string_lossy().into_owned()),
+            || OpenCwd::IfMissing(self.cwd().to_string_lossy().into_owned()),
             override_cwd,
         );
         let options = open_options(outgoing.custom_session_dir, cwd);
         self.switch_file(SessionFile::stored(path.to_path_buf()), options)
-            .await
+            .await?;
+        Ok(TransitionOutcome::Applied(()))
     }
 
     async fn switch_file(
@@ -545,9 +719,10 @@ impl AgentSessionRuntime {
     ) -> Result<(), RuntimeError> {
         // Serialize preflight with appends: opening a stored alias can repair a partial line.
         let store = self.store.clone();
-        let fallback = self.cwd.clone();
+        let fallback = self.cwd().to_owned();
+        let target_path = file.path.clone();
         let (mut manager, refresh) = self
-            .session
+            .session()
             .read_session(move |current| {
                 let stored = file.staged.is_none();
                 let manager = file.open(&store, options.clone(), &fallback)?;
@@ -563,32 +738,53 @@ impl AgentSessionRuntime {
                 Ok::<_, RuntimeError>((manager, refresh))
             })
             .await??;
-        self.teardown().await;
-        if let Some(reopen) = refresh {
-            manager = tokio::task::spawn_blocking(reopen)
-                .await
-                .map_err(std::io::Error::other)??;
-        }
-        let factory_cwd = PathBuf::from(manager.session().cwd());
-        self.apply(factory_cwd, manager).await
+        self.apply(
+            ovo_ext::SessionShutdownReason::Resume,
+            Some(target_path),
+            ovo_ext::SessionStartReason::Resume,
+            move |_| async move {
+                if let Some(reopen) = refresh {
+                    manager = tokio::task::spawn_blocking(reopen)
+                        .await
+                        .map_err(std::io::Error::other)??;
+                }
+                Ok(SessionRequest::new(
+                    PathBuf::from(manager.session().cwd()),
+                    manager,
+                ))
+            },
+        )
+        .await
     }
 
-    /// Fork the session (`fork`): `Before` a user message moves the leaf to
-    /// its parent and returns the message text; `At` clones the branch at
-    /// the entry itself.
+    /// Clone the current session at its active leaf.
     ///
     /// # Errors
-    /// Returns [`RuntimeError::InvalidForkEntry`] for a missing entry or a
-    /// non-user target of `Before`, [`RuntimeError::Unsaved`] when the
-    /// persisted session was never flushed, or the session/factory failure.
-    pub async fn fork(
-        &mut self,
+    /// Returns [`RuntimeError::InvalidForkEntry`] when the session has no leaf,
+    /// [`RuntimeError::Unsaved`] when a persisted session has no file, or the
+    /// gate/session/factory failure.
+    pub async fn clone_session(&mut self) -> Result<TransitionOutcome<()>, RuntimeError> {
+        self.finish_replacement().await?;
+        let leaf = self
+            .session()
+            .read_session(|manager| manager.session().leaf_id().map(str::to_owned))
+            .await
+            .map_err(RuntimeError::Write)?
+            .ok_or(RuntimeError::InvalidForkEntry)?;
+        Ok(match self.fork(&leaf, ForkPosition::At).await? {
+            TransitionOutcome::Applied(_) => TransitionOutcome::Applied(()),
+            TransitionOutcome::Cancelled => TransitionOutcome::Cancelled,
+        })
+    }
+
+    async fn read_fork_entry(
+        &self,
         entry_id: &str,
         position: ForkPosition,
-    ) -> Result<Option<String>, RuntimeError> {
+    ) -> Result<(Option<String>, Option<String>), RuntimeError> {
         let entry_id_owned = entry_id.to_owned();
         let selected = self
-            .session
+            .session()
             .read_session(move |manager| {
                 manager.session().entry(&entry_id_owned).map(|entry| {
                     let map = entry.as_map();
@@ -618,69 +814,121 @@ impl AgentSessionRuntime {
         let Some((entry_type, role, parent_id, user_text)) = selected else {
             return Err(RuntimeError::InvalidForkEntry);
         };
-        let (target, selected_text) = match position {
-            ForkPosition::At => (Some(entry_id.to_owned()), None),
+        match position {
+            ForkPosition::At => Ok((Some(entry_id.to_owned()), None)),
             ForkPosition::Before => {
                 if entry_type.as_deref() != Some("message") || role.as_deref() != Some("user") {
                     return Err(RuntimeError::InvalidForkEntry);
                 }
-                (parent_id, Some(user_text))
+                Ok((parent_id, Some(user_text)))
             }
+        }
+    }
+
+    /// Fork the session (`fork`): `Before` a user message moves the leaf to
+    /// its parent and returns the message text; `At` clones the branch at
+    /// the entry itself.
+    ///
+    /// # Errors
+    /// Returns [`RuntimeError::InvalidForkEntry`] for a missing entry or a
+    /// non-user target of `Before`, [`RuntimeError::Unsaved`] when the
+    /// persisted session was never flushed, or the gate/session/factory failure.
+    pub async fn fork(
+        &mut self,
+        entry_id: &str,
+        position: ForkPosition,
+    ) -> Result<TransitionOutcome<Option<String>>, RuntimeError> {
+        self.finish_replacement().await?;
+        let _activity = self.session().activity().await;
+        let (target, selected_text) = self.read_fork_entry(entry_id, position).await?;
+
+        let gate_position = match position {
+            ForkPosition::Before => ovo_ext::ForkGatePosition::Before,
+            ForkPosition::At => ovo_ext::ForkGatePosition::At,
         };
+        let gate = self
+            .session()
+            .extensions()
+            .before_fork(&ovo_ext::SessionBeforeForkEvent {
+                entry_id: entry_id.to_owned(),
+                position: gate_position,
+            })
+            .await?;
+        if matches!(gate, ovo_ext::BeforeForkDecision::Cancel) {
+            return Ok(TransitionOutcome::Cancelled);
+        }
 
         let outgoing = self.outgoing().await?;
-        let previous_file = self.session.session_file();
+        let previous_file = self.session().session_file();
         if outgoing.persisted {
-            let custom_dir = outgoing.custom_session_dir;
-            let Some(target) = target else {
-                let manager = self.store.create(
-                    &self.cwd.to_string_lossy(),
-                    create_options(custom_dir, previous_file.as_ref()),
-                )?;
-                self.teardown().await;
-                let cwd = self.cwd.clone();
-                self.apply(cwd, manager).await?;
-                return Ok(selected_text);
-            };
-
-            let current_file = previous_file.ok_or(RuntimeError::Unsaved)?;
-            if !session_exists(&current_file)? {
-                return Err(RuntimeError::Unsaved);
-            }
-            // Keep the cwd the session runs in; it differs from the
-            // header's after "continue in current cwd" (23b38e60 L339).
-            let mut manager = self.store.open(
-                &current_file,
-                open_options(custom_dir, override_cwd(&self.cwd)),
+            let (cwd, manager) = self.build_persisted_fork_manager(
+                outgoing.custom_session_dir,
+                previous_file.as_ref(),
+                target.as_deref(),
             )?;
-            manager.create_branched_session(&target)?;
-            self.teardown().await;
-            let factory_cwd = PathBuf::from(manager.session().cwd());
-            self.apply(factory_cwd, manager).await?;
-            return Ok(selected_text);
+            let target_file = manager.session_file().map(Path::to_path_buf);
+            self.apply(
+                ovo_ext::SessionShutdownReason::Fork,
+                target_file,
+                ovo_ext::SessionStartReason::Fork,
+                move |_| async move { Ok(SessionRequest::new(cwd, manager)) },
+            )
+            .await?;
+            return Ok(TransitionOutcome::Applied(selected_text));
         }
 
         // In-memory: the aborted turn is persisted to the shared manager
         // first; the branch then drops it again because it is not on the
         // forked path (#8724).
-        let mut manager = self
-            .teardown()
-            .await
-            .ok_or(RuntimeError::Write(WriteError::Closed))?;
-        if let Some(target) = target {
-            manager.create_branched_session(&target)?;
-        } else {
-            manager.new_session({
-                let mut options = NewSessionOptions::default();
-                options.parent_session = previous_file
-                    .as_ref()
-                    .map(|file| file.to_string_lossy().into_owned());
-                options
-            })?;
+        let cwd = self.cwd().to_owned();
+        self.apply(
+            ovo_ext::SessionShutdownReason::Fork,
+            None,
+            ovo_ext::SessionStartReason::Fork,
+            move |manager| async move {
+                let mut manager = manager.ok_or(RuntimeError::Write(WriteError::Closed))?;
+                if let Some(target) = target {
+                    manager.create_branched_session(&target)?;
+                } else {
+                    let mut options = NewSessionOptions::default();
+                    options.parent_session = previous_file
+                        .as_ref()
+                        .map(|file| file.to_string_lossy().into_owned());
+                    manager.new_session(options)?;
+                }
+                Ok(SessionRequest::new(cwd, manager))
+            },
+        )
+        .await?;
+        Ok(TransitionOutcome::Applied(selected_text))
+    }
+
+    fn build_persisted_fork_manager(
+        &self,
+        custom_dir: Option<PathBuf>,
+        previous_file: Option<&PathBuf>,
+        target: Option<&str>,
+    ) -> Result<(PathBuf, SessionManager), RuntimeError> {
+        let Some(target) = target else {
+            let manager = self.store.create(
+                &self.cwd().to_string_lossy(),
+                create_options(custom_dir, previous_file),
+            )?;
+            return Ok((self.cwd().to_owned(), manager));
+        };
+        let current_file = previous_file.ok_or(RuntimeError::Unsaved)?;
+        if !session_exists(current_file)? {
+            return Err(RuntimeError::Unsaved);
         }
-        let cwd = self.cwd.clone();
-        self.apply(cwd, manager).await?;
-        Ok(selected_text)
+        // Keep the cwd the session runs in; it differs from the
+        // header's after "continue in current cwd" (23b38e60 L339).
+        let mut manager = self.store.open(
+            current_file,
+            open_options(custom_dir, override_cwd(self.cwd())),
+        )?;
+        manager.create_branched_session(target)?;
+        let factory_cwd = PathBuf::from(manager.session().cwd());
+        Ok((factory_cwd, manager))
     }
 
     async fn plan_import(
@@ -688,11 +936,11 @@ impl AgentSessionRuntime {
         input: &Path,
         cwd_override: Option<&Path>,
     ) -> Result<(ImportPlan, OpenOptions), RuntimeError> {
-        let input_path = self.cwd.join(input);
+        let input_path = self.cwd().join(input);
         let store = self.store.clone();
-        let fallback = self.cwd.clone();
+        let fallback = self.cwd().to_owned();
         let requested_cwd = cwd_override.map_or(OpenCwd::Header, override_cwd);
-        self.session
+        self.session()
             .read_session(move |manager| {
                 let options = open_options(
                     manager.custom_session_dir().map(Path::to_path_buf),
@@ -732,17 +980,34 @@ impl AgentSessionRuntime {
         &mut self,
         input: &Path,
         cwd_override: Option<&Path>,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<TransitionOutcome<()>, RuntimeError> {
+        self.finish_replacement().await?;
+        let _activity = self.session().activity().await;
         let (plan, options) = self.plan_import(input, cwd_override).await?;
+        let planned_target = match &plan {
+            ImportPlan::Stored(path) | ImportPlan::Copy { path, .. } => path.clone(),
+        };
+        let gate = self
+            .session()
+            .extensions()
+            .before_switch(&ovo_ext::SessionBeforeSwitchEvent {
+                reason: ovo_ext::SwitchReason::Resume,
+                target_session_file: Some(planned_target),
+            })
+            .await?;
+        if gate == ovo_ext::TransitionGate::Cancel {
+            return Ok(TransitionOutcome::Cancelled);
+        }
         let (source, path, live) = match plan {
             ImportPlan::Stored(path) => {
-                return self.switch_file(SessionFile::stored(path), options).await;
+                self.switch_file(SessionFile::stored(path), options).await?;
+                return Ok(TransitionOutcome::Applied(()));
             }
             ImportPlan::Copy { source, path, live } => (source, path, live),
         };
-        let session = Arc::clone(&self.session);
+        let session = Arc::clone(self.session());
         let store = self.store.clone();
-        let fallback = self.cwd.clone();
+        let fallback = self.cwd().to_owned();
         let validation = options.clone();
         let stage = move || SessionFile::stage(&source, path, &store, validation, &fallback);
         let (file, _pause) = if live {
@@ -756,18 +1021,43 @@ impl AgentSessionRuntime {
                 .map_err(std::io::Error::other)??;
             (file, None)
         };
-        self.switch_file(file, options).await
+        self.switch_file(file, options).await?;
+        Ok(TransitionOutcome::Applied(()))
     }
 
     /// parity: AI-AUTH-OAUTH
     ///
-    /// Dispose the session for process exit: abort, flush, and join the
-    /// writer, then drain pending credential mutations — an OAuth
-    /// refresh may already have spent the single-use refresh token, so
-    /// exiting before its result is written would leave only the spent
-    /// token in `auth.json` (upstream `settleCredentialWrites`).
-    pub async fn dispose(self) {
-        self.session.close().await;
-        self.settle_credentials().await;
+    /// Close admission and adopt any committed replacement without rebinding
+    /// the frontend. Settle active work, emit `session_shutdown`, join the writer
+    /// and drain pending credential mutations.
+    /// Dropping the waiter leaves the worker in charge. If the executor drops
+    /// the worker, the waiter continues the same teardown without replaying it.
+    pub async fn dispose(mut self) {
+        if let Some(pending) = &mut self.pending {
+            // Only a frontend acknowledgement is interruptible. After it, the
+            // worker must finish installing the session we are going to close.
+            drop(pending.owner.take());
+        }
+        let session = self.session();
+        session.close_admission();
+        let executor = Arc::clone(&session.spawner);
+        let cleanup = async move {
+            // Only an acknowledged retirement interruption proves the worker
+            // finished Quit. A lost worker leaves its session for us to close.
+            if self.pending.is_some() && matches!(self.adopt_replacement().await, Ok(false)) {
+                return;
+            }
+            self.session().quit().await;
+        }
+        .shared();
+        let worker = cleanup.clone();
+        let (done, wait) = oneshot::channel();
+        executor.spawn(Box::pin(async move {
+            worker.await;
+            let _closed = done.send(());
+        }));
+        if wait.await.is_err() {
+            cleanup.await;
+        }
     }
 }
