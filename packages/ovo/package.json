@@ -16,7 +16,8 @@
   "files": [
     "dist",
     "LICENSE-MIT",
-    "LICENSE-APACHE"
+    "LICENSE-APACHE",
+    "THIRD_PARTY.md"
   ],
   "type": "module",
   "sideEffects": false,
@@ -32,12 +33,11 @@
     "access": "public"
   },
   "scripts": {
-    "build": "vp pack",
+    "build": "node ../../scripts/release/verify-npm.ts --stage-notices && vp pack",
     "dev": "vp pack --watch",
     "test": "vp test",
     "typecheck": "tsc --noEmit",
-    "check:pkg": "vp pack && publint && attw --pack . --profile esm-only",
-    "prepublishOnly": "vp run build"
+    "check:pkg": "bun run build && publint && attw --pack . --profile esm-only && node ../../scripts/release/verify-npm.ts --check-pack ."
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "0.18.6",

@@ -209,6 +209,14 @@ jobs:
     with:
       max-total-time: 60
 
+  sdk-package:
+    uses: ./.github/workflows/sdk-package.yml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      dry-run: true
+
   gate:
     if: always()
     needs:
@@ -224,6 +232,7 @@ jobs:
         toolchain,
         nightly-lint,
         fuzz,
+        sdk-package,
       ]
     runs-on: ubuntu-latest
     timeout-minutes: 5

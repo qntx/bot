@@ -1974,6 +1974,19 @@
       }
     },
     {
+      "id": "SDK-PACKAGE",
+      "upstream": [],
+      "vectors": [],
+      "rust": [],
+      "classes": [],
+      "description": "scripts/release/sdk.integration.ts::installs_the_release_tarball and scripts/release/sdk.test.ts::rejects_a_substituted_release",
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
+    },
+    {
       "id": "RPC-INTEROP",
       "upstream": [
         "packages/coding-agent/src/modes/rpc/rpc-mode.ts",

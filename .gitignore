@@ -25,3 +25,6 @@ apps/desktop/src-tauri/gen/schemas
 
 # Vendored third-party sources
 /3rdparty
+
+# Staged third-party notices for @qntx/ovo packaging
+packages/ovo/THIRD_PARTY.md
