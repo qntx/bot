@@ -373,7 +373,7 @@ impl HostContext for SessionHostContext {
         Box::pin(async move {
             let session = self.live_session()?;
             session
-                .replace_dynamic_tools(owner, tools)
+                .replace_dynamic_tools(&owner, tools)
                 .map_err(|_| ExtensionError::Failed)
         })
     }
@@ -418,13 +418,14 @@ impl HostContext for SessionHostContext {
     ) -> BoxFuture<'_, Result<(), ExtensionError>> {
         Box::pin(async move {
             let session = self.live_session()?;
-            match session
+            let outcome = session
                 .send_user_message(text, images, options)
                 .await
                 .map_err(|error| match error {
                     super::PromptError::Persist(w) => map_write_error(&w),
                     _ => ExtensionError::Failed,
-                })? {
+                })?;
+            match outcome {
                 super::PromptOutcome::Started(run) => {
                     run.outcome().await.map_err(|error| match error {
                         super::PromptError::Persist(w) => map_write_error(&w),

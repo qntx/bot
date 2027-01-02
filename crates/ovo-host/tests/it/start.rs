@@ -2163,122 +2163,141 @@ async fn extension_gate_trust() {
 
     // Non-interactive modes (Print/Json) force restricted TrustUi to has_ui=false with zero live calls.
     for mode in [ovo_ext::Mode::Print, ovo_ext::Mode::Json] {
-        struct LiveTrustUi(std::sync::atomic::AtomicUsize);
-        impl ovo_ext::TrustUi for LiveTrustUi {
-            fn has_ui(&self) -> bool {
-                true
-            }
-            fn confirm(
-                &self,
-                _req: ovo_ext::ConfirmRequest,
-            ) -> ovo_ai::provider::BoxFuture<'_, Option<bool>> {
-                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                Box::pin(async { Some(true) })
-            }
-            fn notify(&self, _message: String, _kind: ovo_ext::NotifyKind) {
-                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            }
-        }
-        impl ovo_ext::ExtensionUi for LiveTrustUi {
-            fn select(
-                &self,
-                _req: ovo_ext::SelectRequest,
-            ) -> ovo_ai::provider::BoxFuture<'_, Option<String>> {
-                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                Box::pin(async { Some("x".to_owned()) })
-            }
-            fn input(
-                &self,
-                _req: ovo_ext::InputRequest,
-            ) -> ovo_ai::provider::BoxFuture<'_, Option<String>> {
-                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                Box::pin(async { Some("x".to_owned()) })
-            }
-            fn editor(
-                &self,
-                _req: ovo_ext::EditorRequest,
-            ) -> ovo_ai::provider::BoxFuture<'_, Option<String>> {
-                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                Box::pin(async { Some("x".to_owned()) })
-            }
-            fn set_status(&self, _key: String, _text: Option<String>) {
-                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            }
-            fn set_widget(
-                &self,
-                _key: String,
-                _lines: Option<Vec<String>>,
-                _placement: Option<ovo_ext::WidgetPlacement>,
-            ) {
-                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            }
-            fn set_title(&self, _title: String) {
-                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            }
-            fn set_editor_text(&self, _text: String) {
-                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            }
-        }
-        struct CheckTrustUi(Arc<std::sync::atomic::AtomicBool>);
-        impl ovo_ext::Extension for CheckTrustUi {
-            fn id(&self) -> &str {
-                "check-trust-ui"
-            }
-            fn register<'a>(
-                &'a self,
-                r: &'a mut ovo_ext::Registrar,
-            ) -> ovo_ai::provider::BoxFuture<'a, Result<(), ovo_ext::ExtensionError>> {
-                let saw = Arc::clone(&self.0);
-                r.on(ovo_ext::Handler::ProjectTrust(Box::new(move |event| {
-                    let saw = Arc::clone(&saw);
-                    Box::pin(async move {
-                        assert!(!event.ui.has_ui());
-                        assert_eq!(
-                            event
-                                .ui
-                                .confirm(ovo_ext::ConfirmRequest {
-                                    title: "trust".to_owned(),
-                                    message: "allow?".to_owned(),
-                                    timeout: None,
-                                })
-                                .await,
-                            None
-                        );
-                        event
-                            .ui
-                            .notify("nope".to_owned(), ovo_ext::NotifyKind::Warning);
-                        saw.store(true, std::sync::atomic::Ordering::SeqCst);
-                        Ok(ovo_ext::TrustDecision::No { remember: false })
-                    })
-                })));
-                Box::pin(async { Ok(()) })
-            }
-        }
-
-        let (_tmp_ui, work_ui, agent_ui) = fixture();
-        std::fs::create_dir_all(work_ui.join(".ovo/skills/s")).expect("skill dir");
-        std::fs::write(
-            work_ui.join(".ovo/skills/s/SKILL.md"),
-            "---\nname: s\ndescription: d\n---\nb\n",
-        )
-        .expect("skill");
-        let live_ui = Arc::new(LiveTrustUi(std::sync::atomic::AtomicUsize::new(0)));
-        let saw_trust = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let mut opts = in_memory_options(work_ui, agent_ui);
-        opts.mode = mode;
-        let live_copy = Arc::clone(&live_ui);
-        opts.ui = live_copy;
-        opts.model.provider = Some("faux".to_owned());
-        opts.model.pattern = Some("faux-1".to_owned());
-        opts.providers.push(Arc::new(register_faux));
-        opts.extensions = vec![Arc::new(CheckTrustUi(Arc::clone(&saw_trust)))];
-        let rt = start(opts, Arc::new(ovo_tools::LocalExecutor::new()), |_| {})
-            .await
-            .expect("start noninteractive trust");
-        assert!(saw_trust.load(std::sync::atomic::Ordering::SeqCst));
-        assert_eq!(live_ui.0.load(std::sync::atomic::Ordering::SeqCst), 0);
-        rt.dispose().await;
+        assert_noninteractive_trust_ui(mode).await;
     }
+}
+
+struct LiveTrustUi(std::sync::atomic::AtomicUsize);
+
+impl ovo_ext::TrustUi for LiveTrustUi {
+    fn has_ui(&self) -> bool {
+        true
+    }
+    fn confirm(
+        &self,
+        _req: ovo_ext::ConfirmRequest,
+    ) -> ovo_ai::provider::BoxFuture<'_, Option<bool>> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async { Some(true) })
+    }
+    fn notify(&self, _message: String, _kind: ovo_ext::NotifyKind) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl ovo_ext::ExtensionUi for LiveTrustUi {
+    fn select(
+        &self,
+        _req: ovo_ext::SelectRequest,
+    ) -> ovo_ai::provider::BoxFuture<'_, Option<String>> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async { Some("x".to_owned()) })
+    }
+    fn input(
+        &self,
+        _req: ovo_ext::InputRequest,
+    ) -> ovo_ai::provider::BoxFuture<'_, Option<String>> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async { Some("x".to_owned()) })
+    }
+    fn editor(
+        &self,
+        _req: ovo_ext::EditorRequest,
+    ) -> ovo_ai::provider::BoxFuture<'_, Option<String>> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async { Some("x".to_owned()) })
+    }
+    fn set_status(&self, _key: String, _text: Option<String>) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+    fn set_widget(
+        &self,
+        _key: String,
+        _lines: Option<Vec<String>>,
+        _placement: Option<ovo_ext::WidgetPlacement>,
+    ) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+    fn set_title(&self, _title: String) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+    fn set_editor_text(&self, _text: String) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+struct CheckTrustUi(Arc<std::sync::atomic::AtomicBool>);
+
+impl ovo_ext::Extension for CheckTrustUi {
+    fn id(&self) -> &'static str {
+        "check-trust-ui"
+    }
+    fn register<'a>(
+        &'a self,
+        r: &'a mut ovo_ext::Registrar,
+    ) -> ovo_ai::provider::BoxFuture<'a, Result<(), ovo_ext::ExtensionError>> {
+        let saw = Arc::clone(&self.0);
+        r.on(ovo_ext::Handler::ProjectTrust(Box::new(move |event| {
+            let saw = Arc::clone(&saw);
+            Box::pin(async move {
+                assert!(
+                    !event.ui.has_ui(),
+                    "noninteractive TrustUi must report has_ui=false"
+                );
+                assert_eq!(
+                    event
+                        .ui
+                        .confirm(ovo_ext::ConfirmRequest {
+                            title: "trust".to_owned(),
+                            message: "allow?".to_owned(),
+                            timeout: None,
+                        })
+                        .await,
+                    None,
+                    "noninteractive TrustUi confirm must return None"
+                );
+                event
+                    .ui
+                    .notify("nope".to_owned(), ovo_ext::NotifyKind::Warning);
+                saw.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(ovo_ext::TrustDecision::No { remember: false })
+            })
+        })));
+        Box::pin(async { Ok(()) })
+    }
+}
+
+async fn assert_noninteractive_trust_ui(mode: ovo_ext::Mode) {
+    let (_tmp_ui, work_ui, agent_ui) = fixture();
+    std::fs::create_dir_all(work_ui.join(".ovo/skills/s")).expect("skill dir");
+    std::fs::write(
+        work_ui.join(".ovo/skills/s/SKILL.md"),
+        "---\nname: s\ndescription: d\n---\nb\n",
+    )
+    .expect("skill");
+    let live_ui = Arc::new(LiveTrustUi(std::sync::atomic::AtomicUsize::new(0)));
+    let saw_trust = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut opts = in_memory_options(work_ui, agent_ui);
+    opts.mode = mode;
+    let live_copy = Arc::clone(&live_ui);
+    opts.ui = live_copy;
+    opts.model.provider = Some("faux".to_owned());
+    opts.model.pattern = Some("faux-1".to_owned());
+    opts.providers.push(Arc::new(register_faux));
+    opts.extensions = vec![Arc::new(CheckTrustUi(Arc::clone(&saw_trust)))];
+    let rt = start(opts, Arc::new(ovo_tools::LocalExecutor::new()), |_| {})
+        .await
+        .expect("start noninteractive trust");
+    assert!(
+        saw_trust.load(std::sync::atomic::Ordering::SeqCst),
+        "project_trust handler did not run"
+    );
+    assert_eq!(
+        live_ui.0.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "live UI must not be called in noninteractive mode"
+    );
+    rt.dispose().await;
 }
 
 async fn assert_cross_cwd_trust_denial(work: std::path::PathBuf) {

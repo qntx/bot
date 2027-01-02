@@ -679,7 +679,7 @@ fn no_session_writes_nothing() {
         "",
     );
     assert_eq!(code, 0, "{stderr}");
-    assert_eq!(stdout, "ok\n");
+    assert_eq!(stdout, "ok\n", "stdout mismatch");
     assert!(root.session_files().is_empty(), "no-session wrote a file");
     assert!(!root.path().join("agent/sessions").exists());
 }
@@ -767,7 +767,7 @@ fn thinking_off_writes_exactly_one_off_entry() {
         "",
     );
     assert_eq!(code, 0, "{stderr}");
-    assert_eq!(stdout, "ok\n");
+    assert_eq!(stdout, "ok\n", "stdout mismatch");
     let files = root.session_files();
     assert_eq!(files.len(), 1);
     let text = std::fs::read_to_string(&files[0]).expect("session file");
@@ -1477,7 +1477,7 @@ fn extension_flags() {
         Some(&faux),
     );
     assert_eq!(code, 0, "{stderr}");
-    assert_eq!(stdout, "ok\n");
+    assert_eq!(stdout, "ok\n", "stdout mismatch");
     assert_eq!(
         read_ext_log(&ext_log),
         vec![serde_json::json!({
@@ -1726,7 +1726,13 @@ fn cli_session_and_builtin_tool_args() {
     let script_path = root.write_script(&script_content);
     let log_path = root.path().join("faux.log");
 
-    // 1. --session-id creates exact ID with pi warning, never prefix-matches.
+    assert_exact_session_id_and_name(&root, &script_content);
+    assert_session_arg_conflicts(&root, &script_content);
+    assert_cross_project_fork(&root, &other_dir, &script_content, &script_path);
+    assert_no_builtin_tools_keeps_extension_tool(&root, &script_path, &log_path);
+}
+
+fn assert_exact_session_id_and_name(root: &Root, script_content: &str) {
     let (stdout, stderr, code) = root.run(
         &[
             "--provider",
@@ -1740,11 +1746,11 @@ fn cli_session_and_builtin_tool_args() {
             "-p",
             "hi",
         ],
-        Some(&script_content),
+        Some(script_content),
         "",
     );
     assert_eq!(code, 0, "create --session-id failed: {stderr}");
-    assert_eq!(stdout, "ok\n");
+    assert_eq!(stdout, "ok\n", "stdout mismatch");
     assert!(
         stderr.contains(
             "Warning: No project session found with id 'alpha-long'; creating a new session with that id."
@@ -1753,13 +1759,12 @@ fn cli_session_and_builtin_tool_args() {
     );
     let files = root.session_files();
     assert_eq!(files.len(), 1, "expected 1 session file: {files:?}");
-    let alpha_file = files[0].clone();
-    let alpha_text = std::fs::read_to_string(&alpha_file).expect("read alpha");
+    let alpha_text = std::fs::read_to_string(&files[0]).expect("read alpha");
     let alpha_lines: Vec<serde_json::Value> = alpha_text
         .lines()
         .map(|line| serde_json::from_str(line).expect("json"))
         .collect();
-    assert_eq!(alpha_lines[0]["id"], "alpha-long");
+    assert_eq!(alpha_lines[0]["id"], "alpha-long", "header id mismatch");
     assert!(
         alpha_lines
             .iter()
@@ -1767,7 +1772,6 @@ fn cli_session_and_builtin_tool_args() {
         "expected normalized session_info entry: {alpha_text}"
     );
 
-    // Re-open by exact ID: no warning, still 1 session file.
     let (_stdout, stderr, code) = root.run(
         &[
             "--provider",
@@ -1779,7 +1783,7 @@ fn cli_session_and_builtin_tool_args() {
             "-p",
             "again",
         ],
-        Some(&script_content),
+        Some(script_content),
         "",
     );
     assert_eq!(code, 0, "reopen exact --session-id failed: {stderr}");
@@ -1787,9 +1791,12 @@ fn cli_session_and_builtin_tool_args() {
         !stderr.contains("creating a new session with that id"),
         "unexpected warning on exact reopen: {stderr}"
     );
-    assert_eq!(root.session_files().len(), 1);
+    assert_eq!(
+        root.session_files().len(),
+        1,
+        "expected 1 session file on reopen"
+    );
 
-    // Prefix-only --session-id MUST NOT open "alpha-long".
     let (_stdout, stderr, code) = root.run(
         &[
             "--provider",
@@ -1801,7 +1808,7 @@ fn cli_session_and_builtin_tool_args() {
             "-p",
             "prefix",
         ],
-        Some(&script_content),
+        Some(script_content),
         "",
     );
     assert_eq!(code, 0, "prefix --session-id failed: {stderr}");
@@ -1811,9 +1818,12 @@ fn cli_session_and_builtin_tool_args() {
         ),
         "prefix must not match longer sibling: {stderr}"
     );
-    assert_eq!(root.session_files().len(), 2);
+    assert_eq!(
+        root.session_files().len(),
+        2,
+        "expected 2 session files after prefix id"
+    );
 
-    // --session-id applies to --no-session (visible in JSON header).
     let (stdout, stderr, code) = root.run(
         &[
             "--provider",
@@ -1828,16 +1838,21 @@ fn cli_session_and_builtin_tool_args() {
             "-p",
             "ephemeral",
         ],
-        Some(&script_content),
+        Some(script_content),
         "",
     );
     assert_eq!(code, 0, "--no-session --session-id failed: {stderr}");
     let header: serde_json::Value =
         serde_json::from_str(stdout.lines().next().expect("json header")).expect("header json");
-    assert_eq!(header["id"], "ephemeral-id");
-    assert_eq!(root.session_files().len(), 2);
+    assert_eq!(header["id"], "ephemeral-id", "ephemeral header id mismatch");
+    assert_eq!(
+        root.session_files().len(),
+        2,
+        "ephemeral session must not write file"
+    );
+}
 
-    // 2. Conflicts & invalid values exit 1 before creating files.
+fn assert_session_arg_conflicts(root: &Root, script_content: &str) {
     for (argv, expected) in [
         (
             vec!["--session-id", "x", "--session", "y", "-p", "hi"],
@@ -1883,7 +1898,7 @@ fn cli_session_and_builtin_tool_args() {
             "Session id must be non-empty",
         ),
     ] {
-        let (_stdout, stderr, code) = root.run(&argv, Some(&script_content), "");
+        let (_stdout, stderr, code) = root.run(&argv, Some(script_content), "");
         assert_eq!(code, 1, "expected exit 1 for {argv:?}, stderr={stderr}");
         assert!(
             stderr.contains(expected),
@@ -1895,8 +1910,14 @@ fn cli_session_and_builtin_tool_args() {
             "conflict/error for {argv:?} must not create files"
         );
     }
+}
 
-    // 3. Cross-project --fork forks v3 session into current project leaving source untouched.
+fn assert_cross_project_fork(
+    root: &Root,
+    other_dir: &Path,
+    script_content: &str,
+    script_path: &Path,
+) {
     let other_before = root.run(
         &[
             "--provider",
@@ -1908,7 +1929,7 @@ fn cli_session_and_builtin_tool_args() {
             "-p",
             "from-other",
         ],
-        Some(&script_content),
+        Some(script_content),
         "",
     );
     assert_eq!(
@@ -1941,9 +1962,9 @@ fn cli_session_and_builtin_tool_args() {
         "after-fork",
     ]);
     fork_cmd
-        .current_dir(&other_dir)
+        .current_dir(other_dir)
         .stdin(Stdio::null())
-        .env("OVO_TEST_FAUX_SCRIPT", &script_path);
+        .env("OVO_TEST_FAUX_SCRIPT", script_path);
     let fork_out = fork_cmd.output().expect("run cross fork");
     assert!(
         fork_out.status.success(),
@@ -1974,14 +1995,17 @@ fn cli_session_and_builtin_tool_args() {
     .expect("header json");
     assert_eq!(
         forked_header["cwd"],
-        other_dir.to_string_lossy().into_owned()
+        other_dir.to_string_lossy().into_owned(),
+        "forked cwd mismatch"
     );
     assert_eq!(
         forked_header["parentSession"],
-        cross_file.to_string_lossy().into_owned()
+        cross_file.to_string_lossy().into_owned(),
+        "forked parentSession mismatch"
     );
+}
 
-    // 4. --no-builtin-tools / -nbt disables the 8 built-ins but keeps contributed extension tool.
+fn assert_no_builtin_tools_keeps_extension_tool(root: &Root, script_path: &Path, log_path: &Path) {
     let ext_spec = root.path().join("ext-tools.json");
     std::fs::write(
         &ext_spec,
@@ -1999,14 +2023,14 @@ fn cli_session_and_builtin_tool_args() {
         (vec!["--no-builtin-tools"], false, true),
         (vec!["--no-tools", "--no-builtin-tools"], false, false),
     ] {
-        drop(std::fs::remove_file(&log_path));
+        drop(std::fs::remove_file(log_path));
         let mut argv = vec!["--provider", "faux", "--model", "faux-1", "--no-session"];
         argv.extend(flags.iter().copied());
         argv.extend(["-p", "check tools"]);
         let mut cmd = root.command(&argv);
         cmd.stdin(Stdio::null())
-            .env("OVO_TEST_FAUX_SCRIPT", &script_path)
-            .env("OVO_TEST_FAUX_LOG", &log_path)
+            .env("OVO_TEST_FAUX_SCRIPT", script_path)
+            .env("OVO_TEST_FAUX_LOG", log_path)
             .env("OVO_TEST_FAUX_EXTENSIONS", &ext_spec);
         let out = cmd.output().expect("run tool flags");
         assert!(
@@ -2014,7 +2038,7 @@ fn cli_session_and_builtin_tool_args() {
             "{flags:?} failed: {}",
             String::from_utf8_lossy(&out.stderr)
         );
-        let log = std::fs::read_to_string(&log_path).expect("faux log");
+        let log = std::fs::read_to_string(log_path).expect("faux log");
         let first: serde_json::Value =
             serde_json::from_str(log.lines().next().expect("log line")).expect("log json");
         let tool_names: Vec<&str> = first["context"]["messages"]

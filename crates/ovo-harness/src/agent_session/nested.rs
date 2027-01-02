@@ -74,7 +74,7 @@ pub(crate) struct NestedCallRecorder {
 }
 
 impl NestedCallRecorder {
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
             calls: Vec::new(),
             started_at: Vec::new(),
@@ -267,6 +267,16 @@ impl NestedToolCallRunner {
             .remove(id)
     }
 
+    pub(super) fn remove_root_scope(&self, root_id: &str) {
+        let mut scopes = self
+            .scopes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if scopes.get(root_id).is_some_and(|scope| !scope.is_child) {
+            scopes.remove(root_id);
+        }
+    }
+
     /// Take the recorded nested calls and summed usage for one root call,
     /// merging them into `result` exactly once. Nested child calls share their
     /// root's recorder and are skipped here so usage is never double-counted.
@@ -407,17 +417,17 @@ impl NestedToolHost for SessionNestedHost {
         let Some(session) = self.session.upgrade() else {
             return Vec::new();
         };
-        let registry = session.registry();
-        registry
-            .names()
+        session
+            .callable_tools()
             .into_iter()
-            .filter_map(|name| registry.get(&name).map(|t| t.tool().clone()))
+            .map(|tool| tool.tool().clone())
             .collect()
     }
 
     fn execute_tool(
         &self,
         caller_id: String,
+        parent_signal: CancellationToken,
         name: String,
         args: Value,
         options: ExecuteToolOptions,
@@ -425,57 +435,20 @@ impl NestedToolHost for SessionNestedHost {
         Box::pin(async move {
             let session = self.session.upgrade().ok_or(ExtensionError::StaleContext)?;
             session.context_gate().check()?;
-            let signal = options.signal.unwrap_or_default();
-            let registry = session.registry();
-            let all_tools: Vec<Arc<dyn ovo_agent::AgentTool>> = registry
-                .names()
-                .into_iter()
-                .filter_map(|tool_name| registry.get(&tool_name))
-                .collect();
+            let callable = session.callable_tools();
             let (tool_call, recorder, holds_queue, record_idx) =
                 self.runner.begin_child(&caller_id, &name, args);
-            let start_event = SessionEvent::ToolExecutionStart {
-                tool_call_id: tool_call.id.clone(),
-                tool_name: name.clone(),
-                args: Value::Object(tool_call.arguments.clone()),
-                parent_tool_call_id: Some(caller_id.clone()),
-            };
-            session.shared.emit(&start_event);
+            emit_nested_start(&session, &caller_id, &tool_call);
 
-            let exclusive = !holds_queue
-                && (all_tools
-                    .iter()
-                    .find(|tool| tool.tool().name == name)
-                    .and_then(|tool| tool.execution_mode())
-                    == Some(ToolExecutionMode::Sequential));
-            let _permit = if exclusive {
-                tokio::select! {
-                    biased;
-                    () = signal.cancelled() => {
-                        let cancelled = AgentToolResult::text("Operation aborted");
-                        recorder
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .finish(record_idx, true, "Operation aborted");
-                        session.shared.emit(&SessionEvent::ToolExecutionEnd {
-                            tool_call_id: tool_call.id.clone(),
-                            tool_name: name,
-                            result: cancelled.clone(),
-                            is_error: true,
-                            duration_ms: None,
-                            parent_tool_call_id: Some(caller_id),
-                        });
-                        return Err(ExtensionError::Cancelled);
-                    }
-                    permit = Arc::clone(&self.runner.queue).acquire_owned() => {
-                        match permit {
-                            Ok(permit) => Some(permit),
-                            Err(_) => return Err(ExtensionError::Cancelled),
-                        }
-                    }
-                }
-            } else {
-                None
+            let child_signal = parent_signal.child_token();
+            let explicit_signal = options.signal;
+            let exclusive = !holds_queue && is_sequential_tool(&callable, &name);
+            let Ok(permit) = self
+                .acquire_nested_permit(exclusive, &child_signal, explicit_signal.as_ref())
+                .await
+            else {
+                abort_nested_wait(&session, &recorder, record_idx, &caller_id, &tool_call);
+                return Err(ExtensionError::Cancelled);
             };
             self.runner.register_child_scope(
                 tool_call.id.clone(),
@@ -486,73 +459,191 @@ impl NestedToolHost for SessionNestedHost {
                 runner: &self.runner,
                 child_id: tool_call.id.clone(),
             };
-
-            let assistant = AssistantMessage {
-                content: Vec::new(),
-                api: String::new().into(),
-                provider: String::new().into(),
-                model: String::new(),
-                usage: Usage::default(),
-                stop_reason: StopReason::ToolUse,
-                provider_thinking_level: None,
-                response_id: None,
-                response_model: None,
-                raw_stop_reason: None,
-                error_message: None,
-                error_classification: None,
-                diagnostics: None,
-                deferred: None,
-                end_turn: None,
-                timestamp: 0,
-                duration_ms: None,
-                thinking_level: None,
-            };
-            let context = AgentContext::new(Vec::new(), all_tools.clone());
-            let hooks = NestedHooks {
-                extensions: session.extensions(),
-                parent_tool_call_id: caller_id.clone(),
-            };
-            let shared_for_update = Arc::clone(&session.shared);
-            let update_id = tool_call.id.clone();
-            let update_name = name.clone();
-            let update_args = Value::Object(tool_call.arguments.clone());
-            let update_parent = caller_id.clone();
-            let user_update = options.on_update;
-            let on_update = move |partial: &AgentToolResult| {
-                if let Some(callback) = &user_update {
-                    callback(partial);
-                }
-                shared_for_update.emit(&SessionEvent::ToolExecutionUpdate {
-                    tool_call_id: update_id.clone(),
-                    tool_name: update_name.clone(),
-                    args: update_args.clone(),
-                    partial_result: partial.clone(),
-                    parent_tool_call_id: Some(update_parent.clone()),
-                });
-            };
-            let mut run_opts =
-                RunToolCallOptions::new(&all_tools, &assistant, &context, &hooks, signal);
-            run_opts.on_update = Some(&on_update);
-            let outcome = ovo_agent::run_tool_call(&tool_call, run_opts).await;
-            let error_text = text_of(&outcome.result);
-            {
-                let mut rec = recorder
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                rec.finish(record_idx, outcome.is_error, &error_text);
-                if let Some(usage) = outcome.result.usage {
-                    rec.add_usage(usage);
-                }
-            }
-            session.shared.emit(&SessionEvent::ToolExecutionEnd {
-                tool_call_id: tool_call.id.clone(),
-                tool_name: name,
-                result: outcome.result.clone(),
-                is_error: outcome.is_error,
-                duration_ms: outcome.duration_ms,
-                parent_tool_call_id: Some(caller_id),
-            });
+            let outcome = run_nested_call(
+                &session,
+                &callable,
+                &caller_id,
+                &tool_call,
+                &child_signal,
+                explicit_signal.as_ref(),
+                options.on_update,
+            )
+            .await;
+            finish_nested_call(
+                &session, &recorder, record_idx, &caller_id, &tool_call, &outcome,
+            );
+            drop(permit);
             Ok(outcome)
         })
     }
+}
+
+impl SessionNestedHost {
+    async fn acquire_nested_permit(
+        &self,
+        exclusive: bool,
+        child_signal: &CancellationToken,
+        explicit_signal: Option<&CancellationToken>,
+    ) -> Result<Option<tokio::sync::OwnedSemaphorePermit>, ()> {
+        if !exclusive {
+            return Ok(None);
+        }
+        let acquire = Arc::clone(&self.runner.queue).acquire_owned();
+        if let Some(opt_signal) = explicit_signal {
+            tokio::select! {
+                biased;
+                () = child_signal.cancelled() => Err(()),
+                () = opt_signal.cancelled() => {
+                    child_signal.cancel();
+                    Err(())
+                }
+                permit = acquire => permit.map(Some).map_err(|_| ()),
+            }
+        } else {
+            tokio::select! {
+                biased;
+                () = child_signal.cancelled() => Err(()),
+                permit = acquire => permit.map(Some).map_err(|_| ()),
+            }
+        }
+    }
+}
+
+fn is_sequential_tool(tools: &[Arc<dyn ovo_agent::AgentTool>], name: &str) -> bool {
+    tools
+        .iter()
+        .find(|tool| tool.tool().name == name)
+        .and_then(|tool| tool.execution_mode())
+        == Some(ToolExecutionMode::Sequential)
+}
+
+fn emit_nested_start(session: &AgentSession, caller_id: &str, tool_call: &ToolCall) {
+    session.shared.emit(&SessionEvent::ToolExecutionStart {
+        tool_call_id: tool_call.id.clone(),
+        tool_name: tool_call.name.clone(),
+        args: Value::Object(tool_call.arguments.clone()),
+        parent_tool_call_id: Some(caller_id.to_owned()),
+    });
+}
+
+fn abort_nested_wait(
+    session: &AgentSession,
+    recorder: &Arc<Mutex<NestedCallRecorder>>,
+    record_idx: Option<usize>,
+    caller_id: &str,
+    tool_call: &ToolCall,
+) {
+    recorder
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .finish(record_idx, true, "Operation aborted");
+    session.shared.emit(&SessionEvent::ToolExecutionEnd {
+        tool_call_id: tool_call.id.clone(),
+        tool_name: tool_call.name.clone(),
+        result: AgentToolResult::text("Operation aborted"),
+        is_error: true,
+        duration_ms: None,
+        parent_tool_call_id: Some(caller_id.to_owned()),
+    });
+}
+
+fn empty_assistant() -> AssistantMessage {
+    AssistantMessage {
+        content: Vec::new(),
+        api: String::new().into(),
+        provider: String::new().into(),
+        model: String::new(),
+        usage: Usage::default(),
+        stop_reason: StopReason::ToolUse,
+        provider_thinking_level: None,
+        response_id: None,
+        response_model: None,
+        raw_stop_reason: None,
+        error_message: None,
+        error_classification: None,
+        diagnostics: None,
+        deferred: None,
+        end_turn: None,
+        timestamp: 0,
+        duration_ms: None,
+        thinking_level: None,
+    }
+}
+
+async fn run_nested_call(
+    session: &AgentSession,
+    callable: &[Arc<dyn ovo_agent::AgentTool>],
+    caller_id: &str,
+    tool_call: &ToolCall,
+    child_signal: &CancellationToken,
+    explicit_signal: Option<&CancellationToken>,
+    user_update: Option<ovo_ext::ToolUpdateCallback>,
+) -> AgentToolCallOutcome {
+    let assistant = empty_assistant();
+    let context = AgentContext::new(Vec::new(), callable.to_vec());
+    let hooks = NestedHooks {
+        extensions: session.extensions(),
+        parent_tool_call_id: caller_id.to_owned(),
+    };
+    let shared_for_update = Arc::clone(&session.shared);
+    let update_id = tool_call.id.clone();
+    let update_name = tool_call.name.clone();
+    let update_args = Value::Object(tool_call.arguments.clone());
+    let update_parent = caller_id.to_owned();
+    let on_update = move |partial: &AgentToolResult| {
+        if let Some(callback) = &user_update {
+            callback(partial);
+        }
+        shared_for_update.emit(&SessionEvent::ToolExecutionUpdate {
+            tool_call_id: update_id.clone(),
+            tool_name: update_name.clone(),
+            args: update_args.clone(),
+            partial_result: partial.clone(),
+            parent_tool_call_id: Some(update_parent.clone()),
+        });
+    };
+    let mut run_opts =
+        RunToolCallOptions::new(callable, &assistant, &context, &hooks, child_signal.clone());
+    run_opts.on_update = Some(&on_update);
+    let call_future = ovo_agent::run_tool_call(tool_call, run_opts);
+    let Some(opt_signal) = explicit_signal else {
+        return call_future.await;
+    };
+    tokio::pin!(call_future);
+    tokio::select! {
+        biased;
+        outcome = &mut call_future => outcome,
+        () = opt_signal.cancelled() => {
+            child_signal.cancel();
+            call_future.await
+        }
+    }
+}
+
+fn finish_nested_call(
+    session: &AgentSession,
+    recorder: &Arc<Mutex<NestedCallRecorder>>,
+    record_idx: Option<usize>,
+    caller_id: &str,
+    tool_call: &ToolCall,
+    outcome: &AgentToolCallOutcome,
+) {
+    let error_text = text_of(&outcome.result);
+    {
+        let mut rec = recorder
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        rec.finish(record_idx, outcome.is_error, &error_text);
+        if let Some(usage) = outcome.result.usage {
+            rec.add_usage(usage);
+        }
+    }
+    session.shared.emit(&SessionEvent::ToolExecutionEnd {
+        tool_call_id: tool_call.id.clone(),
+        tool_name: tool_call.name.clone(),
+        result: outcome.result.clone(),
+        is_error: outcome.is_error,
+        duration_ms: outcome.duration_ms,
+        parent_tool_call_id: Some(caller_id.to_owned()),
+    });
 }

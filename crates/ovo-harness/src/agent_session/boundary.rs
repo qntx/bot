@@ -27,7 +27,7 @@ impl PreviewSources {
 
 impl Sources for PreviewSources {
     fn now_ms(&self) -> i64 {
-        1_000 + self.0.fetch_add(1, Ordering::Relaxed) as i64
+        1_000 + self.0.fetch_add(1, Ordering::Relaxed).cast_signed()
     }
 
     fn random_uuid(&self) -> String {
@@ -179,10 +179,21 @@ fn build_entries_for_session(
     Ok((preview, out))
 }
 
+fn pending_boundary_messages(shared: &Shared) -> (Vec<AgentMessage>, bool) {
+    let mut pending = shared
+        .agent()
+        .map_or_else(Vec::new, |agent| agent.peek_queued_messages());
+    let custom = shared.lock().pending_custom_messages.clone();
+    let has_pending_custom = !custom.is_empty();
+    pending.extend(custom);
+    (pending, has_pending_custom)
+}
+
 fn preview_context(
     snapshot: &BranchSnapshot,
     drafts: &[BoundaryDraft],
     pending_messages: &[AgentMessage],
+    has_pending_custom: bool,
     has_queued: bool,
     boundary: BoundaryKind,
 ) -> Result<BoundaryContext, ExtensionError> {
@@ -219,7 +230,7 @@ fn preview_context(
         context_entries,
         context_messages,
         pending_messages: pending_messages.to_vec(),
-        can_continue: context_can_continue || queue_can_continue,
+        can_continue: context_can_continue || has_pending_custom || queue_can_continue,
     })
 }
 
@@ -236,10 +247,8 @@ fn find_message_entry_id(snapshot: &BranchSnapshot, message: &AgentMessage) -> O
     })
 }
 
-fn outcome_for_assistant(aborted: bool, stop_reason: Option<StopReason>) -> BoundaryOutcome {
-    if aborted {
-        BoundaryOutcome::Aborted
-    } else if matches!(stop_reason, Some(StopReason::Aborted)) {
+const fn outcome_for_assistant(aborted: bool, stop_reason: Option<StopReason>) -> BoundaryOutcome {
+    if aborted || matches!(stop_reason, Some(StopReason::Aborted)) {
         BoundaryOutcome::Aborted
     } else if matches!(stop_reason, Some(StopReason::Error)) {
         BoundaryOutcome::Error
@@ -286,17 +295,26 @@ async fn commit_and_refresh(
                 agent.replace_messages(projected);
             }
             shared.lock().note_writer_poison();
+            if let Some(agent) = shared.agent() {
+                agent.abort();
+            }
             Err(error)
         }
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum TurnEndOutcome {
+    Continue,
+    Normal,
+    End,
+}
+
 /// Dispatch `turn_end` boundary handlers after a turn finishes.
-/// Returns `true` when the boundary requests continuing the run with valid context.
 pub(super) async fn run_turn_end_boundary(
     shared: &Arc<Shared>,
     turn: &AgentTurnContext<'_>,
-) -> bool {
+) -> TurnEndOutcome {
     let runner = shared.extensions.current();
     let turn_index = {
         let mut state = shared.lock();
@@ -304,11 +322,14 @@ pub(super) async fn run_turn_end_boundary(
         state.turn_index = current.saturating_add(1);
         current
     };
-    if !runner.has_turn_end_handlers() || shared.writer.persist_error().is_some() {
-        return false;
+    if shared.writer.persist_error().is_some() {
+        return TurnEndOutcome::End;
+    }
+    if !runner.has_turn_end_handlers() {
+        return TurnEndOutcome::Normal;
     }
     let Some(snapshot) = shared.writer.read(snapshot_from_manager).await else {
-        return false;
+        return TurnEndOutcome::Normal;
     };
     let aborted = shared.lock().run_token.is_cancelled();
     let has_queued = shared.agent().is_some_and(|a| a.has_queued_messages());
@@ -329,30 +350,29 @@ pub(super) async fn run_turn_end_boundary(
         tool_result_entry_ids,
         outcome: outcome_for_assistant(aborted, Some(turn.message.stop_reason)),
     };
-    let pending = Vec::new();
+    let (pending, has_pending_custom) = pending_boundary_messages(shared);
     let Ok(state) = runner
         .turn_end(&event, |drafts| {
             preview_context(
                 &snapshot,
                 drafts,
                 &pending,
+                has_pending_custom,
                 has_queued,
                 BoundaryKind::TurnEnd,
             )
         })
         .await
     else {
-        return false;
+        return TurnEndOutcome::Normal;
     };
     let expected = snapshot.marker;
     let wants_continue = state.continue_run && state.context.can_continue;
-    let Ok(committed) = commit_and_refresh(shared, expected, state.entries).await else {
-        return false;
-    };
-    if !committed {
-        return false;
+    match commit_and_refresh(shared, expected, state.entries).await {
+        Ok(true) if wants_continue => TurnEndOutcome::Continue,
+        Ok(_) => TurnEndOutcome::Normal,
+        Err(_) => TurnEndOutcome::End,
     }
-    wants_continue
 }
 
 pub(super) enum BeforeSettleOutcome {
@@ -384,13 +404,14 @@ pub(super) async fn run_before_settle_boundary(
         BoundaryOutcome::Completed
     };
     let event = AgentBeforeSettleEvent { outcome };
-    let pending = Vec::new();
+    let (pending, has_pending_custom) = pending_boundary_messages(shared);
     let Ok(state) = runner
         .agent_before_settle(&event, |drafts| {
             preview_context(
                 &snapshot,
                 drafts,
                 &pending,
+                has_pending_custom,
                 has_queued,
                 BoundaryKind::AgentBeforeSettle,
             )
@@ -403,6 +424,9 @@ pub(super) async fn run_before_settle_boundary(
     let wants_continue = state.continue_run && state.context.can_continue;
     match commit_and_refresh(shared, expected, state.entries).await {
         Ok(true) => {
+            if let Err(error) = super::AgentSession::flush_pending_custom_messages(shared).await {
+                return BeforeSettleOutcome::Failed(PromptError::Persist(error));
+            }
             if shared.lock().run_token.is_cancelled() {
                 return BeforeSettleOutcome::Stop;
             }

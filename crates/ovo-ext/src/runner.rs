@@ -1757,13 +1757,11 @@ impl Runner {
                 }
             };
             changed = true;
-            let next_structured = edit.structured_content.or_else(|| {
-                if edit.content.is_some() {
-                    None
-                } else {
-                    event.structured_content.clone()
-                }
-            });
+            let keep_existing_structured = edit.content.is_none();
+            let fallback_structured = keep_existing_structured
+                .then(|| event.structured_content.clone())
+                .flatten();
+            let next_structured = edit.structured_content.or(fallback_structured);
             if let Some(content) = edit.content {
                 event.content.clone_from(&content);
                 merged.content = Some(content);

@@ -81,13 +81,16 @@ pub struct LoadoutUpdate {
 /// Hook invoked when assembling a model-facing tool loadout.
 pub type PrepareLoadoutFn = Arc<dyn Fn(&[LoadoutTool]) -> LoadoutUpdate + Send + Sync>;
 
+/// Callback receiving partial results from a nested tool call.
+pub type ToolUpdateCallback = Arc<dyn Fn(&AgentToolResult) + Send + Sync>;
+
 /// Options passed to [`ExtensionToolContext::execute_tool`].
 #[derive(Clone, Default)]
 pub struct ExecuteToolOptions {
     /// Optional cancellation signal for this nested call.
     pub signal: Option<CancellationToken>,
     /// Optional callback receiving partial tool updates.
-    pub on_update: Option<Arc<dyn Fn(&AgentToolResult) + Send + Sync>>,
+    pub on_update: Option<ToolUpdateCallback>,
 }
 
 impl fmt::Debug for ExecuteToolOptions {
@@ -108,6 +111,7 @@ pub trait NestedToolHost: Send + Sync {
     fn execute_tool(
         &self,
         caller_id: String,
+        parent_signal: CancellationToken,
         name: String,
         args: Value,
         options: ExecuteToolOptions,
@@ -119,6 +123,7 @@ pub trait NestedToolHost: Send + Sync {
 pub struct ExtensionToolContext {
     extension: ExtensionContext,
     caller_id: String,
+    signal: CancellationToken,
     nested: Option<Arc<dyn NestedToolHost>>,
 }
 
@@ -127,6 +132,7 @@ impl fmt::Debug for ExtensionToolContext {
         f.debug_struct("ExtensionToolContext")
             .field("extension", &self.extension)
             .field("caller_id", &self.caller_id)
+            .field("cancelled", &self.signal.is_cancelled())
             .field("has_nested", &self.nested.is_some())
             .finish()
     }
@@ -135,12 +141,26 @@ impl fmt::Debug for ExtensionToolContext {
 impl ExtensionToolContext {
     /// Bind a live [`ExtensionContext`] to a specific tool call identifier.
     #[must_use]
-    pub const fn new(extension: ExtensionContext, caller_id: String) -> Self {
+    pub fn new(extension: ExtensionContext, caller_id: String) -> Self {
         Self {
             extension,
             caller_id,
+            signal: CancellationToken::new(),
             nested: None,
         }
+    }
+
+    /// Bind the parent tool call's cancellation token to this context.
+    #[must_use]
+    pub fn with_signal(mut self, signal: CancellationToken) -> Self {
+        self.signal = signal;
+        self
+    }
+
+    /// Cancellation token for the invoking tool call.
+    #[must_use]
+    pub const fn signal(&self) -> &CancellationToken {
+        &self.signal
     }
 
     /// Attach nested tool execution backing to this context.
@@ -187,8 +207,14 @@ impl ExtensionToolContext {
         let Some(host) = &self.nested else {
             return Err(ExtensionError::Unsupported);
         };
-        host.execute_tool(self.caller_id.clone(), name.to_owned(), args, options)
-            .await
+        host.execute_tool(
+            self.caller_id.clone(),
+            self.signal.clone(),
+            name.to_owned(),
+            args,
+            options,
+        )
+        .await
     }
 }
 

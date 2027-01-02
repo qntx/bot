@@ -1033,6 +1033,7 @@ pub struct AgentSession {
     registry: Mutex<Arc<ToolRegistry>>,
     exclude_tools: Vec<String>,
     active_tools: Arc<Mutex<Vec<String>>>,
+    declared_tools: Mutex<Vec<String>>,
     system_base: Mutex<SystemPromptOptions>,
     run_prompt_override: Mutex<Option<RunPromptOverride>>,
     resource_loader: Mutex<crate::resources::ResourceLoader>,
@@ -1055,6 +1056,44 @@ pub struct AgentSession {
 struct RunPromptOverride {
     full_prompt: Option<String>,
     edits: ovo_ext::PromptEdits,
+}
+
+struct UserRunInput {
+    text: String,
+    images: Vec<ovo_ai::types::content::ImageContent>,
+    streaming_behavior: Option<StreamingBehavior>,
+    expansion_error: Option<crate::resources::expand::ExpansionError>,
+    on_started: Option<BoxFuture<'static, Result<(), PromptError>>>,
+}
+
+struct CustomRunInput {
+    text: String,
+    message: AgentMessage,
+    deliver_as: Option<ovo_ext::Delivery>,
+}
+
+enum RunInput {
+    User(Box<UserRunInput>),
+    Custom(Box<CustomRunInput>),
+}
+
+impl RunInput {
+    fn hook_inputs(&self) -> (&str, &[ovo_ai::types::content::ImageContent]) {
+        match self {
+            Self::User(user) => (&user.text, &user.images),
+            Self::Custom(custom) => (&custom.text, &[]),
+        }
+    }
+}
+
+enum ActiveCheck {
+    Queued(PromptOutcome),
+    Ready(RunInput),
+}
+
+enum Activation {
+    Queued(PromptOutcome),
+    Started(CancellationToken, RunInput),
 }
 
 impl RunPromptOverride {
@@ -1483,17 +1522,73 @@ impl ovo_agent::AgentTool for ExtensionToolBridge {
             Arc::clone(&self.nested),
         ));
         let root_id = call.tool_call_id.clone();
-        let tool_ctx =
-            ovo_ext::ExtensionToolContext::new(ext_ctx, root_id.clone()).with_nested(nested_host);
-        let nested = Arc::clone(&self.nested);
+        let tool_name = self.tool.tool().name.clone();
+        let tool_ctx = ovo_ext::ExtensionToolContext::new(ext_ctx, root_id.clone())
+            .with_signal(call.signal.clone())
+            .with_nested(nested_host);
         let stream = self.tool.execute(call, tool_ctx);
-        Box::pin(futures::StreamExt::map(stream, move |event| match event {
-            ovo_agent::ToolRunEvent::Finished(Ok(mut result)) => {
-                nested.apply_to_result(&root_id, &mut result);
-                ovo_agent::ToolRunEvent::Finished(Ok(result))
+        Box::pin(BridgedToolRun {
+            inner: stream,
+            nested: Arc::clone(&self.nested),
+            root_id,
+            tool_name,
+            finished: false,
+        })
+    }
+}
+
+struct BridgedToolRun {
+    inner: ovo_agent::ToolRun,
+    nested: Arc<nested::NestedToolCallRunner>,
+    root_id: String,
+    tool_name: String,
+    finished: bool,
+}
+
+impl Stream for BridgedToolRun {
+    type Item = ovo_agent::ToolRunEvent;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Option<Self::Item>> {
+        if self.finished {
+            return Poll::Ready(None);
+        }
+        match self.inner.as_mut().poll_next(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Some(ovo_agent::ToolRunEvent::Update(update))) => {
+                Poll::Ready(Some(ovo_agent::ToolRunEvent::Update(update)))
             }
-            other => other,
-        }))
+            Poll::Ready(Some(ovo_agent::ToolRunEvent::Finished(Ok(mut result)))) => {
+                self.finished = true;
+                self.nested.apply_to_result(&self.root_id, &mut result);
+                Poll::Ready(Some(ovo_agent::ToolRunEvent::Finished(Ok(result))))
+            }
+            Poll::Ready(Some(ovo_agent::ToolRunEvent::Finished(Err(error)))) => {
+                self.finished = true;
+                let mut result = ovo_agent::AgentToolResult::text(error.to_string());
+                result.is_error = Some(true);
+                self.nested.apply_to_result(&self.root_id, &mut result);
+                Poll::Ready(Some(ovo_agent::ToolRunEvent::Finished(Ok(result))))
+            }
+            Poll::Ready(None) => {
+                self.finished = true;
+                let mut result = ovo_agent::AgentToolResult::text(format!(
+                    "Tool \"{}\" finished without a result",
+                    self.tool_name
+                ));
+                result.is_error = Some(true);
+                self.nested.apply_to_result(&self.root_id, &mut result);
+                Poll::Ready(Some(ovo_agent::ToolRunEvent::Finished(Ok(result))))
+            }
+            Poll::Ready(Some(other)) => Poll::Ready(Some(other)),
+        }
+    }
+}
+
+impl Drop for BridgedToolRun {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.nested.remove_root_scope(&self.root_id);
+        }
     }
 }
 
@@ -1511,21 +1606,21 @@ struct RegistryInputs<'a> {
     nested: &'a Arc<nested::NestedToolCallRunner>,
 }
 
+struct BuiltToolLoadout {
+    registry: Arc<ToolRegistry>,
+    declared_tools: ActiveTools,
+    active_names: Vec<String>,
+    declared_names: Vec<String>,
+    shell_environment: ShellEnvironment,
+}
+
 fn build_tool_loadout(
     options: &AgentSessionOptions,
     snapshot: &SessionSnapshot,
     self_weak: &Arc<OnceLock<Weak<AgentSession>>>,
     context_gate: &ovo_ext::ContextGate,
     nested: &Arc<nested::NestedToolCallRunner>,
-) -> Result<
-    (
-        Arc<ToolRegistry>,
-        ActiveTools,
-        Vec<String>,
-        ShellEnvironment,
-    ),
-    CreateError,
-> {
+) -> Result<BuiltToolLoadout, CreateError> {
     let extensions = options.extensions.current();
     let (registry, shell_environment) = create_tool_registry(&RegistryInputs {
         cwd: &options.cwd,
@@ -1562,7 +1657,7 @@ fn build_tool_loadout(
             | ToolsOption::NoBuiltinModify(_)
     ) {
         for name in registry.extension_names() {
-            if !requested.contains(name) {
+            if registry.is_activated_on_registration(name) && !requested.contains(name) {
                 requested.push(name.clone());
             }
         }
@@ -1580,7 +1675,17 @@ fn build_tool_loadout(
         .map(|tool| tool.tool().name.clone())
         .collect::<Vec<_>>();
     let declared_tools = registry.apply_prepare_loadout(active_tools_vec);
-    Ok((registry, declared_tools, active_names, shell_environment))
+    let declared_names = declared_tools
+        .iter()
+        .map(|tool| tool.tool().name.clone())
+        .collect::<Vec<_>>();
+    Ok(BuiltToolLoadout {
+        registry,
+        declared_tools,
+        active_names,
+        declared_names,
+        shell_environment,
+    })
 }
 
 /// The registry half of tool construction (`_buildRuntime`'s
@@ -1927,8 +2032,13 @@ impl AgentSession {
         let context_gate = ovo_ext::ContextGate::new();
         let self_weak = Arc::new(OnceLock::new());
         let nested = Arc::new(nested::NestedToolCallRunner::new());
-        let (registry, active_tools_vec, active_names, shell_environment) =
-            build_tool_loadout(&options, &snapshot, &self_weak, &context_gate, &nested)?;
+        let BuiltToolLoadout {
+            registry,
+            declared_tools,
+            active_names,
+            declared_names,
+            shell_environment,
+        } = build_tool_loadout(&options, &snapshot, &self_weak, &context_gate, &nested)?;
         persist_initial_state(&writer, &snapshot, model.as_ref(), thinking).await?;
         let shared = Arc::new(Shared {
             writer: Arc::clone(&writer),
@@ -1942,13 +2052,13 @@ impl AgentSession {
         });
         let agent = build_agent(&options, &snapshot, thinking, model, &shared);
         drop(shared.agent.set(Arc::downgrade(&agent)));
-        agent.set_tools(active_tools_vec);
+        agent.set_tools(declared_tools);
 
         let prompt_options = build_system_prompt_base(
             &options.cwd,
             &options.package_dir,
             &registry,
-            active_names,
+            declared_names.clone(),
             options.resource_loader.resources(),
         );
 
@@ -1972,7 +2082,8 @@ impl AgentSession {
             executor: options.executor,
             shell_executor,
             shell_environment: Mutex::new(shell_environment),
-            active_tools: Arc::new(Mutex::new(prompt_options.selected_tools.clone())),
+            active_tools: Arc::new(Mutex::new(active_names)),
+            declared_tools: Mutex::new(declared_names),
             system_base: Mutex::new(prompt_options),
             run_prompt_override: Mutex::new(None),
             session_id: snapshot.session_id,
@@ -2076,6 +2187,43 @@ impl AgentSession {
             .clone()
     }
 
+    fn declared_tool_names(&self) -> Vec<String> {
+        self.declared_tools
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Tools callable from nested `ExtensionToolContext::execute_tool` calls
+    /// (upstream `_getCallableTools()`).
+    pub(super) fn callable_tools(&self) -> Vec<Arc<dyn ovo_agent::AgentTool>> {
+        if matches!(self.tools_option, ToolsOption::None) {
+            return Vec::new();
+        }
+        let excluded = crate::tools::create_tool_name_matcher(&self.exclude_tools);
+        let allowed = match &self.tools_option {
+            ToolsOption::Allow(entries) => Some(crate::tools::create_tool_name_matcher(entries)),
+            _ => None,
+        };
+        let registry = self.registry();
+        let active: std::collections::HashSet<String> =
+            self.active_tool_names().into_iter().collect();
+        registry
+            .names()
+            .into_iter()
+            .filter(|name| {
+                !excluded(name)
+                    && allowed.as_ref().is_none_or(|matcher| matcher(name))
+                    && match registry.exposure(name) {
+                        ovo_ext::ToolExposure::Codemode | ovo_ext::ToolExposure::Deferred => true,
+                        ovo_ext::ToolExposure::Direct => active.contains(name),
+                        ovo_ext::ToolExposure::Hidden | ovo_ext::ToolExposure::ModelOnly => false,
+                    }
+            })
+            .filter_map(|name| registry.get(&name))
+            .collect()
+    }
+
     /// Replace dynamic tools owned by `owner`, withdrawing any tools removed by
     /// the replacement and rebuilding the live tool loadout.
     ///
@@ -2083,7 +2231,7 @@ impl AgentSession {
     /// Returns [`ovo_tools::ToolContextError`] if rebuilding the tool context fails.
     pub(crate) fn replace_dynamic_tools(
         &self,
-        owner: String,
+        owner: &str,
         tools: Vec<ovo_ext::ToolDefinition>,
     ) -> Result<(), ovo_tools::ToolContextError> {
         let (removed, added, dynamic_snapshot) = {
@@ -2093,17 +2241,23 @@ impl AgentSession {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let removed: Vec<String> = dynamic
                 .iter()
-                .filter(|(existing_owner, _)| existing_owner == &owner)
+                .filter(|(existing_owner, _)| existing_owner == owner)
                 .map(|(_, def)| def.name().to_owned())
                 .collect();
-            dynamic.retain(|(existing_owner, _)| existing_owner != &owner);
+            dynamic.retain(|(existing_owner, _)| existing_owner != owner);
             let added: Vec<String> = tools
                 .iter()
-                .filter(|def| def.default_active)
+                .filter(|def| {
+                    def.default_active
+                        && matches!(
+                            def.exposure,
+                            ovo_ext::ToolExposure::Direct | ovo_ext::ToolExposure::ModelOnly
+                        )
+                })
                 .map(|def| def.name().to_owned())
                 .collect();
             for tool in tools {
-                dynamic.push((owner.clone(), tool));
+                dynamic.push((owner.to_owned(), tool));
             }
             (removed, added, dynamic.clone())
         };
@@ -2139,34 +2293,37 @@ impl AgentSession {
             .filter(|name| !removed.contains(name) || added.contains(name))
             .cloned()
             .collect();
-        if !matches!(self.tools_option, ToolsOption::None) {
-            let excluded = crate::tools::create_tool_name_matcher(&self.exclude_tools);
-            let allow_matcher = match &self.tools_option {
-                ToolsOption::Allow(entries) => {
-                    Some(crate::tools::create_tool_name_matcher(entries))
-                }
-                _ => None,
-            };
-            for name in added {
-                if !next.contains(&name)
-                    && !excluded(&name)
-                    && allow_matcher.as_ref().is_none_or(|allowed| allowed(&name))
-                {
-                    next.push(name);
-                }
-            }
-        }
+        self.append_allowed_dynamic_tools(&added, &mut next);
         self.apply_registry_loadout(&registry, &current, &next);
         Ok(())
     }
 
-    /// Replace the active tool names (ignoring unknown and hidden tools).
+    fn append_allowed_dynamic_tools(&self, added: &[String], next: &mut Vec<String>) {
+        if matches!(self.tools_option, ToolsOption::None) {
+            return;
+        }
+        let excluded = crate::tools::create_tool_name_matcher(&self.exclude_tools);
+        let allow_matcher = match &self.tools_option {
+            ToolsOption::Allow(entries) => Some(crate::tools::create_tool_name_matcher(entries)),
+            _ => None,
+        };
+        for name in added {
+            if !next.contains(name)
+                && !excluded(name)
+                && allow_matcher.as_ref().is_none_or(|allowed| allowed(name))
+            {
+                next.push(name.clone());
+            }
+        }
+    }
+
+    /// Replace the active tool names (ignoring unknown and non-declarable tools).
     pub(crate) fn set_active_tool_names(&self, names: &[String]) {
         let registry = self.registry();
         let current = self.active_tool_names();
         let filtered: Vec<String> = names
             .iter()
-            .filter(|name| registry.exposure(name) != ovo_ext::ToolExposure::Hidden)
+            .filter(|name| registry.is_declarable(name))
             .cloned()
             .collect();
         self.apply_registry_loadout(&registry, &current, &filtered);
@@ -2184,11 +2341,19 @@ impl AgentSession {
             .map(|tool| tool.tool().name.clone())
             .collect::<Vec<_>>();
         let declared = registry.apply_prepare_loadout(loadout);
+        let declared_names = declared
+            .iter()
+            .map(|tool| tool.tool().name.clone())
+            .collect::<Vec<_>>();
         self.agent.set_tools(declared);
         self.active_tools
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone_from(&active_names);
+        self.declared_tools
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone_from(&declared_names);
         let resources = self
             .resource_loader
             .lock()
@@ -2199,7 +2364,7 @@ impl AgentSession {
             &self.cwd,
             &self.package_dir,
             registry,
-            active_names,
+            declared_names,
             &resources,
         );
         *self
@@ -2350,7 +2515,7 @@ impl AgentSession {
         {
             RunPromptOverride::apply_to(&ov.edits, &mut options);
         }
-        options.selected_tools = self.active_tool_names();
+        options.selected_tools = self.declared_tool_names();
         options.model = model.map(SystemPromptModel::from);
         options
     }
@@ -2567,65 +2732,49 @@ impl AgentSession {
                 return Ok(handled);
             }
         }
-
         let activity = self.activity().await;
         let preflight = PromptPreflight::begin(&self.shared)?;
-
-        // `_preparePrompt` runs before the streaming check: extension `input`
-        // runs first, then skill command and template expansions.
         let Some((text, expansion_error)) = self
             .prepare_prompt_text(text, &mut options, &preflight.token)
             .await?
         else {
             return Ok(PromptOutcome::Handled);
         };
+        let input = RunInput::User(Box::new(UserRunInput {
+            text,
+            images: options.images,
+            streaming_behavior: options.streaming_behavior,
+            expansion_error,
+            on_started: options.on_started,
+        }));
+        self.start_prepared_run(input, activity, preflight).await
+    }
 
-        {
-            let mut state = self.shared.lock();
-            state.check_prompt(&preflight.token, &self.shared.writer)?;
-            if state.active {
-                return self.queue_prompt(&mut state, text, options, expansion_error);
-            }
-        }
-
+    async fn start_prepared_run(
+        &self,
+        input: RunInput,
+        activity: reload::Activity,
+        preflight: PromptPreflight<'_>,
+    ) -> Result<PromptOutcome, PromptError> {
+        let active_check = self.check_active_or_queue(&preflight.token, input)?;
+        let ready = match active_check {
+            ActiveCheck::Queued(outcome) => return Ok(outcome),
+            ActiveCheck::Ready(ready) => ready,
+        };
         let Some(model) = self.model() else {
             return Err(PromptError::NoModel {
                 package_dir: self.package_dir.clone(),
             });
         };
         let auth = self.models.check_auth(model.provider.as_str()).await;
-
-        // Upstream activates the run before `_prepareRun`, so overflow and
-        // threshold compaction events emitted during pre-prompt preparation
-        // are part of this prompt stream.
         let (sender, receiver) = Route::channel();
         let (outcome_sender, outcome_receiver) = oneshot::channel();
         let (settled_sender, settled) = Settled::new();
-        let startup_thinking = {
-            let mut state = self.shared.lock();
-            state.check_prompt(&preflight.token, &self.shared.writer)?;
-            if auth
-                .map_err(|error| PromptError::AuthProbe(error.to_string()))?
-                .is_none()
-            {
-                return Err(PromptError::NoAuth {
-                    provider: model.provider.to_string(),
-                    package_dir: self.package_dir.clone(),
-                });
-            }
-            if state.active {
-                return self.queue_prompt(&mut state, text, options, expansion_error);
-            }
-            state.active = true;
-            state.run_token = CancellationToken::new();
-            state.retry_attempt = 0;
-            state.retry_cancel = None;
-            state.run_last_assistant = None;
-            state.turn_index = 0;
-            state.settled = Some(settled.clone());
-            state.active_sender = Some(sender);
-            state.startup_thinking = state.run_token.child_token();
-            state.startup_thinking.clone()
+        let activation =
+            self.activate_run(&preflight.token, &model, auth, ready, &settled, sender)?;
+        let (startup_thinking, active_input) = match activation {
+            Activation::Queued(outcome) => return Ok(outcome),
+            Activation::Started(token, active_input) => (token, active_input),
         };
         let mut startup = PromptStartup {
             session: self,
@@ -2641,14 +2790,15 @@ impl AgentSession {
                 })
                 .await
         {
-            // `_prepareRun` throwing propagates through `_startRun`'s catch
-            // (agent-session.ts L2010-L2017): same release as the Agent path.
             drop(startup);
             settled.wait().await;
             return Err(PromptError::Settings(error));
         }
-
-        let extra_messages = match self.run_before_agent_start(&text, &options.images).await {
+        let (prompt_text, prompt_images) = active_input.hook_inputs();
+        let extra_messages = match self
+            .run_before_agent_start(prompt_text, prompt_images)
+            .await
+        {
             Ok(messages) => messages,
             Err(error) => {
                 drop(startup);
@@ -2657,34 +2807,15 @@ impl AgentSession {
             }
         };
         startup.record_thinking_selection(startup_thinking).await;
-        // agent-session.ts L2019: bash output recorded while idle or while
-        // an earlier run streamed lands ahead of this run's messages.
         drop(
             startup
                 .complete(|shared| async move { bash::flush_pending_bash_messages(&shared).await })
                 .await,
         );
-        if let Some(on_started) = options.on_started {
-            on_started.await?;
-        }
-        // Compaction, bash flush, and the start acknowledgement can all span a model switch.
-        let next_turn = std::mem::take(&mut self.shared.lock().pending_next_turn_messages);
-        let mut starting = self.starting_messages(text, options.images);
-        starting.extend(next_turn);
-        starting.extend(extra_messages);
-        let admission = {
-            let state = self.shared.lock();
-            if state.run_token.is_cancelled() || self.shared.writer.persist_error().is_some() {
-                Ok(self.agent.wait_for_idle())
-            } else {
-                self.agent.prompt(starting)
-            }
-        };
-        let Ok(handle) = admission else {
-            drop(startup);
-            settled.wait().await;
-            return Err(PromptError::Agent);
-        };
+        let (expansion_error, starting) = self
+            .finalize_starting_messages(active_input, extra_messages)
+            .await?;
+        let handle = self.submit_run(starting, &mut startup, &settled).await?;
         let shared = Arc::clone(&self.shared);
         let agent = Arc::clone(&self.agent);
         let completion = startup.settled.take();
@@ -2698,6 +2829,146 @@ impl AgentSession {
             outcome: outcome_receiver.shared(),
             expansion_error,
         }))
+    }
+
+    fn check_active_or_queue(
+        &self,
+        token: &CancellationToken,
+        input: RunInput,
+    ) -> Result<ActiveCheck, PromptError> {
+        let mut state = self.shared.lock();
+        state.check_prompt(token, &self.shared.writer)?;
+        if !state.active {
+            return Ok(ActiveCheck::Ready(input));
+        }
+        let queued = self.queue_run_input(&mut state, input)?;
+        drop(state);
+        Ok(ActiveCheck::Queued(queued))
+    }
+
+    fn queue_run_input(
+        &self,
+        state: &mut MutableState,
+        input: RunInput,
+    ) -> Result<PromptOutcome, PromptError> {
+        match input {
+            RunInput::User(user) => {
+                let behavior = user.streaming_behavior.ok_or(PromptError::AlreadyRunning)?;
+                self.enqueue(
+                    state,
+                    behavior,
+                    self.queued_user_message(user.text, user.images),
+                );
+                Ok(PromptOutcome::Queued {
+                    expansion_error: user.expansion_error,
+                })
+            }
+            RunInput::Custom(custom) => {
+                if custom.deliver_as == Some(ovo_ext::Delivery::FollowUp) {
+                    self.agent.follow_up(custom.message);
+                } else {
+                    self.agent.steer(custom.message);
+                }
+                Ok(PromptOutcome::Queued {
+                    expansion_error: None,
+                })
+            }
+        }
+    }
+
+    fn activate_run(
+        &self,
+        token: &CancellationToken,
+        model: &Model,
+        auth: Result<Option<ovo_ai::models::AuthCheck>, ovo_ai::models_error::ModelsError>,
+        input: RunInput,
+        settled: &Settled,
+        sender: Route,
+    ) -> Result<Activation, PromptError> {
+        let mut state = self.shared.lock();
+        state.check_prompt(token, &self.shared.writer)?;
+        if auth
+            .map_err(|error| PromptError::AuthProbe(error.to_string()))?
+            .is_none()
+        {
+            return Err(PromptError::NoAuth {
+                provider: model.provider.to_string(),
+                package_dir: self.package_dir.clone(),
+            });
+        }
+        if state.active {
+            return Ok(Activation::Queued(self.queue_run_input(&mut state, input)?));
+        }
+        state.active = true;
+        state.run_token = CancellationToken::new();
+        state.retry_attempt = 0;
+        state.retry_cancel = None;
+        state.run_last_assistant = None;
+        state.turn_index = 0;
+        state.settled = Some(settled.clone());
+        state.active_sender = Some(sender);
+        state.startup_thinking = state.run_token.child_token();
+        Ok(Activation::Started(state.startup_thinking.clone(), input))
+    }
+
+    async fn finalize_starting_messages(
+        &self,
+        input: RunInput,
+        extra_messages: Vec<AgentMessage>,
+    ) -> Result<
+        (
+            Option<crate::resources::expand::ExpansionError>,
+            Vec<AgentMessage>,
+        ),
+        PromptError,
+    > {
+        let (expansion_error, mut starting) = match input {
+            RunInput::User(user) => {
+                if let Some(on_started) = user.on_started {
+                    on_started.await?;
+                }
+                (
+                    user.expansion_error,
+                    self.starting_messages(user.text, user.images),
+                )
+            }
+            RunInput::Custom(custom) => {
+                let now = self.sources.now_ms();
+                let model = self.model();
+                let mut messages = Vec::new();
+                if let Some(system) = self.system_patch(now, model.as_ref()) {
+                    messages.push(system);
+                }
+                messages.push(custom.message);
+                (None, messages)
+            }
+        };
+        let next_turn = std::mem::take(&mut self.shared.lock().pending_next_turn_messages);
+        starting.extend(next_turn);
+        starting.extend(extra_messages);
+        Ok((expansion_error, starting))
+    }
+
+    async fn submit_run(
+        &self,
+        starting: Vec<AgentMessage>,
+        startup: &mut PromptStartup<'_>,
+        settled: &Settled,
+    ) -> Result<ovo_agent::RunHandle, PromptError> {
+        let admission = {
+            let state = self.shared.lock();
+            if state.run_token.is_cancelled() || self.shared.writer.persist_error().is_some() {
+                Ok(self.agent.wait_for_idle())
+            } else {
+                self.agent.prompt(starting)
+            }
+        };
+        if let Ok(handle) = admission {
+            return Ok(handle);
+        }
+        startup.settled.take();
+        settled.clone().wait().await;
+        Err(PromptError::Agent)
     }
 
     /// Flush deferred extension custom messages (sent while streaming with
@@ -2736,6 +3007,7 @@ impl AgentSession {
         draft: ovo_ext::CustomMessageDraft,
         options: ovo_ext::SendOptions,
     ) -> Result<(), PromptError> {
+        let prompt_text = draft.content.clone();
         let message = custom_draft_to_agent_message(draft, self.sources.now_ms())
             .map_err(|_| PromptError::Extension("invalid extension message".into()))?;
         if options.deliver_as == Some(ovo_ext::Delivery::NextTurn) {
@@ -2752,7 +3024,23 @@ impl AgentSession {
             return Ok(());
         }
         if options.trigger_turn {
-            return self.start_custom_message_run(message).await;
+            let activity = self.activity().await;
+            let preflight = PromptPreflight::begin(&self.shared)?;
+            let outcome = self
+                .start_prepared_run(
+                    RunInput::Custom(Box::new(CustomRunInput {
+                        text: prompt_text,
+                        message,
+                        deliver_as: options.deliver_as,
+                    })),
+                    activity,
+                    preflight,
+                )
+                .await?;
+            if let PromptOutcome::Started(run) = outcome {
+                run.outcome().await?;
+            }
+            return Ok(());
         }
         if is_active {
             self.shared.lock().pending_custom_messages.push(message);
@@ -2773,67 +3061,6 @@ impl AgentSession {
             message: message.clone(),
         });
         self.shared.emit(&SessionEvent::MessageEnd { message });
-        Ok(())
-    }
-
-    async fn start_custom_message_run(&self, message: AgentMessage) -> Result<(), PromptError> {
-        let Some(model) = self.model() else {
-            return Err(PromptError::NoModel {
-                package_dir: self.package_dir.clone(),
-            });
-        };
-        if self
-            .models
-            .check_auth(model.provider.as_str())
-            .await
-            .map_err(|error| PromptError::AuthProbe(error.to_string()))?
-            .is_none()
-        {
-            return Err(PromptError::NoAuth {
-                provider: model.provider.to_string(),
-                package_dir: self.package_dir.clone(),
-            });
-        }
-        let (sender, _receiver) = Route::channel();
-        let (outcome_sender, _outcome_receiver) = oneshot::channel();
-        let (settled_sender, settled) = Settled::new();
-        let mut starting = {
-            let mut state = self.shared.lock();
-            state.check_prompt(&state.queue_token, &self.shared.writer)?;
-            if state.active {
-                drop(state);
-                self.agent.steer(message);
-                return Ok(());
-            }
-            state.active = true;
-            state.run_token = CancellationToken::new();
-            state.retry_attempt = 0;
-            state.retry_cancel = None;
-            state.run_last_assistant = None;
-            state.turn_index = 0;
-            state.settled = Some(settled);
-            state.active_sender = Some(sender);
-            std::mem::take(&mut state.pending_next_turn_messages)
-        };
-        starting.push(message);
-        let handle = match self.agent.prompt(starting) {
-            Ok(handle) => handle,
-            Err(_) => {
-                let mut state = self.shared.lock();
-                state.active = false;
-                state.settled = None;
-                state.active_sender = None;
-                drop(state);
-                drop(settled_sender);
-                return Err(PromptError::Agent);
-            }
-        };
-        let shared = Arc::clone(&self.shared);
-        let agent = Arc::clone(&self.agent);
-        self.spawner.spawn(Box::pin(async move {
-            recovery::post_run_loop(agent, shared, handle, outcome_sender).await;
-            drop(settled_sender);
-        }));
         Ok(())
     }
 
@@ -2864,26 +3091,6 @@ impl AgentSession {
             },
         )
         .await
-    }
-
-    /// `_queuePrompt` (agent-session.ts L2349-L2367): queue an expanded
-    /// prompt into the active run by its streaming behavior.
-    fn queue_prompt(
-        &self,
-        state: &mut MutableState,
-        text: String,
-        options: PromptOptions,
-        expansion_error: Option<crate::resources::expand::ExpansionError>,
-    ) -> Result<PromptOutcome, PromptError> {
-        let behavior = options
-            .streaming_behavior
-            .ok_or(PromptError::AlreadyRunning)?;
-        self.enqueue(
-            state,
-            behavior,
-            self.queued_user_message(text, options.images),
-        );
-        Ok(PromptOutcome::Queued { expansion_error })
     }
 
     fn enqueue(&self, state: &mut MutableState, behavior: StreamingBehavior, user: UserMessage) {

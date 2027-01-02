@@ -103,6 +103,8 @@ enum WriterCommand {
     },
 }
 
+type PartialBatchError = (Vec<Map<String, Value>>, WriteError);
+
 /// Snapshot identifying the active branch tip and total entry count.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct WriterSnapshot {
@@ -202,6 +204,28 @@ impl SessionWriter {
 
     /// Atomically check `expected`, validate all boundary entries without
     /// writing to disk, and append them in sequence.
+    fn apply_boundary_entries(
+        session: &mut SessionManager,
+        entries: Vec<NewEntry>,
+        poison: &watch::Sender<Option<WriteError>>,
+    ) -> Result<Vec<Map<String, Value>>, PartialBatchError> {
+        let mut committed = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let id = match session.append(entry) {
+                Ok(id) => id,
+                Err(append_err) => {
+                    let error = WriteError::from(append_err);
+                    poison.send_replace(Some(error.clone()));
+                    return Err((committed, error));
+                }
+            };
+            if let Some(record) = session.session().entry(&id) {
+                committed.push(record.as_map().clone());
+            }
+        }
+        Ok(committed)
+    }
+
     pub(crate) fn commit_boundary_batch<E: Send + 'static>(
         &self,
         expected: WriterSnapshot,
@@ -209,7 +233,8 @@ impl SessionWriter {
     ) -> impl Future<Output = Result<BoundaryCommit<E>, WriteError>> {
         let (reply, response) = oneshot::channel();
         let command = WriterCommand::Mutate(Box::new(move |session, poison| {
-            if let Some(prior) = poison.borrow().clone() {
+            let prior = poison.borrow().clone();
+            if let Some(prior) = prior {
                 respond(reply, Err(prior));
                 return;
             }
@@ -228,26 +253,11 @@ impl SessionWriter {
                     return;
                 }
             };
-            let mut committed = Vec::with_capacity(entries.len());
-            for entry in entries {
-                match session.append(entry) {
-                    Ok(id) => {
-                        if let Some(record) = session.session().entry(&id) {
-                            committed.push(record.as_map().clone());
-                        }
-                    }
-                    Err(append_err) => {
-                        let error = WriteError::from(append_err);
-                        poison.send_replace(Some(error.clone()));
-                        respond(
-                            reply,
-                            Ok(BoundaryCommit::PartialFailure { committed, error }),
-                        );
-                        return;
-                    }
-                }
-            }
-            respond(reply, Ok(BoundaryCommit::Committed(committed)));
+            let outcome = match Self::apply_boundary_entries(session, entries, poison) {
+                Ok(committed) => BoundaryCommit::Committed(committed),
+                Err((committed, error)) => BoundaryCommit::PartialFailure { committed, error },
+            };
+            respond(reply, Ok(outcome));
         }));
         let sent = self.sender.send(command).map_err(|_| WriteError::Closed);
         async move {

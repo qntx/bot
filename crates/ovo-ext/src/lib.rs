@@ -33,6 +33,7 @@ pub use tools::{
     ExecuteToolOptions, ExtensionTool, ExtensionToolContext, LoadoutTool, LoadoutUpdate,
     NestedToolHost, PrepareLoadoutFn, ToolAnnotations, ToolCallDecision, ToolCallEvent,
     ToolDefinition, ToolExposure, ToolNamespace, ToolResultEdit, ToolResultEvent,
+    ToolUpdateCallback,
 };
 pub use ui::{
     ConfirmRequest, DialogAnswer, EditorRequest, ExtensionUi, InputRequest, NoopUi, NotifyKind,

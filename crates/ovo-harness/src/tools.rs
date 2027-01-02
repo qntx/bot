@@ -189,6 +189,7 @@ pub struct ToolRegistry {
     tools: Vec<Arc<dyn AgentTool>>,
     extension_names: Vec<String>,
     exposures: BTreeMap<String, ovo_ext::ToolExposure>,
+    default_active: BTreeMap<String, bool>,
     prepare_hooks: BTreeMap<String, ovo_ext::PrepareLoadoutFn>,
     snippets: Vec<(String, String)>,
     guidelines: Vec<(String, Vec<String>)>,
@@ -304,6 +305,7 @@ impl ToolRegistry {
             ],
             extension_names: Vec::new(),
             exposures: BTreeMap::new(),
+            default_active: BTreeMap::new(),
             prepare_hooks: BTreeMap::new(),
             snippets,
             guidelines,
@@ -326,6 +328,8 @@ impl ToolRegistry {
             self.extension_names.push(name.clone());
         }
         self.exposures.insert(name.clone(), definition.exposure);
+        self.default_active
+            .insert(name.clone(), definition.default_active);
         if let Some(hook) = &definition.prepare_loadout {
             self.prepare_hooks.insert(name.clone(), Arc::clone(hook));
         } else {
@@ -361,15 +365,30 @@ impl ToolRegistry {
             .unwrap_or(ovo_ext::ToolExposure::Direct)
     }
 
+    /// Whether activating `name` declares it directly to the model (`Direct` or `ModelOnly`).
+    #[must_use]
+    pub fn is_declarable(&self, name: &str) -> bool {
+        matches!(
+            self.exposure(name),
+            ovo_ext::ToolExposure::Direct | ovo_ext::ToolExposure::ModelOnly
+        )
+    }
+
+    /// Whether registering `name` automatically activates it for model declarations.
+    #[must_use]
+    pub fn is_activated_on_registration(&self, name: &str) -> bool {
+        self.is_declarable(name) && self.default_active.get(name).copied().unwrap_or(true)
+    }
+
     /// Shape model-facing tool declarations through active `prepare_loadout` hooks
-    /// and omit hidden declarations.
+    /// and omit non-declarable or hook-hidden declarations.
     #[must_use]
     pub fn apply_prepare_loadout(&self, tools: Vec<Arc<dyn AgentTool>>) -> Vec<Arc<dyn AgentTool>> {
         let mut descriptions = BTreeMap::<String, String>::new();
         let mut hidden = HashSet::<String>::new();
         for tool in &tools {
             let name = &tool.tool().name;
-            if self.exposure(name) == ovo_ext::ToolExposure::Hidden {
+            if !self.is_declarable(name) {
                 hidden.insert(name.clone());
             }
         }
@@ -386,15 +405,12 @@ impl ToolRegistry {
             .collect();
         for tool in &tools {
             let name = &tool.tool().name;
-            if let Some(hook) = self.prepare_hooks.get(name) {
-                let update = hook(&loadout);
-                for (target, desc) in update.descriptions {
-                    descriptions.insert(target, desc);
-                }
-                for target in update.hidden_declarations {
-                    hidden.insert(target);
-                }
-            }
+            let Some(hook) = self.prepare_hooks.get(name) else {
+                continue;
+            };
+            let update = hook(&loadout);
+            descriptions.extend(update.descriptions);
+            hidden.extend(update.hidden_declarations);
         }
         tools
             .into_iter()
@@ -459,7 +475,11 @@ impl ToolRegistry {
     ) -> Vec<Arc<dyn AgentTool>> {
         let mut names = retained_exact_names(current, requested);
         self.append_exact_names(requested, &mut names);
-        names.iter().filter_map(|name| self.get(name)).collect()
+        names
+            .iter()
+            .filter(|name| self.is_declarable(name))
+            .filter_map(|name| self.get(name))
+            .collect()
     }
 
     /// The registry-order additions an explicit `--tools` allowlist
@@ -476,7 +496,10 @@ impl ToolRegistry {
         self.names()
             .into_iter()
             .filter(|registered| {
-                allowed(registered) && !excluded(registered) && !requested.contains(registered)
+                allowed(registered)
+                    && self.is_declarable(registered)
+                    && !excluded(registered)
+                    && !requested.contains(registered)
             })
             .collect()
     }

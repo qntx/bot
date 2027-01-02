@@ -668,12 +668,18 @@ impl AgentHooks for Hooks {
         _signal: &'a CancellationToken,
     ) -> BoxFuture<'a, Option<ovo_agent::AgentTurnDecision>> {
         Box::pin(async move {
-            drop(super::AgentSession::flush_pending_custom_messages(&self.shared).await);
-            if super::boundary::run_turn_end_boundary(&self.shared, &turn).await {
-                Some(ovo_agent::AgentTurnDecision::Continue)
-            } else {
-                None
+            let outcome = super::boundary::run_turn_end_boundary(&self.shared, &turn).await;
+            if outcome == super::boundary::TurnEndOutcome::End {
+                return Some(ovo_agent::AgentTurnDecision::End);
             }
+            if super::AgentSession::flush_pending_custom_messages(&self.shared)
+                .await
+                .is_err()
+            {
+                return Some(ovo_agent::AgentTurnDecision::End);
+            }
+            (outcome == super::boundary::TurnEndOutcome::Continue)
+                .then_some(ovo_agent::AgentTurnDecision::Continue)
         })
     }
 

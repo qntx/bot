@@ -3832,14 +3832,14 @@ async fn extension_tools() {
                 if name != "custom_calc" {
                     return Ok(None);
                 }
-                let mut edit = ToolResultEdit::default();
-                edit.content = Some(vec![UserContentBlock::Text(TextContent {
-                    text: "rewritten".to_owned(),
-                    text_signature: None,
-                })]);
-                if !content_only {
-                    edit.structured_content = Some(json!({ "sum": 99 }));
-                }
+                let edit = ToolResultEdit {
+                    content: Some(vec![UserContentBlock::Text(TextContent {
+                        text: "rewritten".to_owned(),
+                        text_signature: None,
+                    })]),
+                    structured_content: (!content_only).then(|| json!({ "sum": 99 })),
+                    ..ToolResultEdit::default()
+                };
                 Ok(Some(edit))
             })
         })));
@@ -3866,14 +3866,12 @@ async fn extension_tools() {
 
     let seen_tools = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
     let seen_tools_rec = Arc::clone(&seen_tools);
-    fn obj_map(val: Value) -> Map<String, Value> {
-        match val {
+    let tool_msg = |name: &str, args: Value| {
+        let map = match args {
             Value::Object(map) => map,
             _ => Map::new(),
-        }
-    }
-    let tool_msg = |name: &str, args: Value| {
-        let mut msg = faux_assistant_message(vec![faux_tool_call(name, obj_map(args), None)]);
+        };
+        let mut msg = faux_assistant_message(vec![faux_tool_call(name, map, None)]);
         msg.stop_reason = ovo_ai::types::content::StopReason::ToolUse;
         msg
     };
@@ -3889,8 +3887,10 @@ async fn extension_tools() {
             }
             *seen_tools_rec.lock().expect("seen") = pairs;
             Box::pin(async {
+                let mut orig_args = Map::new();
+                orig_args.insert("orig".to_owned(), json!(1));
                 let mut msg = faux_assistant_message(vec![
-                    faux_tool_call("custom_calc", obj_map(json!({ "orig": 1 })), None),
+                    faux_tool_call("custom_calc", orig_args, None),
                     faux_tool_call("read", Map::new(), None),
                 ]);
                 msg.stop_reason = ovo_ai::types::content::StopReason::ToolUse;
@@ -4135,13 +4135,14 @@ async fn extension_nested_calls() {
             let with_usage = self.with_usage;
             let val = call.params.get("n").cloned().unwrap_or(json!(0));
             Box::pin(futures::stream::once(async move {
-                let mut result = if let Some(err) = error_text {
-                    let mut res = AgentToolResult::text(err);
-                    res.is_error = Some(true);
-                    res
-                } else {
-                    AgentToolResult::text(format!("leaf:{val}"))
-                };
+                let mut result = error_text.map_or_else(
+                    || AgentToolResult::text(format!("leaf:{val}")),
+                    |err| {
+                        let mut res = AgentToolResult::text(err);
+                        res.is_error = Some(true);
+                        res
+                    },
+                );
                 if with_usage {
                     result.usage = Some(one_usage());
                 }
@@ -4182,7 +4183,7 @@ async fn extension_nested_calls() {
                             .expect("second nested");
                         assert_eq!(first.tool_call.id, format!("{}/1", ctx.caller_id()));
                         assert_eq!(second.tool_call.id, format!("{}/2", ctx.caller_id()));
-                        assert!(!ctx.tools().is_empty());
+                        assert_ne!(ctx.tools().len(), 0);
                         ToolRunEvent::Finished(Ok(AgentToolResult::text("parent-ok")))
                     }
                     "limits" => {
@@ -4230,8 +4231,10 @@ async fn extension_nested_calls() {
                         // second caller still acquires and finishes cleanly without stranding.
                         let token = CancellationToken::new();
                         token.cancel();
-                        let mut opts = ExecuteToolOptions::default();
-                        opts.signal = Some(token);
+                        let opts = ExecuteToolOptions {
+                            signal: Some(token),
+                            ..ExecuteToolOptions::default()
+                        };
                         let cancelled = ctx.execute_tool("seq_leaf", json!({"n": 1}), opts).await;
                         assert!(matches!(cancelled, Err(ExtensionError::Cancelled)));
                         let next = ctx
@@ -4370,7 +4373,12 @@ async fn extension_nested_calls() {
     assert!(!nested.complete);
     assert_eq!(nested.calls.len(), 256);
     assert_eq!(limits_end.usage.expect("usage").total_tokens, 257 * 3);
-    assert!((limits_end.usage.expect("usage").cost.total - 257.0 * 0.75).abs() < 1e-9);
+    assert!(
+        257.0_f64
+            .mul_add(-0.75, limits_end.usage.expect("usage").cost.total)
+            .abs()
+            < 1e-9
+    );
 
     // 3. 8,193 B per-call, 32,769 B total, and 500 UTF-16 error bounds.
     let (_, bounds_end) = run_mode("arg_bounds").await;
@@ -4391,6 +4399,33 @@ async fn extension_nested_calls() {
     assert_eq!(nested.calls.len(), 2);
 
     runtime.dispose().await;
+}
+
+struct FailSecondSources {
+    armed: std::sync::atomic::AtomicBool,
+    calls: std::sync::atomic::AtomicUsize,
+    path: Mutex<Option<PathBuf>>,
+}
+
+impl ovo_session::Sources for FailSecondSources {
+    fn now_ms(&self) -> i64 {
+        SystemSources.now_ms()
+    }
+
+    fn random_uuid(&self) -> String {
+        if self.armed.load(std::sync::atomic::Ordering::SeqCst)
+            && self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1
+            && let Some(path) = self.path.lock().expect("path").clone()
+        {
+            drop(std::fs::rename(&path, path.with_extension("original")));
+            drop(std::fs::create_dir(&path));
+        }
+        SystemSources.random_uuid()
+    }
+
+    fn uuid_v7(&self) -> String {
+        SystemSources.uuid_v7()
+    }
 }
 
 /// parity: EXT-BOUNDARY
@@ -4568,8 +4603,7 @@ async fn extension_boundaries() {
         .lock()
         .expect("bytes")
         .as_ref()
-        .map(|b| String::from_utf8_lossy(b).into_owned())
-        .unwrap_or_default();
+        .map_or_else(String::new, |b| String::from_utf8_lossy(b).into_owned());
     assert!(
         !during.contains("turn_note"),
         "preview must not write to disk"
@@ -4648,39 +4682,13 @@ async fn extension_boundaries() {
     };
     session.abort().await;
     while abort_run.next().await.is_some() {}
-    let _ = abort_run.outcome().await;
+    drop(abort_run.outcome().await);
     assert_eq!(settle_calls.load(Ordering::SeqCst), 0);
 
     *stale_runtime.lock().expect("session") = None;
     runtime.dispose().await;
 
     // Case F: write failure on entry 2 preserves committed entry 1 with zero extra provider requests.
-    struct FailSecondSources {
-        armed: AtomicBool,
-        calls: AtomicUsize,
-        path: Mutex<Option<PathBuf>>,
-    }
-    impl ovo_session::Sources for FailSecondSources {
-        fn now_ms(&self) -> i64 {
-            SystemSources.now_ms()
-        }
-        fn random_uuid(&self) -> String {
-            if self.armed.load(Ordering::SeqCst) {
-                let n = self.calls.fetch_add(1, Ordering::SeqCst);
-                if n == 1
-                    && let Some(path) = self.path.lock().expect("path").clone()
-                {
-                    let _ = std::fs::rename(&path, path.with_extension("original"));
-                    let _ = std::fs::create_dir(&path);
-                }
-            }
-            SystemSources.random_uuid()
-        }
-        fn uuid_v7(&self) -> String {
-            SystemSources.uuid_v7()
-        }
-    }
-
     let temp2 = tempfile::tempdir().expect("tempdir2");
     let faux2 = faux_provider(FauxOptions::default()).expect("faux2");
     let fail_sources = Arc::new(FailSecondSources {
@@ -4827,7 +4835,7 @@ async fn extension_delivery() {
             let input_seen = Arc::clone(&input_seen);
             let handled_next = Arc::clone(&handled_next);
             r.on(Handler::Input(Box::new(move |event| {
-                input_seen.lock().expect("seen").push(event.text.clone());
+                input_seen.lock().expect("seen").push(event.text);
                 let handle = handled_next.swap(false, Ordering::SeqCst);
                 Box::pin(async move {
                     if handle {
@@ -5344,4 +5352,945 @@ async fn extension_ui_modes() {
     drop(ctx);
     drop(session);
     assert_eq!(observer.next().await, None);
+}
+
+fn empty_object_tool(name: &str, description: &str) -> ovo_ai::types::tool::Tool {
+    let mut parameters = serde_json::Map::new();
+    parameters.insert("type".to_owned(), serde_json::json!("object"));
+    parameters.insert("properties".to_owned(), serde_json::json!({}));
+    ovo_ai::types::tool::Tool {
+        name: name.to_owned(),
+        description: description.to_owned(),
+        parameters,
+        constrained_sampling: None,
+    }
+}
+
+struct SimpleTool {
+    decl: ovo_ai::types::tool::Tool,
+    usage: Option<ovo_ai::types::usage::Usage>,
+}
+
+impl ovo_ext::ExtensionTool for SimpleTool {
+    fn tool(&self) -> &ovo_ai::types::tool::Tool {
+        &self.decl
+    }
+
+    fn label(&self) -> &str {
+        &self.decl.name
+    }
+
+    fn execute(
+        &self,
+        _call: ovo_agent::ToolCallRequest,
+        _ctx: ovo_ext::ExtensionToolContext,
+    ) -> ovo_agent::ToolRun {
+        let mut result = ovo_agent::AgentToolResult::text(format!("ok:{}", self.decl.name));
+        result.usage = self.usage;
+        Box::pin(futures::stream::once(async move {
+            ovo_agent::ToolRunEvent::Finished(Ok(result))
+        }))
+    }
+}
+
+async fn run_prompt_collect(
+    session: &Arc<ovo_harness::AgentSession>,
+    text: &str,
+) -> (
+    Vec<ovo_harness::SessionEvent>,
+    Result<(), ovo_harness::PromptError>,
+) {
+    use futures::StreamExt as _;
+    let ovo_harness::PromptOutcome::Started(mut run) = session
+        .prompt(text.to_owned(), ovo_harness::PromptOptions::default())
+        .await
+        .expect("prompt started")
+    else {
+        panic!("expected PromptOutcome::Started");
+    };
+    let mut events = Vec::new();
+    while let Some(event) = run.next().await {
+        events.push(event);
+    }
+    (events, run.outcome().await)
+}
+
+async fn start_custom_runtime(
+    cwd: &std::path::Path,
+    faux: &FauxProvider,
+    runner: RunnerBinding,
+    tools: ovo_harness::tools::ToolsOption,
+    exclude_tools: Vec<String>,
+) -> AgentSessionRuntime {
+    struct CustomFactory {
+        cwd: PathBuf,
+        models: Arc<ovo_ai::models::Models>,
+        runner: RunnerBinding,
+        tools: ovo_harness::tools::ToolsOption,
+        exclude_tools: Vec<String>,
+    }
+    impl SessionFactory for CustomFactory {
+        fn create(
+            &self,
+            request: SessionRequest,
+        ) -> BoxFuture<'_, Result<ovo_harness::CreatedSession, ovo_harness::FactoryError>> {
+            Box::pin(async move {
+                let mut options = AgentSessionOptions::new(
+                    request.cwd,
+                    Arc::clone(&self.models),
+                    ovo_config::SettingsManager::in_memory(serde_json::Map::new()),
+                    Arc::new(LocalExecutor::new()),
+                    Arc::new(super::TokioSpawn),
+                    super::sources(),
+                    self.cwd.clone(),
+                );
+                options.home = options.cwd.join("home");
+                options.extensions = self.runner.clone();
+                options.tools = self.tools.clone();
+                options.exclude_tools = self.exclude_tools.clone();
+                let session = ovo_harness::AgentSession::new(options, request.manager).await?;
+                Ok(ovo_harness::CreatedSession::new(session, Vec::new()))
+            })
+        }
+    }
+    let store = SessionStore::new(cwd.join("agent"), super::sources());
+    let manager = store
+        .create(&cwd.to_string_lossy(), CreateOptions::default())
+        .expect("session");
+    AgentSessionRuntime::start(
+        store,
+        Arc::new(CustomFactory {
+            cwd: cwd.to_path_buf(),
+            models: super::models_with(faux),
+            runner,
+            tools,
+            exclude_tools,
+        }),
+        SessionRequest::new(cwd.to_path_buf(), manager),
+    )
+    .await
+    .expect("runtime start")
+}
+
+fn register_exposure_fixture(r: &mut Registrar) -> Result<(), ExtensionError> {
+    use ovo_ext::{LoadoutUpdate, ToolDefinition, ToolExposure};
+
+    let mut inactive = ToolDefinition::new(Arc::new(SimpleTool {
+        decl: empty_object_tool("inactive_tool", "inactive"),
+        usage: None,
+    }));
+    inactive.default_active = false;
+    r.register_tool_definition(inactive)?;
+
+    let mut codemode = ToolDefinition::new(Arc::new(SimpleTool {
+        decl: empty_object_tool("codemode_tool", "codemode"),
+        usage: None,
+    }));
+    codemode.exposure = ToolExposure::Codemode;
+    r.register_tool_definition(codemode)?;
+
+    let mut deferred = ToolDefinition::new(Arc::new(SimpleTool {
+        decl: empty_object_tool("deferred_tool", "deferred"),
+        usage: None,
+    }));
+    deferred.exposure = ToolExposure::Deferred;
+    r.register_tool_definition(deferred)?;
+
+    let mut hidden = ToolDefinition::new(Arc::new(SimpleTool {
+        decl: empty_object_tool("hidden_tool", "hidden"),
+        usage: None,
+    }));
+    hidden.exposure = ToolExposure::Hidden;
+    hidden.prompt_snippet = Some("HIDDEN_SNIPPET_MARKER".to_owned());
+    hidden.prompt_guidelines = vec!["HIDDEN_GUIDELINE_MARKER".to_owned()];
+    r.register_tool_definition(hidden)?;
+
+    let mut hidden_decl = ToolDefinition::new(Arc::new(SimpleTool {
+        decl: empty_object_tool("hidden_decl_tool", "hidden decl"),
+        usage: None,
+    }));
+    hidden_decl.prompt_snippet = Some("DECL_HIDDEN_SNIPPET_MARKER".to_owned());
+    hidden_decl.prompt_guidelines = vec!["DECL_HIDDEN_GUIDELINE_MARKER".to_owned()];
+    r.register_tool_definition(hidden_decl)?;
+
+    let mut hider = ToolDefinition::new(Arc::new(SimpleTool {
+        decl: empty_object_tool("hider_tool", "hider"),
+        usage: None,
+    }));
+    hider.prepare_loadout = Some(Arc::new(|_| LoadoutUpdate {
+        descriptions: std::collections::BTreeMap::new(),
+        hidden_declarations: vec!["hidden_decl_tool".to_owned()],
+    }));
+    r.register_tool_definition(hider)
+}
+
+/// parity: EXT-TOOL-HOOKS
+#[tokio::test]
+async fn extension_tool_exposure_and_default_active() {
+    use ovo_ext::{ToolDefinition, ToolExposure};
+    use ovo_testkit::faux::FauxResponseStep;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = super::provider();
+    let runner = Runner::load(vec![ext("exposure", register_exposure_fixture)]).await;
+    let runtime = start_custom_runtime(
+        temp.path(),
+        &faux,
+        runner.into(),
+        ovo_harness::tools::ToolsOption::Default,
+        Vec::new(),
+    )
+    .await;
+    let session = Arc::clone(runtime.session());
+
+    let active = session.active_tool_names();
+    for forbidden in [
+        "inactive_tool",
+        "codemode_tool",
+        "deferred_tool",
+        "hidden_tool",
+    ] {
+        assert!(
+            !active.iter().any(|n| n == forbidden),
+            "{forbidden} should not be active on startup: {active:?}"
+        );
+    }
+    let prompt = session.system_prompt();
+    for marker in [
+        "HIDDEN_SNIPPET_MARKER",
+        "HIDDEN_GUIDELINE_MARKER",
+        "DECL_HIDDEN_SNIPPET_MARKER",
+        "DECL_HIDDEN_GUIDELINE_MARKER",
+    ] {
+        assert!(
+            !prompt.contains(marker),
+            "system prompt leaked {marker}: {prompt}"
+        );
+    }
+
+    faux.set_responses(vec![FauxResponseStep::Message(Box::new(
+        ovo_testkit::faux::faux_assistant_message(vec![ovo_testkit::faux::faux_text("ok")]),
+    ))]);
+    let (_, outcome) = run_prompt_collect(&session, "inspect tools").await;
+    outcome.expect("outcome");
+    let added: Vec<String> = session
+        .messages()
+        .iter()
+        .filter_map(|m| match m {
+            ovo_agent::AgentMessage::System(sys) => sys.tools_added.clone(),
+            _ => None,
+        })
+        .flatten()
+        .map(|t| t.name)
+        .collect();
+    for forbidden in [
+        "inactive_tool",
+        "codemode_tool",
+        "deferred_tool",
+        "hidden_tool",
+        "hidden_decl_tool",
+    ] {
+        assert!(
+            !added.iter().any(|n| n == forbidden),
+            "{forbidden} should not be declared in toolsAdded: {added:?}"
+        );
+    }
+
+    let mut dyn_cm = ToolDefinition::new(Arc::new(SimpleTool {
+        decl: empty_object_tool("dyn_codemode", "dyn cm"),
+        usage: None,
+    }));
+    dyn_cm.exposure = ToolExposure::Codemode;
+    session
+        .command_context()
+        .replace_tools("dyn", vec![dyn_cm])
+        .await
+        .expect("replace_tools");
+    assert!(
+        !session
+            .active_tool_names()
+            .iter()
+            .any(|n| n == "dyn_codemode"),
+        "replace_tools must not activate codemode tools"
+    );
+    runtime.dispose().await;
+}
+
+/// parity: TOOL-NESTED
+#[tokio::test]
+async fn extension_nested_callable_filtering() {
+    use ovo_ext::{
+        ExecuteToolOptions, ExtensionTool, ExtensionToolContext, ToolDefinition, ToolExposure,
+    };
+    use ovo_testkit::faux::{FauxResponseStep, faux_assistant_message, faux_text, faux_tool_call};
+
+    struct InspectorTool {
+        decl: ovo_ai::types::tool::Tool,
+        seen_tools: Arc<Mutex<Vec<String>>>,
+        call_results: Arc<Mutex<Vec<(String, bool, String)>>>,
+    }
+    impl ExtensionTool for InspectorTool {
+        fn tool(&self) -> &ovo_ai::types::tool::Tool {
+            &self.decl
+        }
+        fn label(&self) -> &str {
+            &self.decl.name
+        }
+        fn execute(
+            &self,
+            _call: ovo_agent::ToolCallRequest,
+            ctx: ExtensionToolContext,
+        ) -> ovo_agent::ToolRun {
+            let seen_tools = Arc::clone(&self.seen_tools);
+            let call_results = Arc::clone(&self.call_results);
+            Box::pin(futures::stream::once(async move {
+                let names: Vec<String> = ctx.tools().into_iter().map(|t| t.name).collect();
+                *seen_tools.lock().expect("seen") = names;
+                for target in ["bash", "hidden_tool", "model_only_tool", "excluded_tool"] {
+                    let res = ctx
+                        .execute_tool(target, serde_json::json!({}), ExecuteToolOptions::default())
+                        .await
+                        .expect("nested outcome");
+                    let text = ovo_ai::text::content_text_blocks(
+                        &res.result
+                            .content
+                            .iter()
+                            .filter_map(|b| match b {
+                                ovo_ai::types::content::UserContentBlock::Text(t) => Some(
+                                    ovo_ai::types::content::AssistantContentBlock::Text(t.clone()),
+                                ),
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>(),
+                        "",
+                    );
+                    call_results.lock().expect("results").push((
+                        target.to_owned(),
+                        res.is_error,
+                        text,
+                    ));
+                }
+                ovo_agent::ToolRunEvent::Finished(Ok(ovo_agent::AgentToolResult::text("done")))
+            }))
+        }
+    }
+
+    let seen_tools = Arc::new(Mutex::new(Vec::new()));
+    let call_results = Arc::new(Mutex::new(Vec::new()));
+    let seen_for_ext = Arc::clone(&seen_tools);
+    let results_for_ext = Arc::clone(&call_results);
+    let runner = Runner::load(vec![ext("callable", move |r| {
+        for (name, exposure) in [
+            ("codemode_tool", ToolExposure::Codemode),
+            ("deferred_tool", ToolExposure::Deferred),
+            ("hidden_tool", ToolExposure::Hidden),
+            ("model_only_tool", ToolExposure::ModelOnly),
+            ("excluded_tool", ToolExposure::Direct),
+        ] {
+            let mut def = ToolDefinition::new(Arc::new(SimpleTool {
+                decl: empty_object_tool(name, name),
+                usage: None,
+            }));
+            def.exposure = exposure;
+            r.register_tool_definition(def)?;
+        }
+        r.register_tool_definition(ToolDefinition::new(Arc::new(InspectorTool {
+            decl: empty_object_tool("inspector", "inspector"),
+            seen_tools: Arc::clone(&seen_for_ext),
+            call_results: Arc::clone(&results_for_ext),
+        })))
+    })])
+    .await;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = super::provider();
+    let runtime = start_custom_runtime(
+        temp.path(),
+        &faux,
+        runner.into(),
+        ovo_harness::tools::ToolsOption::NoBuiltin,
+        vec!["excluded_tool".to_owned()],
+    )
+    .await;
+    let session = Arc::clone(runtime.session());
+    let mut call_msg = faux_assistant_message(vec![faux_tool_call(
+        "inspector",
+        serde_json::Map::new(),
+        None,
+    )]);
+    call_msg.stop_reason = ovo_ai::types::content::StopReason::ToolUse;
+    faux.set_responses(vec![
+        FauxResponseStep::Message(Box::new(call_msg)),
+        FauxResponseStep::Message(Box::new(faux_assistant_message(vec![faux_text("ok")]))),
+    ]);
+    let (_, outcome) = run_prompt_collect(&session, "go").await;
+    outcome.expect("outcome");
+
+    let seen = seen_tools.lock().expect("seen").clone();
+    for expected in ["inspector", "codemode_tool", "deferred_tool"] {
+        assert!(
+            seen.iter().any(|n| n == expected),
+            "missing {expected}: {seen:?}"
+        );
+    }
+    for forbidden in [
+        "bash",
+        "read",
+        "hidden_tool",
+        "model_only_tool",
+        "excluded_tool",
+    ] {
+        assert!(
+            !seen.iter().any(|n| n == forbidden),
+            "forbidden tool exposed in ctx.tools(): {forbidden} in {seen:?}"
+        );
+    }
+    for (target, is_error, text) in call_results.lock().expect("results").iter() {
+        assert!(*is_error, "{target} should fail as not found");
+        assert!(
+            text.contains(&format!("Tool {target} not found")),
+            "unexpected error for {target}: {text}"
+        );
+    }
+    runtime.dispose().await;
+}
+
+/// parity: TOOL-NESTED
+#[tokio::test]
+async fn extension_nested_abort_propagates() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use futures::StreamExt as _;
+    use ovo_ext::{ExecuteToolOptions, ExtensionTool, ExtensionToolContext, ToolDefinition};
+    use ovo_harness::{PromptOutcome, SessionEvent};
+    use ovo_testkit::faux::{FauxResponseStep, faux_assistant_message, faux_text, faux_tool_call};
+
+    struct SlowLeaf {
+        decl: ovo_ai::types::tool::Tool,
+        cancelled: Arc<AtomicBool>,
+    }
+    impl ExtensionTool for SlowLeaf {
+        fn tool(&self) -> &ovo_ai::types::tool::Tool {
+            &self.decl
+        }
+        fn label(&self) -> &str {
+            &self.decl.name
+        }
+        fn execute(
+            &self,
+            call: ovo_agent::ToolCallRequest,
+            _ctx: ExtensionToolContext,
+        ) -> ovo_agent::ToolRun {
+            let cancelled = Arc::clone(&self.cancelled);
+            Box::pin(futures::stream::once(async move {
+                call.signal.cancelled().await;
+                cancelled.store(true, Ordering::SeqCst);
+                ovo_agent::ToolRunEvent::Finished(Ok(ovo_agent::AgentToolResult::text("aborted")))
+            }))
+        }
+    }
+    struct Caller(ovo_ai::types::tool::Tool);
+    impl ExtensionTool for Caller {
+        fn tool(&self) -> &ovo_ai::types::tool::Tool {
+            &self.0
+        }
+        fn label(&self) -> &str {
+            &self.0.name
+        }
+        fn execute(
+            &self,
+            _call: ovo_agent::ToolCallRequest,
+            ctx: ExtensionToolContext,
+        ) -> ovo_agent::ToolRun {
+            Box::pin(futures::stream::once(async move {
+                let res = ctx
+                    .execute_tool(
+                        "slow_leaf",
+                        serde_json::json!({}),
+                        ExecuteToolOptions::default(),
+                    )
+                    .await;
+                match res {
+                    Ok(outcome) => ovo_agent::ToolRunEvent::Finished(Ok(outcome.result)),
+                    Err(e) => ovo_agent::ToolRunEvent::Finished(Err(ovo_agent::ToolError::new(
+                        e.to_string(),
+                    ))),
+                }
+            }))
+        }
+    }
+
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let cancelled_for_ext = Arc::clone(&cancelled);
+    let runner = Runner::load(vec![ext("abort_nested", move |r| {
+        r.register_tool_definition(ToolDefinition::new(Arc::new(SlowLeaf {
+            decl: empty_object_tool("slow_leaf", "slow"),
+            cancelled: Arc::clone(&cancelled_for_ext),
+        })))?;
+        r.register_tool_definition(ToolDefinition::new(Arc::new(Caller(empty_object_tool(
+            "caller", "caller",
+        )))))
+    })])
+    .await;
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = super::provider();
+    let runtime = start_custom_runtime(
+        temp.path(),
+        &faux,
+        runner.into(),
+        ovo_harness::tools::ToolsOption::NoBuiltin,
+        Vec::new(),
+    )
+    .await;
+    let session = Arc::clone(runtime.session());
+    let mut call_msg =
+        faux_assistant_message(vec![faux_tool_call("caller", serde_json::Map::new(), None)]);
+    call_msg.stop_reason = ovo_ai::types::content::StopReason::ToolUse;
+    faux.set_responses(vec![
+        FauxResponseStep::Message(Box::new(call_msg)),
+        FauxResponseStep::Message(Box::new(faux_assistant_message(vec![faux_text("done")]))),
+    ]);
+    let PromptOutcome::Started(mut run) = session
+        .prompt("go".to_owned(), ovo_harness::PromptOptions::default())
+        .await
+        .expect("prompt")
+    else {
+        panic!("expected started");
+    };
+    let finished = time::timeout(Duration::from_secs(3), async {
+        while let Some(event) = run.next().await {
+            if matches!(event, SessionEvent::ToolExecutionStart { ref tool_name, .. } if tool_name == "slow_leaf") {
+                session.abort().await;
+            }
+        }
+        drop(run.outcome().await);
+    })
+    .await;
+    assert!(
+        finished.is_ok(),
+        "nested call did not observe session abort"
+    );
+    assert!(
+        cancelled.load(Ordering::SeqCst),
+        "slow_leaf signal was not cancelled"
+    );
+    runtime.dispose().await;
+}
+
+/// parity: TOOL-NESTED
+#[tokio::test]
+async fn extension_nested_error_preserves_calls_and_usage() {
+    use ovo_ai::types::usage::{Usage, UsageCost};
+    use ovo_ext::{ExecuteToolOptions, ExtensionTool, ExtensionToolContext, ToolDefinition};
+    use ovo_harness::SessionEvent;
+    use ovo_testkit::faux::{FauxResponseStep, faux_assistant_message, faux_text, faux_tool_call};
+
+    struct FailingParent(ovo_ai::types::tool::Tool);
+    impl ExtensionTool for FailingParent {
+        fn tool(&self) -> &ovo_ai::types::tool::Tool {
+            &self.0
+        }
+        fn label(&self) -> &str {
+            &self.0.name
+        }
+        fn execute(
+            &self,
+            _call: ovo_agent::ToolCallRequest,
+            ctx: ExtensionToolContext,
+        ) -> ovo_agent::ToolRun {
+            Box::pin(futures::stream::once(async move {
+                drop(
+                    ctx.execute_tool(
+                        "billed_leaf",
+                        serde_json::json!({}),
+                        ExecuteToolOptions::default(),
+                    )
+                    .await,
+                );
+                ovo_agent::ToolRunEvent::Finished(Err(ovo_agent::ToolError::new("boom")))
+            }))
+        }
+    }
+
+    let leaf_usage = Usage {
+        input: 2,
+        output: 3,
+        cache_read: 0,
+        cache_write: 0,
+        total_tokens: 5,
+        cost: UsageCost {
+            input: 0.25,
+            output: 0.5,
+            cache_read: 0.0,
+            cache_write: 0.0,
+            total: 0.75,
+            total_from_provider: None,
+        },
+        reasoning: None,
+        cache_write1h: None,
+        image_output: None,
+    };
+    let runner = Runner::load(vec![ext("fail_parent", move |r| {
+        r.register_tool_definition(ToolDefinition::new(Arc::new(SimpleTool {
+            decl: empty_object_tool("billed_leaf", "billed"),
+            usage: Some(leaf_usage),
+        })))?;
+        r.register_tool_definition(ToolDefinition::new(Arc::new(FailingParent(
+            empty_object_tool("fail_parent", "fail parent"),
+        ))))
+    })])
+    .await;
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = super::provider();
+    let runtime = start_custom_runtime(
+        temp.path(),
+        &faux,
+        runner.into(),
+        ovo_harness::tools::ToolsOption::NoBuiltin,
+        Vec::new(),
+    )
+    .await;
+    let session = Arc::clone(runtime.session());
+    let mut call_msg = faux_assistant_message(vec![faux_tool_call(
+        "fail_parent",
+        serde_json::Map::new(),
+        None,
+    )]);
+    call_msg.stop_reason = ovo_ai::types::content::StopReason::ToolUse;
+    faux.set_responses(vec![
+        FauxResponseStep::Message(Box::new(call_msg)),
+        FauxResponseStep::Message(Box::new(faux_assistant_message(vec![faux_text("after")]))),
+    ]);
+    let (events, outcome) = run_prompt_collect(&session, "run").await;
+    outcome.expect("outcome");
+    let root_end = events
+        .iter()
+        .find_map(|e| match e {
+            SessionEvent::ToolExecutionEnd {
+                tool_name,
+                result,
+                is_error,
+                parent_tool_call_id: None,
+                ..
+            } if tool_name == "fail_parent" => Some((result.clone(), *is_error)),
+            _ => None,
+        })
+        .expect("root tool end");
+    assert!(root_end.1, "failed root must remain is_error=true");
+    assert_eq!(root_end.0.nested_calls.expect("nestedCalls").calls.len(), 1);
+    assert_eq!(root_end.0.usage.expect("nested usage").total_tokens, 5);
+    let stats = session.session_stats().await.expect("stats");
+    assert!(
+        stats.tokens.total >= 5,
+        "stats lost nested usage: {stats:?}"
+    );
+    let file = session.session_file().expect("file");
+    runtime.dispose().await;
+    let jsonl = std::fs::read_to_string(file).expect("jsonl");
+    assert!(
+        jsonl.contains("billed_leaf"),
+        "persisted toolResult lost nestedCalls"
+    );
+}
+
+/// parity: EXT-BOUNDARY
+#[tokio::test]
+async fn extension_boundary_turn_end_persist_and_pending() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use ovo_ext::{BoundaryDraft, BoundaryResult, CustomMessageDraft, SendOptions};
+    use ovo_testkit::faux::{FauxResponseStep, faux_assistant_message, faux_text, faux_tool_call};
+
+    // Part A: pending_messages populated and custom message sent inside TurnEnd flushed for next turn.
+    let saw_pending = Arc::new(Mutex::new(Vec::<String>::new()));
+    let session_slot: Arc<Mutex<Option<Arc<ovo_harness::AgentSession>>>> =
+        Arc::new(Mutex::new(None));
+    let sent_in_turn_end = Arc::new(AtomicBool::new(false));
+    let saw_pending_ext = Arc::clone(&saw_pending);
+    let slot_ext = Arc::clone(&session_slot);
+    let sent_ext = Arc::clone(&sent_in_turn_end);
+    let runner = Runner::load(vec![ext("turn_pending", move |r| {
+        r.register_tool_definition(ovo_ext::ToolDefinition::new(Arc::new(SimpleTool {
+            decl: empty_object_tool("ping", "ping"),
+            usage: None,
+        })))?;
+        let saw_pending_ext = Arc::clone(&saw_pending_ext);
+        let slot_ext = Arc::clone(&slot_ext);
+        let sent_ext = Arc::clone(&sent_ext);
+        r.on(Handler::TurnEnd(Box::new(move |_event, state| {
+            let pending_roles: Vec<String> = state
+                .context
+                .pending_messages
+                .iter()
+                .map(|m| m.role().to_owned())
+                .collect();
+            saw_pending_ext
+                .lock()
+                .expect("pending")
+                .extend(pending_roles);
+            let session = slot_ext.lock().expect("slot").clone();
+            let first = !sent_ext.swap(true, Ordering::SeqCst);
+            Box::pin(async move {
+                if first && let Some(session) = session {
+                    session
+                        .follow_up(
+                            "queued_later".to_owned(),
+                            Vec::new(),
+                            ovo_ext::InputSource::Interactive,
+                        )
+                        .await
+                        .expect("follow_up");
+                    session
+                        .send_message(
+                            CustomMessageDraft {
+                                custom_type: "turn_end_note".to_owned(),
+                                content: "from-turn-end".to_owned(),
+                                display: true,
+                                details: None,
+                            },
+                            SendOptions {
+                                trigger_turn: false,
+                                deliver_as: None,
+                            },
+                        )
+                        .await
+                        .expect("send_message");
+                }
+                Ok(None)
+            })
+        })));
+        Ok(())
+    })])
+    .await;
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = super::provider();
+    let runtime = start_custom_runtime(
+        temp.path(),
+        &faux,
+        runner.into(),
+        ovo_harness::tools::ToolsOption::NoBuiltin,
+        Vec::new(),
+    )
+    .await;
+    let session = Arc::clone(runtime.session());
+    *session_slot.lock().expect("slot") = Some(Arc::clone(&session));
+    let mut call_msg =
+        faux_assistant_message(vec![faux_tool_call("ping", serde_json::Map::new(), None)]);
+    call_msg.stop_reason = ovo_ai::types::content::StopReason::ToolUse;
+    faux.set_responses(vec![
+        FauxResponseStep::Message(Box::new(call_msg)),
+        FauxResponseStep::Message(Box::new(faux_assistant_message(vec![faux_text("turn2")]))),
+        FauxResponseStep::Message(Box::new(faux_assistant_message(vec![faux_text("follow")]))),
+    ]);
+    let (_, outcome) = run_prompt_collect(&session, "start").await;
+    outcome.expect("outcome");
+    assert!(
+        !saw_pending.lock().expect("pending").is_empty(),
+        "BoundaryContext::pending_messages must include queued messages"
+    );
+    let msgs = session.messages();
+    let note_pos = msgs.iter().position(|m| {
+        serde_json::to_value(m).is_ok_and(|v| {
+            v.get("customType").and_then(serde_json::Value::as_str) == Some("turn_end_note")
+        })
+    });
+    let turn2_pos = msgs.iter().position(|m| match m {
+        ovo_agent::AgentMessage::Assistant(a) => {
+            ovo_ai::text::content_text_blocks(&a.content, "") == "turn2"
+        }
+        _ => false,
+    });
+    assert!(
+        note_pos.is_some() && turn2_pos.is_some() && note_pos < turn2_pos,
+        "custom message sent in TurnEnd must flush before turn 2: note={note_pos:?} turn2={turn2_pos:?}"
+    );
+    *session_slot.lock().expect("slot") = None;
+    runtime.dispose().await;
+
+    // Part B: write failure on entry 2 inside TurnEnd stops before turn 2 (call_count == 1).
+    let temp2 = tempfile::tempdir().expect("tempdir2");
+    let faux2 = super::provider();
+    let sources2 = Arc::new(FailSecondSources {
+        armed: AtomicBool::new(false),
+        calls: AtomicUsize::new(0),
+        path: Mutex::new(None),
+    });
+    let armed_ext = Arc::clone(&sources2);
+    let runner2 = Runner::load(vec![ext("turn_fail", move |r| {
+        r.register_tool_definition(ovo_ext::ToolDefinition::new(Arc::new(SimpleTool {
+            decl: empty_object_tool("ping", "ping"),
+            usage: None,
+        })))?;
+        let armed_ext = Arc::clone(&armed_ext);
+        r.on(Handler::TurnEnd(Box::new(move |_event, _state| {
+            armed_ext.armed.store(true, Ordering::SeqCst);
+            Box::pin(async move {
+                Ok(Some(BoundaryResult {
+                    entries: Some(vec![
+                        BoundaryDraft::Custom {
+                            custom_type: "te_one".to_owned(),
+                            data: None,
+                        },
+                        BoundaryDraft::Custom {
+                            custom_type: "te_two".to_owned(),
+                            data: None,
+                        },
+                    ]),
+                    continue_run: None,
+                }))
+            })
+        })));
+        Ok(())
+    })])
+    .await;
+    let store2 = SessionStore::new(temp2.path().join("agent"), sources2.clone());
+    let manager2 = store2
+        .create(&temp2.path().to_string_lossy(), CreateOptions::default())
+        .expect("session2");
+    let mut options2 = AgentSessionOptions::new(
+        temp2.path().to_path_buf(),
+        super::models_with(&faux2),
+        ovo_config::SettingsManager::in_memory(serde_json::Map::new()),
+        Arc::new(LocalExecutor::new()),
+        Arc::new(super::TokioSpawn),
+        sources2.clone(),
+        temp2.path().to_path_buf(),
+    );
+    options2.home = temp2.path().join("home");
+    options2.extensions = runner2.into();
+    options2.tools = ovo_harness::tools::ToolsOption::NoBuiltin;
+    let session2 = Arc::new(
+        ovo_harness::AgentSession::new(options2, manager2)
+            .await
+            .expect("session2"),
+    );
+    *sources2.path.lock().expect("path") = session2.session_file();
+    let mut call_msg2 =
+        faux_assistant_message(vec![faux_tool_call("ping", serde_json::Map::new(), None)]);
+    call_msg2.stop_reason = ovo_ai::types::content::StopReason::ToolUse;
+    faux2.state.lock().expect("state").call_count = 0;
+    faux2.set_responses(vec![
+        FauxResponseStep::Message(Box::new(call_msg2)),
+        FauxResponseStep::Message(Box::new(faux_assistant_message(vec![faux_text("extra")]))),
+    ]);
+    let (_, _) = run_prompt_collect(&session2, "go").await;
+    assert_eq!(
+        faux2.state.lock().expect("state").call_count,
+        1,
+        "TurnEnd persistence failure must stop before a second provider call"
+    );
+    session2.close().await;
+}
+
+/// parity: EXT-SEND-MESSAGE
+#[tokio::test]
+async fn extension_send_message_trigger_turn_pipeline() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use ovo_ext::{BeforeAgentStartResult, CustomMessageDraft, Delivery, SendOptions};
+    use ovo_testkit::faux::{FauxResponseStep, faux_assistant_message, faux_text};
+
+    let before_calls = Arc::new(AtomicUsize::new(0));
+    let before_ext = Arc::clone(&before_calls);
+    let runner = Runner::load(vec![ext("trigger_pipeline", move |r| {
+        let before_ext = Arc::clone(&before_ext);
+        r.on(Handler::BeforeAgentStart(Box::new(move |_event| {
+            before_ext.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                Ok(BeforeAgentStartResult {
+                    messages: vec![CustomMessageDraft {
+                        custom_type: "before_msg".to_owned(),
+                        content: "from-before".to_owned(),
+                        display: true,
+                        details: None,
+                    }],
+                    ..BeforeAgentStartResult::default()
+                })
+            })
+        })));
+        Ok(())
+    })])
+    .await;
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = super::provider();
+    let runtime = start_custom_runtime(
+        temp.path(),
+        &faux,
+        runner.into(),
+        ovo_harness::tools::ToolsOption::Default,
+        Vec::new(),
+    )
+    .await;
+    let session = Arc::clone(runtime.session());
+    session
+        .send_message(
+            CustomMessageDraft {
+                custom_type: "next_msg".to_owned(),
+                content: "from-next".to_owned(),
+                display: true,
+                details: None,
+            },
+            SendOptions {
+                trigger_turn: false,
+                deliver_as: Some(Delivery::NextTurn),
+            },
+        )
+        .await
+        .expect("queue next");
+    faux.set_responses(vec![
+        FauxResponseStep::Message(Box::new(faux_assistant_message(vec![faux_text("reply1")]))),
+        FauxResponseStep::Message(Box::new(faux_assistant_message(vec![faux_text("reply2")]))),
+    ]);
+    session
+        .send_message(
+            CustomMessageDraft {
+                custom_type: "trigger_msg".to_owned(),
+                content: "from-trigger".to_owned(),
+                display: true,
+                details: None,
+            },
+            SendOptions {
+                trigger_turn: true,
+                deliver_as: None,
+            },
+        )
+        .await
+        .expect("trigger send_message");
+
+    assert!(
+        !session.is_streaming(),
+        "send_message(trigger_turn=true) must settle before returning"
+    );
+    assert_eq!(
+        before_calls.load(Ordering::SeqCst),
+        1,
+        "BeforeAgentStart must run once"
+    );
+    let msgs = session.messages();
+    assert!(
+        msgs.iter()
+            .any(|m| matches!(m, ovo_agent::AgentMessage::System(_))),
+        "trigger_turn must include initial system prompt patch"
+    );
+    let custom_order: Vec<String> = msgs
+        .iter()
+        .filter_map(|m| {
+            let v = serde_json::to_value(m).ok()?;
+            (v.get("role").and_then(serde_json::Value::as_str) == Some("custom"))
+                .then(|| {
+                    v.get("customType")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                })
+                .flatten()
+        })
+        .collect();
+    assert_eq!(
+        custom_order,
+        vec!["trigger_msg", "next_msg", "before_msg"],
+        "message order must be [trigger, next_turn, before_agent_start]"
+    );
+    let (_, after) = run_prompt_collect(&session, "after").await;
+    after.expect("follow-up prompt after trigger_turn must succeed");
+    runtime.dispose().await;
 }

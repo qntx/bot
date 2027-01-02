@@ -296,7 +296,7 @@ impl AgentSession {
         let current = self.active_tool_names();
         let mut next = current.clone();
         for name in added_defaults {
-            if !next.contains(name) {
+            if registry.is_activated_on_registration(name) && !next.contains(name) {
                 next.push(name.clone());
             }
         }
@@ -315,12 +315,20 @@ impl AgentSession {
             .iter()
             .map(|tool| tool.tool().name.clone())
             .collect::<Vec<_>>();
-        self.agent
-            .set_tools(registry.apply_prepare_loadout(loadout));
+        let declared = registry.apply_prepare_loadout(loadout);
+        let declared_names = declared
+            .iter()
+            .map(|tool| tool.tool().name.clone())
+            .collect::<Vec<_>>();
+        self.agent.set_tools(declared);
         self.active_tools
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone_from(&active_names);
+        self.declared_tools
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone_from(&declared_names);
 
         // The loader lock releases at the end of the statement, before the
         // system base publishes under its own lock.
@@ -328,7 +336,7 @@ impl AgentSession {
             &self.cwd,
             &self.package_dir,
             &registry,
-            active_names,
+            declared_names,
             self.resource_loader
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)

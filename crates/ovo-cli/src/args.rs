@@ -940,6 +940,11 @@ mod tests {
             expected["noBuiltinTools"].as_bool().unwrap_or(false),
             "{name}"
         );
+        assert_session_and_resource_fields(name, parsed, expected);
+    }
+
+    #[cfg(feature = "test-faux")]
+    fn assert_session_and_resource_fields(name: &str, parsed: &Args, expected: &serde_json::Value) {
         assert_eq!(
             parsed.continue_,
             expected["continue"].as_bool().unwrap_or(false),

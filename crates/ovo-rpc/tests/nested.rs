@@ -1,7 +1,6 @@
 //! Wire serialization checks for nested tool execution events (`TOOL-NESTED`).
 
 #![expect(
-    clippy::expect_used,
     clippy::indexing_slicing,
     clippy::tests_outside_test_module,
     reason = "RPC integration test verifies nested tool event wire JSON"

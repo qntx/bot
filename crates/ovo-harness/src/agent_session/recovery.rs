@@ -445,19 +445,8 @@ pub(super) async fn post_run_loop(
                         .map_or(BashProjection::Unchanged, BashProjection::Ready);
                 }
                 Next::BeforeSettle { has_error } => {
-                    match super::boundary::run_before_settle_boundary(&shared, has_error).await {
-                        super::boundary::BeforeSettleOutcome::Continue => {
-                            decision = Ok(PostRun::Continue);
-                            before_settle_done = false;
-                        }
-                        super::boundary::BeforeSettleOutcome::Stop => {
-                            before_settle_done = true;
-                        }
-                        super::boundary::BeforeSettleOutcome::Failed(error) => {
-                            decision = Err(error);
-                            before_settle_done = true;
-                        }
-                    }
+                    apply_before_settle(&shared, has_error, &mut decision, &mut before_settle_done)
+                        .await;
                 }
                 Next::Settled => break 'runs decision.map(|_| ()),
             }
@@ -468,6 +457,27 @@ pub(super) async fn post_run_loop(
         reason = "the prompt stream may be dropped before outcome() is awaited"
     )]
     let _ = outcome.send(result);
+}
+
+async fn apply_before_settle(
+    shared: &Arc<Shared>,
+    has_error: bool,
+    decision: &mut Result<PostRun, PromptError>,
+    before_settle_done: &mut bool,
+) {
+    match super::boundary::run_before_settle_boundary(shared, has_error).await {
+        super::boundary::BeforeSettleOutcome::Continue => {
+            *decision = Ok(PostRun::Continue);
+            *before_settle_done = false;
+        }
+        super::boundary::BeforeSettleOutcome::Stop => {
+            *before_settle_done = true;
+        }
+        super::boundary::BeforeSettleOutcome::Failed(error) => {
+            *decision = Err(error);
+            *before_settle_done = true;
+        }
+    }
 }
 
 async fn after_compaction(
