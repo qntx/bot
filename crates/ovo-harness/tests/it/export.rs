@@ -2,6 +2,7 @@
 //! live-only system prompt and tools, owner-only `0600` atomic writes, and
 //! alias/non-regular/error guards.
 
+use std::fmt::Write as _;
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -405,7 +406,8 @@ fn assert_invalid_session_export(path: &Path, cwd: &Path, content: &str, expect_
                 "Session file is not a valid {} session: {}",
                 ovo_config::APP_NAME,
                 path.display()
-            )
+            ),
+            "unexpected invalid-session error text for {content:?}"
         );
     }
     assert!(!out.exists(), "must not create output for {content:?}");
@@ -470,20 +472,34 @@ fn invalid_header_strategy() -> impl Strategy<Value = String> {
         Just("[1]".to_owned()),
         Just("{\"type\":\"message\",\"id\":\"m1\"}".to_owned()),
     ];
-    let bad_session_id = (0_u32..5, prop_oneof![Just(None), Just(Some("42")), Just(Some("true")), Just(Some("null"))])
-        .prop_map(|(ver, id)| match id {
-            None => format!("{{\"type\":\"session\",\"version\":{ver}}}"),
-            Some(raw) => format!("{{\"type\":\"session\",\"version\":{ver},\"id\":{raw}}}"),
+    let bad_session_id = (
+        0_u32..5,
+        prop_oneof![
+            Just(None),
+            Just(Some("42")),
+            Just(Some("true")),
+            Just(Some("null"))
+        ],
+    )
+        .prop_map(|(ver, id)| {
+            id.map_or_else(
+                || format!("{{\"type\":\"session\",\"version\":{ver}}}"),
+                |raw| format!("{{\"type\":\"session\",\"version\":{ver},\"id\":{raw}}}"),
+            )
         });
     let bad_version = prop_oneof![
         Just("{\"type\":\"session\",\"id\":\"s1\",\"cwd\":\"/tmp\"}".to_owned()),
         Just("{\"type\":\"session\",\"version\":null,\"id\":\"s1\",\"cwd\":\"/tmp\"}".to_owned()),
         Just("{\"type\":\"session\",\"version\":\"3\",\"id\":\"s1\",\"cwd\":\"/tmp\"}".to_owned()),
-        (0_u32..3).prop_map(|ver| format!("{{\"type\":\"session\",\"version\":{ver},\"id\":\"s1\",\"cwd\":\"/tmp\"}}")),
+        (0_u32..3).prop_map(|ver| format!(
+            "{{\"type\":\"session\",\"version\":{ver},\"id\":\"s1\",\"cwd\":\"/tmp\"}}"
+        )),
     ];
     let body = prop_oneof![
         non_header.prop_map(|first| {
-            format!("{first}\n{{\"type\":\"session\",\"version\":3,\"id\":\"s1\",\"cwd\":\"/tmp\"}}")
+            format!(
+                "{first}\n{{\"type\":\"session\",\"version\":3,\"id\":\"s1\",\"cwd\":\"/tmp\"}}"
+            )
         }),
         bad_session_id,
         bad_version,
@@ -624,15 +640,20 @@ fn file_export_handles_deep_chain_and_duplicate_id_cycle() {
         } else {
             format!("\"e{}\"", i - 1)
         };
-        deep_jsonl.push_str(&format!(
-            "{{\"type\":\"message\",\"id\":\"e{i}\",\"parentId\":{parent},\"timestamp\":\"2026-01-01T00:00:00.000Z\",\"message\":{{\"role\":\"user\",\"content\":\"m{i}\",\"timestamp\":1}}}}\n"
-        ));
+        writeln!(
+            deep_jsonl,
+            "{{\"type\":\"message\",\"id\":\"e{i}\",\"parentId\":{parent},\"timestamp\":\"2026-01-01T00:00:00.000Z\",\"message\":{{\"role\":\"user\",\"content\":\"m{i}\",\"timestamp\":1}}}}"
+        )
+        .expect("format deep entry");
     }
     fs::write(&deep_path, deep_jsonl).expect("write deep session");
     let deep_out = cwd.join("deep.html");
     export_from_file(&deep_path, Some(&deep_out), cwd).expect("export deep session");
     let deep_snap = extract_session_data(&fs::read_to_string(&deep_out).expect("read deep html"));
-    assert_eq!(deep_snap["entries"].as_array().expect("entries").len(), 12_000);
+    assert_eq!(
+        deep_snap["entries"].as_array().expect("entries").len(),
+        12_000
+    );
 
     let cycle_path = cwd.join("cycle.jsonl");
     let cycle_jsonl = [
@@ -650,6 +671,7 @@ fn file_export_handles_deep_chain_and_duplicate_id_cycle() {
     fs::write(&cycle_path, cycle_jsonl).expect("write cycle session");
     let cycle_out = cwd.join("cycle.html");
     export_from_file(&cycle_path, Some(&cycle_out), cwd).expect("export cycle session");
-    let cycle_snap = extract_session_data(&fs::read_to_string(&cycle_out).expect("read cycle html"));
+    let cycle_snap =
+        extract_session_data(&fs::read_to_string(&cycle_out).expect("read cycle html"));
     assert_eq!(cycle_snap["entries"].as_array().expect("entries").len(), 4);
 }

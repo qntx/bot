@@ -424,7 +424,8 @@ fn export_cli_rejects_invalid_headers() {
         .expect("run --export bad");
     assert_eq!(bad_res.status.code(), Some(1), "bad header exits 1");
     assert!(
-        String::from_utf8_lossy(&bad_res.stderr).contains("Session file is not a valid ovo session:"),
+        String::from_utf8_lossy(&bad_res.stderr)
+            .contains("Session file is not a valid ovo session:"),
         "stderr: {}",
         String::from_utf8_lossy(&bad_res.stderr)
     );
