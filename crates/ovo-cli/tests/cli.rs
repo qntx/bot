@@ -301,7 +301,7 @@ fn invalid_key_option_omits_value() {
 #[test]
 fn rejected_upstream_flags_name_the_flag() {
     for (argv, token) in [
-        (vec!["--session-id", "abc", "-p", "q"], "--session-id"),
+        (vec!["--theme", "dark", "-p", "q"], "--theme"),
         (vec!["-ne", "-p", "q"], "-ne"),
         (vec!["-r"], "-r"),
         (vec!["--bogus"], "--bogus"),
