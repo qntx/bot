@@ -1,8 +1,10 @@
 //! Public session traces under event backpressure.
 
 use std::fmt::Write;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
@@ -371,6 +373,292 @@ async fn summary_retry_under_pressure() {
         drop(observer);
         bounded(&session, workers.join()).await;
         session.close().await;
+    }
+}
+
+struct PollGate {
+    paused: std::sync::atomic::AtomicBool,
+    wakers: Mutex<Vec<Waker>>,
+}
+
+impl PollGate {
+    fn new() -> Self {
+        Self {
+            paused: std::sync::atomic::AtomicBool::new(false),
+            wakers: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn pause(&self) {
+        self.paused.store(true, Ordering::SeqCst);
+    }
+
+    fn release(&self) {
+        self.paused.store(false, Ordering::SeqCst);
+        let wakers = std::mem::take(&mut *self.wakers.lock().expect("wakers"));
+        for waker in wakers {
+            waker.wake();
+        }
+    }
+}
+
+struct GatedFuture {
+    inner: BoxFuture<'static, ()>,
+    gate: Arc<PollGate>,
+}
+
+impl Future for GatedFuture {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        if self.gate.paused.load(Ordering::SeqCst) {
+            self.gate
+                .wakers
+                .lock()
+                .expect("wakers")
+                .push(cx.waker().clone());
+            if self.gate.paused.load(Ordering::SeqCst) {
+                return Poll::Pending;
+            }
+        }
+        self.inner.as_mut().poll(cx)
+    }
+}
+
+#[derive(Default)]
+struct GatedWorkers {
+    tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    next_gate: Mutex<Option<(usize, Arc<PollGate>)>>,
+}
+
+impl GatedWorkers {
+    fn gate_next(&self) -> Arc<PollGate> {
+        let index = self.tasks.lock().expect("tasks").len();
+        let gate = Arc::new(PollGate::new());
+        *self.next_gate.lock().expect("next_gate") = Some((index, Arc::clone(&gate)));
+        gate
+    }
+
+    async fn join(&self) {
+        let handles = std::mem::take(&mut *self.tasks.lock().expect("tasks"));
+        for task in handles {
+            task.await.expect("worker");
+        }
+        assert!(
+            self.tasks.lock().expect("tasks").is_empty(),
+            "outstanding workers"
+        );
+    }
+}
+
+impl ovo_agent::Spawn for GatedWorkers {
+    fn spawn(&self, task: BoxFuture<'static, ()>) {
+        let mut tasks = self.tasks.lock().expect("tasks");
+        let gate = self
+            .next_gate
+            .lock()
+            .expect("next_gate")
+            .take_if(|(index, _)| *index == tasks.len())
+            .map(|(_, gate)| gate);
+        let handle = match gate {
+            Some(gate) => tokio::spawn(GatedFuture { inner: task, gate }),
+            None => tokio::spawn(task),
+        };
+        tasks.push(handle);
+    }
+}
+
+async fn run_summary_retry_cancel_after_deadline(navigate: bool, poison_writer: bool) {
+    use ovo_harness::agent_session::events::CompactionReason;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    let entered = Arc::new(Notify::new());
+    let release = CancellationToken::new();
+    let ready = Arc::clone(&entered);
+    let resume = release.clone();
+    faux.set_responses(vec![
+        FauxResponseStep::Factory(Box::new(move |_context, _options, _state, _model| {
+            let ready = Arc::clone(&ready);
+            let resume = resume.clone();
+            Box::pin(async move {
+                ready.notify_one();
+                resume.cancelled().await;
+                Ok(faux_assistant_message_with(
+                    Vec::new(),
+                    &FauxMessageOptions {
+                        stop_reason: Some(ovo_ai::types::content::StopReason::Error),
+                        error_message: Some("529 overloaded_error: Overloaded".to_owned()),
+                        ..FauxMessageOptions::default()
+                    },
+                ))
+            })
+        })),
+        text_message("unexpected retry"),
+    ]);
+    let workers = Arc::new(GatedWorkers::default());
+    let sources = super::sources();
+    let store = ovo_session::SessionStore::new(temp.path().join("agent"), sources.clone());
+    let manager = seeded_manager(&store, temp.path());
+    let options = scripted_options(
+        temp.path(),
+        super::models_with(&faux),
+        Arc::new(Shell),
+        workers.clone(),
+        sources,
+    );
+    let session = AgentSession::new(options, manager).await.expect("runtime");
+    let (mut run, gate): (Events, Arc<PollGate>) = if navigate {
+        let target = target(&session).await;
+        let mut options = NavigateTreeOptions::default();
+        options.summarize = true;
+        let gate = workers.gate_next();
+        (
+            Box::new(session.navigate_tree(&target, options).await),
+            gate,
+        )
+    } else {
+        let gate = workers.gate_next();
+        (Box::new(session.compact(None).await), gate)
+    };
+    bounded(&session, entered.notified()).await;
+    let shell = fill_shell(&session).await;
+    let mut observer = session.subscribe();
+    release.cancel();
+    let scheduled = bounded(&session, observer.next()).await;
+    assert!(
+        matches!(
+            scheduled,
+            Some(SessionEvent::SummarizationRetryScheduled { attempt: 1, .. })
+        ),
+        "navigate={navigate}, poison={poison_writer}: expected retry scheduled, got {scheduled:?}"
+    );
+    gate.pause();
+    let abort_fut = if navigate {
+        session.abort_branch_summary();
+        None
+    } else {
+        let mut abort_fut = Box::pin(session.abort());
+        assert!(
+            abort_fut.as_mut().now_or_never().is_none(),
+            "abort waits for gated compaction worker"
+        );
+        Some(abort_fut)
+    };
+    if poison_writer {
+        block_append(&session.session_file().expect("file")).await;
+        assert!(
+            matches!(
+                session.set_session_name("poisoned").await,
+                Err(ovo_harness::WriteError::Append(_))
+            ),
+            "refused append must poison writer"
+        );
+    }
+    tokio::time::advance(Duration::from_millis(2_500)).await;
+    tokio::task::yield_now().await;
+    gate.release();
+    if let Some(abort_fut) = abort_fut {
+        bounded(&session, abort_fut).await;
+    }
+    let result = bounded(&session, shell)
+        .await
+        .expect("shell released by route retirement");
+    assert!(
+        !result.cancelled,
+        "navigate={navigate}, poison={poison_writer}: summary cancellation must not abort shell"
+    );
+    let mut chunks = 0;
+    let mut non_bash = Vec::new();
+    while let Some(event) = bounded(&session, run.next()).await {
+        if matches!(event, SessionEvent::BashExecutionUpdate { .. }) {
+            chunks += 1;
+        } else {
+            non_bash.push(event);
+        }
+    }
+    assert_eq!(
+        chunks, 256,
+        "navigate={navigate}, poison={poison_writer}: shell chunks before retirement"
+    );
+    assert!(
+        !non_bash
+            .iter()
+            .any(|event| matches!(event, SessionEvent::SummarizationRetryAttemptStart { .. })),
+        "navigate={navigate}, poison={poison_writer}: retry attempt must not start after cancel: {non_bash:?}"
+    );
+    if navigate {
+        assert!(
+            matches!(
+                non_bash.as_slice(),
+                [
+                    SessionEvent::SummarizationRetryScheduled { attempt: 1, .. },
+                    SessionEvent::SummarizationRetryFinished,
+                ]
+            ),
+            "navigate=true, poison={poison_writer}: unexpected events: {non_bash:?}"
+        );
+    } else if poison_writer {
+        assert!(
+            matches!(
+                non_bash.as_slice(),
+                [
+                    SessionEvent::CompactionStart {
+                        reason: CompactionReason::Manual,
+                    },
+                    SessionEvent::SummarizationRetryScheduled { attempt: 1, .. },
+                    SessionEvent::SummarizationRetryFinished,
+                    SessionEvent::CompactionEnd {
+                        reason: CompactionReason::Manual,
+                        result: None,
+                        aborted: false,
+                        will_retry: false,
+                        error_message: Some(_),
+                    },
+                ]
+            ),
+            "navigate=false, poison=true: unexpected events: {non_bash:?}"
+        );
+    } else {
+        assert!(
+            matches!(
+                non_bash.as_slice(),
+                [
+                    SessionEvent::CompactionStart {
+                        reason: CompactionReason::Manual,
+                    },
+                    SessionEvent::SummarizationRetryScheduled { attempt: 1, .. },
+                    SessionEvent::SummarizationRetryFinished,
+                    SessionEvent::CompactionEnd {
+                        reason: CompactionReason::Manual,
+                        result: None,
+                        aborted: true,
+                        will_retry: false,
+                        error_message: None,
+                    },
+                ]
+            ),
+            "navigate=false, poison=false: unexpected events: {non_bash:?}"
+        );
+    }
+    assert_eq!(
+        faux.state.lock().expect("state").call_count,
+        1,
+        "navigate={navigate}, poison={poison_writer}: zero retry calls after cancel"
+    );
+    drop(observer);
+    bounded(&session, workers.join()).await;
+    session.close().await;
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn summary_retry_cancel_after_deadline_under_pressure() {
+    for navigate in [false, true] {
+        for poison_writer in [false, true] {
+            for _ in 0..16 {
+                run_summary_retry_cancel_after_deadline(navigate, poison_writer).await;
+            }
+        }
     }
 }
 

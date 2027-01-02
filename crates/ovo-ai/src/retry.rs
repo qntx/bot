@@ -393,17 +393,21 @@ where
 
         // `abortableSleep`: the token races the timer; an abort is
         // normalized to an `aborted` AssistantMessage (no errorMessage).
+        // Poll cancellation first and re-check after `select!` so a ready
+        // backoff deadline can never start another attempt after cancellation.
         tokio::select! {
-            () = tokio::time::sleep(std::time::Duration::from_secs_f64(sleep_seconds)) => {},
-            () = token.cancelled() => {
-                if let Some(cb) = callbacks.on_retry_finished.as_deref_mut() {
-                    cb(false, attempt, Some(error_message));
-                }
-                let mut aborted = response;
-                aborted.stop_reason = StopReason::Aborted;
-                aborted.error_message = None;
-                return Ok(aborted);
-            },
+            biased;
+            () = token.cancelled() => {}
+            () = tokio::time::sleep(std::time::Duration::from_secs_f64(sleep_seconds)) => {}
+        }
+        if token.is_cancelled() {
+            if let Some(cb) = callbacks.on_retry_finished.as_deref_mut() {
+                cb(false, attempt, Some(error_message));
+            }
+            let mut aborted = response;
+            aborted.stop_reason = StopReason::Aborted;
+            aborted.error_message = None;
+            return Ok(aborted);
         }
         if let Some(cb) = callbacks.on_retry_attempt_start.as_deref_mut() {
             cb();
@@ -936,5 +940,101 @@ mod tests {
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
             Some((false, 1))
         );
+    }
+
+    async fn assert_abort_wins_on_ready_deadline(zero_delay: bool, iteration: usize) {
+        let token = CancellationToken::new();
+        let (finished, on_finished) = finished_cb();
+        let attempt_starts = Arc::new(AtomicU32::new(0));
+        let starts_ref = Arc::clone(&attempt_starts);
+        let token_ref = token.clone();
+        let on_retry_scheduled: Option<RetryScheduledCb> = if zero_delay {
+            Some(Box::new(move |_, _, _, _| {
+                token_ref.cancel();
+            }))
+        } else {
+            None
+        };
+        let mut callbacks = RetryCallbacks {
+            on_retry_finished: Some(on_finished),
+            on_retry_attempt_start: Some(Box::new(move || {
+                starts_ref.fetch_add(1, Ordering::Relaxed);
+            })),
+            on_retry_scheduled,
+        };
+        let calls: Calls = Arc::new(AtomicU32::new(0));
+        let calls_ref = Arc::clone(&calls);
+        let produce = move || {
+            let count = Arc::clone(&calls_ref);
+            async move {
+                count.fetch_add(1, Ordering::Relaxed);
+                Ok::<_, std::convert::Infallible>(err())
+            }
+        };
+        let policy = RetryPolicy {
+            enabled: true,
+            max_retries: 3,
+            base_delay_ms: if zero_delay { 0.0 } else { 2_000.0 },
+            max_agent_delay_ms: None,
+        };
+        let res = if zero_delay {
+            retry_assistant_call(produce, Some(&policy), &token, &mut callbacks)
+                .await
+                .expect("infallible produce")
+        } else {
+            let fut = retry_assistant_call(produce, Some(&policy), &token, &mut callbacks);
+            tokio::pin!(fut);
+            let is_pending = {
+                let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+                fut.as_mut().poll(&mut cx).is_pending()
+            };
+            assert!(
+                is_pending,
+                "iteration {iteration}: expected backoff sleep to be pending"
+            );
+            token.cancel();
+            tokio::time::advance(std::time::Duration::from_millis(2_500)).await;
+            fut.await.expect("infallible produce")
+        };
+        assert_eq!(
+            res.stop_reason,
+            StopReason::Aborted,
+            "zero_delay={zero_delay}, iteration={iteration}"
+        );
+        assert!(
+            res.error_message.is_none(),
+            "zero_delay={zero_delay}, iteration={iteration}"
+        );
+        assert_eq!(
+            calls.load(Ordering::Relaxed),
+            1,
+            "zero_delay={zero_delay}, iteration={iteration}: retry call ran after cancel"
+        );
+        assert_eq!(
+            attempt_starts.load(Ordering::Relaxed),
+            0,
+            "zero_delay={zero_delay}, iteration={iteration}: attempt start fired after cancel"
+        );
+        assert_eq!(
+            *finished
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            Some((false, 1)),
+            "zero_delay={zero_delay}, iteration={iteration}: finished callback missing"
+        );
+    }
+
+    /// Both sleep and cancellation can be ready together (either on a 0 ms
+    /// delay or when a paused worker resumes after the backoff deadline).
+    /// Cancellation must always win: zero retry calls, no `AttemptStart`,
+    /// and `on_retry_finished(false, 1)` emitted.
+    #[tokio::test(start_paused = true)]
+    async fn abort_wins_when_backoff_deadline_also_ready() {
+        for (zero_delay, iteration) in [true, false]
+            .into_iter()
+            .flat_map(|zero_delay| (0..32).map(move |iteration| (zero_delay, iteration)))
+        {
+            assert_abort_wins_on_ready_deadline(zero_delay, iteration).await;
+        }
     }
 }
