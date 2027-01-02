@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use ovo_ai::text::{is_js_whitespace, js_trim};
 use ovo_ai::types::model::Model;
-use ovo_rpc::rpc::{CatalogRefresh, Startup};
+use ovo_rpc::rpc::{CatalogStartup, Startup};
 use ovo_session::SystemSources;
 
 use crate::args::{AgentDirArg, Args, DiagnosticKind, Mode};
@@ -75,6 +75,7 @@ pub(crate) async fn run() -> ExitCode {
         match first.as_str() {
             "sessions" => return crate::sessions::run(rest, &agent, &cwd),
             "import-pi" => return crate::import_pi::run(rest, &agent),
+            "update" => return crate::auth::run_update(rest, &agent, &cwd).await,
             _ => {}
         }
     }
@@ -383,7 +384,11 @@ async fn run_session(
         Arc::<ovo_tools::LocalExecutor>::clone(&executor);
     #[cfg(unix)]
     let commands = Arc::clone(&host.command_runner);
-    let refresh = catalog_refresh(args.offline, std::env::var("OVO_OFFLINE").ok().as_deref());
+    let refresh = catalog_startup(
+        args.offline,
+        std::env::var_os("PI_OFFLINE").is_some(),
+        std::env::var("OVO_OFFLINE").ok().as_deref(),
+    );
     let startup = start_session(host, host_executor, args.list_models.clone(), refresh);
     let prompts = match input {
         Input::Prompts(prompts) => prompts,
@@ -452,15 +457,20 @@ async fn run_session(
     Ok(ExitCode::from(outcome.exit_code))
 }
 
-fn catalog_refresh(offline: bool, env: Option<&str>) -> CatalogRefresh {
+fn catalog_startup(
+    offline: bool,
+    pi_offline_present: bool,
+    ovo_offline: Option<&str>,
+) -> CatalogStartup {
     if offline
-        || env.is_some_and(|value| {
+        || pi_offline_present
+        || ovo_offline.is_some_and(|value| {
             value == "1" || value.eq_ignore_ascii_case("true") || value.eq_ignore_ascii_case("yes")
         })
     {
-        CatalogRefresh::Offline
+        CatalogStartup::RestoreOnly
     } else {
-        CatalogRefresh::Background
+        CatalogStartup::Refresh
     }
 }
 
@@ -468,7 +478,7 @@ async fn start_session(
     host: ovo_host::HostOptions,
     executor: Arc<dyn ovo_tools::Executor>,
     list: Option<crate::args::ListModels>,
-    refresh: CatalogRefresh,
+    refresh: CatalogStartup,
 ) -> Startup {
     // The callback owns warnings. Terminal errors are also the returned
     // value, so print that value once after startup fails.
@@ -614,9 +624,12 @@ fn host_options(
         .clone_from(&args.prompt_template_paths);
     options.resources.no_prompt_templates = args.no_prompt_templates;
     #[cfg(feature = "test-faux")]
-    options
-        .providers
-        .push(faux_provider_registration(frozen_ms));
+    {
+        options.catalog_base_url = std::env::var("OVO_TEST_CATALOG_BASE_URL").ok();
+        options
+            .providers
+            .push(faux_provider_registration(frozen_ms));
+    }
     options
 }
 
@@ -627,12 +640,25 @@ mod tests {
     #[test]
     fn offline_flag_and_environment() {
         let args = crate::args::parse_args(&["--offline".into()]);
-        assert_eq!(catalog_refresh(args.offline, None), CatalogRefresh::Offline);
+        assert_eq!(
+            catalog_startup(args.offline, false, None),
+            CatalogStartup::RestoreOnly
+        );
+        assert_eq!(
+            catalog_startup(false, true, None),
+            CatalogStartup::RestoreOnly
+        );
         for value in ["1", "TrUe", "YES"] {
-            assert_eq!(catalog_refresh(false, Some(value)), CatalogRefresh::Offline);
+            assert_eq!(
+                catalog_startup(false, false, Some(value)),
+                CatalogStartup::RestoreOnly
+            );
         }
         for value in [None, Some("0"), Some("false"), Some("no")] {
-            assert_eq!(catalog_refresh(false, value), CatalogRefresh::Background);
+            assert_eq!(
+                catalog_startup(false, false, value),
+                CatalogStartup::Refresh
+            );
         }
     }
 

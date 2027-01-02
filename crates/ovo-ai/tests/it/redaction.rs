@@ -875,10 +875,14 @@ mod echoes {
             let models = provider.get_models();
             let mut seen = std::collections::HashSet::new();
             for model in models.iter() {
+                if model.api.as_str() == "pi-messages" {
+                    // `pi-messages` uses its own SSE/error framing tested in `pi_messages_stream`.
+                    continue;
+                }
                 if seen.insert(model.api.clone()) {
                     let mut local = model.clone();
                     local.base_url = server.uri();
-                    route(&server, &provider, &local, marker).await;
+                    route(&server, provider.as_ref(), &local, marker).await;
                 }
             }
             if matches!(provider.id(), "github-copilot" | "cloudflare-ai-gateway") {
@@ -891,7 +895,7 @@ mod echoes {
                         let mut local = models[0].clone();
                         local.api = api.into();
                         local.base_url = server.uri();
-                        route(&server, &provider, &local, marker).await;
+                        route(&server, provider.as_ref(), &local, marker).await;
                     }
                 }
             }

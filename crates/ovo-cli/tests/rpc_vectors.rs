@@ -18,7 +18,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use ovo_rpc::rpc::{CatalogRefresh, Startup, run_rpc_mode};
+    use ovo_rpc::rpc::{CatalogStartup, Startup, run_rpc_mode};
     use ovo_tools::LocalExecutor;
     use serde_json::{Value, json};
     use tokio::sync::mpsc;
@@ -298,7 +298,7 @@ mod tests {
         let (client, input) = tokio::io::duplex(256);
         let (tx, rx) = mpsc::channel(8);
         let server = Box::pin(run_rpc_mode(
-            std::future::ready(Startup::Session(runtime, CatalogRefresh::Offline)),
+            std::future::ready(Startup::Session(runtime, CatalogStartup::RestoreOnly)),
             executor,
             tokio::runtime::Handle::current(),
             input,
@@ -364,7 +364,7 @@ mod tests {
         let (mut client, input) = tokio::io::duplex(256);
         let (tx, mut rx) = mpsc::channel(2);
         let server = Box::pin(run_rpc_mode(
-            std::future::ready(Startup::Session(runtime, CatalogRefresh::Offline)),
+            std::future::ready(Startup::Session(runtime, CatalogStartup::RestoreOnly)),
             executor,
             tokio::runtime::Handle::current(),
             input,
@@ -499,7 +499,7 @@ mod tests {
         let (mut client, input) = tokio::io::duplex(512);
         let (tx, mut rx) = mpsc::channel(2);
         let server = Box::pin(run_rpc_mode(
-            std::future::ready(Startup::Session(runtime, CatalogRefresh::Offline)),
+            std::future::ready(Startup::Session(runtime, CatalogStartup::RestoreOnly)),
             executor,
             tokio::runtime::Handle::current(),
             input,
@@ -925,7 +925,7 @@ mod tests {
             .expect("batch");
         let (tx, mut rx) = mpsc::channel(2);
         let server = run_rpc_mode(
-            std::future::ready(Startup::Session(runtime, CatalogRefresh::Offline)),
+            std::future::ready(Startup::Session(runtime, CatalogStartup::RestoreOnly)),
             executor,
             tokio::runtime::Handle::current(),
             input,
@@ -964,7 +964,7 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(1);
         let mut errors = Vec::new();
         let server = run_rpc_mode(
-            std::future::ready(Startup::Session(runtime, CatalogRefresh::Offline)),
+            std::future::ready(Startup::Session(runtime, CatalogStartup::RestoreOnly)),
             executor,
             tokio::runtime::Handle::current(),
             input.chain(FailedRead),
@@ -1019,7 +1019,7 @@ mod tests {
         let (mut client, input) = tokio::io::duplex(256);
         let (tx, mut rx) = mpsc::channel(8);
         let server = run_rpc_mode(
-            std::future::ready(Startup::Session(runtime, CatalogRefresh::Offline)),
+            std::future::ready(Startup::Session(runtime, CatalogStartup::RestoreOnly)),
             executor,
             tokio::runtime::Handle::current(),
             input,
@@ -1071,7 +1071,7 @@ mod tests {
         }
         let (tx, mut rx) = mpsc::channel(1);
         let code = run_rpc_mode(
-            std::future::ready(Startup::Session(runtime, CatalogRefresh::Offline)),
+            std::future::ready(Startup::Session(runtime, CatalogStartup::RestoreOnly)),
             executor,
             tokio::runtime::Handle::current(),
             br#"{"type":"get_tree"}"#.as_slice(),
@@ -1116,7 +1116,7 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(2);
         let lines = b"{\"type\":\"get_state\",\"id\":\"a\"}\n{\"type\":\"unknown\",\"id\":\"z\"}\n";
         let server = run_rpc_mode(
-            std::future::ready(Startup::Session(runtime, CatalogRefresh::Offline)),
+            std::future::ready(Startup::Session(runtime, CatalogStartup::RestoreOnly)),
             executor,
             tokio::runtime::Handle::current(),
             lines.as_slice(),

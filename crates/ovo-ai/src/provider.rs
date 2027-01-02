@@ -135,6 +135,16 @@ impl std::fmt::Debug for ProviderAuth {
     }
 }
 
+/// Authentication mode required before a dynamic provider's network catalog refresh.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RefreshModelsAuth {
+    /// Resolve or refresh a usable credential before calling the refresh hook.
+    #[default]
+    Resolved,
+    /// Only check whether auth is configured; do not refresh stale logins or pass a credential.
+    Configured,
+}
+
 /// `refreshModels(context)` — restores `context.stored`, optionally
 /// fetches a newer list, and publishes through `context.publish`.
 pub trait RefreshModels: Send + Sync {
@@ -174,6 +184,11 @@ pub trait Provider: Send + Sync + 'static {
     /// lists (upstream `fetchModels ? fn : undefined`).
     fn refresh_models(&self) -> Option<&dyn RefreshModels> {
         None
+    }
+    /// `refreshModelsAuth` — whether network refresh resolves a credential
+    /// or only checks that the provider is configured.
+    fn refresh_models_auth(&self) -> RefreshModelsAuth {
+        RefreshModelsAuth::Resolved
     }
     /// `filterModels` — credential-specific chat availability.
     fn filter_models(&self, models: &[Model], _credential: Option<&Credential>) -> Vec<Model> {
@@ -582,6 +597,14 @@ pub enum PersistAction {
     Delete,
     /// Write `entry`.
     Write(ModelsStoreEntry),
+    /// Conditionally write `entry` only if the stored entry still matches
+    /// `expected` canonically; a rival write skips both persist and `update`.
+    Revalidate {
+        /// Snapshot observed before the refresh.
+        expected: Option<ModelsStoreEntry>,
+        /// Replacement entry to persist.
+        entry: ModelsStoreEntry,
+    },
 }
 
 /// `ModelsPublication`: `persist` + `update`.

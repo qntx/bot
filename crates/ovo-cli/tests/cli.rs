@@ -1314,3 +1314,103 @@ mod json_pipe {
         wait_for_exit(child, 129);
     }
 }
+
+/// parity: AI-CATALOG-REMOTE
+#[tokio::test]
+async fn catalog_offline() {
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let root = Root::new();
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("last-modified", "Fri, 01 Jan 2027 00:00:00 GMT")
+                .set_body_json(serde_json::json!([{
+                    "id": "gpt-cli-updated",
+                    "name": "CLI Updated",
+                    "api": "openai-responses",
+                    "provider": "openai",
+                    "baseUrl": "https://api.openai.com/v1",
+                    "reasoning": false,
+                    "input": ["text"],
+                    "cost": { "input": 1, "output": 2, "cacheRead": 0, "cacheWrite": 0 },
+                    "contextWindow": 128_000,
+                    "maxTokens": 16_384
+                }])),
+        )
+        .mount(&server)
+        .await;
+    let agent = root.path().join("agent");
+    std::fs::write(
+        agent.join("models.json"),
+        serde_json::json!({
+            "providers": {
+                "openai": { "apiKey": "synthetic-openai-key" }
+            }
+        })
+        .to_string(),
+    )
+    .expect("models.json");
+    let script_path = root.write_script(&script("ok"));
+
+    // `--offline`, empty `PI_OFFLINE=""`, and `OVO_OFFLINE=1` perform zero GETs.
+    for (argv, env_pair) in [
+        (vec!["--mode", "rpc", "--offline"], None),
+        (vec!["--mode", "rpc"], Some(("PI_OFFLINE", ""))),
+        (vec!["--mode", "rpc"], Some(("OVO_OFFLINE", "1"))),
+    ] {
+        let mut command = root.command(&argv);
+        command
+            .env("OVO_TEST_CATALOG_BASE_URL", server.uri())
+            .env("OVO_TEST_FAUX_SCRIPT", &script_path);
+        if let Some((key, value)) = env_pair {
+            command.env(key, value);
+        }
+        let mut child = command.spawn().expect("spawn rpc");
+        drop(child.stdin.take());
+        let output = child.wait_with_output().expect("wait");
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    assert_eq!(
+        server.received_requests().await.unwrap_or_default().len(),
+        0
+    );
+
+    // `ovo update --models` refreshes `models-store.json` and prints confirmation.
+    let mut update = root.command(&["update", "--models"]);
+    update.env("OVO_TEST_CATALOG_BASE_URL", server.uri());
+    let output = update.output().expect("update --models");
+    assert!(
+        output.status.success(),
+        "update stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "Model catalogs refreshed\n"
+    );
+    let saved = std::fs::read_to_string(agent.join("models-store.json")).expect("store");
+    assert!(saved.contains("gpt-cli-updated"));
+
+    // Failing refresh exits non-zero and preserves existing models-store.json bytes.
+    let before = std::fs::read(agent.join("models-store.json")).expect("before");
+    let fail_srv = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&fail_srv)
+        .await;
+    let mut fail = root.command(&["update", "--models"]);
+    fail.env("OVO_TEST_CATALOG_BASE_URL", fail_srv.uri());
+    let failed = fail.output().expect("failing update");
+    assert!(!failed.status.success());
+    assert_eq!(
+        std::fs::read(agent.join("models-store.json")).expect("after"),
+        before
+    );
+}
