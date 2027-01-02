@@ -458,3 +458,58 @@ fn export_cli_rejects_invalid_headers() {
     );
     assert!(!out2.exists(), "nonfirst header creates no output file");
 }
+
+#[cfg(unix)]
+#[test]
+fn rpc_export_follows_symlinked_session() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root_buf = fs::canonicalize(temp.path()).expect("canonical root");
+    let root = root_buf.as_path();
+    for dir in ["work", "home", "tmp", "agent"] {
+        fs::create_dir_all(root.join(dir)).expect("mkdir");
+    }
+    let real = root.join("work/real.jsonl");
+    let link = root.join("work/link.jsonl");
+    write_session(&real, &root.join("work"));
+    let original_bytes = fs::read(&real).expect("original bytes");
+    std::os::unix::fs::symlink(&real, &link).expect("symlink");
+
+    let script_path = root.join("faux.json");
+    fs::write(&script_path, faux_script()).expect("write faux script");
+    let out_path = root.join("work/sym-rpc.html");
+    let replies = run_rpc_commands(
+        root,
+        &script_path,
+        &["--session", link.to_str().expect("utf8")],
+        &[
+            json!({"id": "s1", "type": "export_html", "outputPath": out_path}),
+            json!({"id": "s2", "type": "export_html", "outputPath": real}),
+        ],
+    );
+    let s1 = replies
+        .iter()
+        .find(|v| v["id"] == "s1")
+        .expect("s1 response");
+    assert_eq!(s1["success"], true, "{s1}");
+    assert_eq!(s1["data"]["path"], out_path.to_string_lossy().as_ref());
+    let snap = extract_session_data(&fs::read_to_string(&out_path).expect("read html"));
+    assert!(snap["systemPrompt"].is_string());
+    assert!(snap["tools"].is_array());
+
+    let s2 = replies
+        .iter()
+        .find(|v| v["id"] == "s2")
+        .expect("s2 response");
+    assert_eq!(s2["success"], false, "{s2}");
+    assert_eq!(s2["error"], "Output aliases session file");
+    let after = fs::read(&real).expect("real intact");
+    assert!(
+        after.starts_with(&original_bytes),
+        "alias export must preserve original session prefix"
+    );
+    let after_text = String::from_utf8(after).expect("utf8 session jsonl");
+    assert!(
+        !after_text.contains("<!doctype html>"),
+        "alias export must not overwrite session with HTML"
+    );
+}

@@ -110,11 +110,22 @@ pub(crate) fn export_live_snapshot(
         return Err(ExportError::InMemory);
     };
     let resolved_source = resolve_path(source, cwd);
-    match fs::symlink_metadata(&resolved_source) {
-        Ok(meta) if meta.file_type().is_file() => {}
+    match fs::metadata(&resolved_source) {
+        Ok(meta) if meta.is_file() => {}
         Ok(_) => return Err(ExportError::NonRegularInput(resolved_source)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Err(ExportError::EmptySession);
+            match fs::symlink_metadata(&resolved_source) {
+                Err(sym_err) if sym_err.kind() == io::ErrorKind::NotFound => {
+                    return Err(ExportError::EmptySession);
+                }
+                Ok(_) => return Err(ExportError::FileNotFound(resolved_source)),
+                Err(source_err) => {
+                    return Err(ExportError::Io {
+                        path: resolved_source,
+                        source: source_err,
+                    });
+                }
+            }
         }
         Err(source_err) => {
             return Err(ExportError::Io {

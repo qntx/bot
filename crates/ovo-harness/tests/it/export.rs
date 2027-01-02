@@ -15,7 +15,7 @@ use ovo_ai::types::content::TextOrBlocksWithImages;
 use ovo_ai::types::message::UserMessage;
 use ovo_harness::export::{ExportError, export_from_file};
 use ovo_session::{
-    CreateOptions, NewEntry, NewSessionOptions, Session, SessionManager, SessionStore,
+    CreateOptions, NewEntry, NewSessionOptions, OpenOptions, Session, SessionManager, SessionStore,
     SystemSources,
 };
 use proptest::prelude::*;
@@ -511,4 +511,99 @@ proptest! {
         prop_assert!(matches!(err, ExportError::InvalidSession(_)));
         prop_assert!(!out.exists());
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn live_export_follows_input_symlinks_and_guards_dangling_or_nonregular() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cwd = dir.path().join("project");
+    fs::create_dir_all(&cwd).expect("mkdir cwd");
+    let real = dir.path().join("real.jsonl");
+    let link = dir.path().join("link.jsonl");
+    let link2 = dir.path().join("link2.jsonl");
+    write_branched_session(&real, &cwd);
+    std::os::unix::fs::symlink(&real, &link).expect("symlink real");
+    std::os::unix::fs::symlink(&link, &link2).expect("symlink chain");
+
+    let sources: Arc<dyn ovo_session::Sources> = Arc::new(SystemSources);
+    let store = SessionStore::new(dir.path().join("sessions"), Arc::clone(&sources));
+    let manager = store
+        .open(&link2, OpenOptions::default())
+        .expect("open symlinked session");
+    let faux = crate::provider();
+    let session = crate::runtime_for(&cwd, &faux, manager, sources).await;
+    let original_bytes = fs::read(&real).expect("read original after runtime open");
+
+    let out = dir.path().join("symlink-live.html");
+    let written = session
+        .export_html(Some(&out))
+        .await
+        .expect("live export follows symlinks");
+    assert_eq!(written, out);
+    let snap = extract_session_data(&fs::read_to_string(&out).expect("read live html"));
+    assert!(snap["systemPrompt"].is_string());
+    assert!(snap["tools"].is_array());
+
+    for alias in [&real, &link2] {
+        let err = session
+            .export_html(Some(alias))
+            .await
+            .expect_err("alias must fail");
+        assert!(
+            matches!(
+                err,
+                ExportError::OutputAliasesSource | ExportError::NonRegularOutput(_)
+            ),
+            "unexpected alias error for {}: {err:?}",
+            alias.display()
+        );
+        assert_eq!(fs::read(&real).expect("real intact"), original_bytes);
+    }
+
+    fs::remove_file(&link2).expect("remove link2");
+    std::os::unix::fs::symlink(dir.path().join("does-not-exist.jsonl"), &link2)
+        .expect("dangling symlink");
+    let dangling_out = dir.path().join("dangling.html");
+    let dangling_err = session
+        .export_html(Some(&dangling_out))
+        .await
+        .expect_err("dangling symlink must fail");
+    assert!(
+        matches!(dangling_err, ExportError::FileNotFound(_)),
+        "expected FileNotFound for dangling symlink, got {dangling_err:?}"
+    );
+    assert!(!dangling_out.exists());
+
+    fs::remove_file(&link2).expect("remove dangling link2");
+    std::os::unix::fs::symlink(&cwd, &link2).expect("symlink to dir");
+    let dir_out = dir.path().join("dir-sym.html");
+    let dir_err = session
+        .export_html(Some(&dir_out))
+        .await
+        .expect_err("symlink to dir must fail");
+    assert!(
+        matches!(dir_err, ExportError::NonRegularInput(_)),
+        "expected NonRegularInput for dir symlink, got {dir_err:?}"
+    );
+    assert!(!dir_out.exists());
+
+    let fifo = dir.path().join("live.fifo");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("mkfifo");
+    assert!(status.success(), "mkfifo failed");
+    fs::remove_file(&link2).expect("remove dir link2");
+    std::os::unix::fs::symlink(&fifo, &link2).expect("symlink to fifo");
+    let fifo_out = dir.path().join("fifo-sym.html");
+    let fifo_err = session
+        .export_html(Some(&fifo_out))
+        .await
+        .expect_err("symlink to fifo must fail without blocking");
+    assert!(
+        matches!(fifo_err, ExportError::NonRegularInput(_)),
+        "expected NonRegularInput for fifo symlink, got {fifo_err:?}"
+    );
+    assert!(!fifo_out.exists());
 }
