@@ -32,15 +32,17 @@ Flags: `-p/--print`,
 positional messages, `@file`, `--`, `--model <pattern>` (`provider/id`,
 `:<thinking>` suffix), `--provider`, `--api-key`, `--thinking <level>`,
 `--tools/-t <list>` (names, `*` patterns, or only `+name`/`-name`),
-`--no-tools/-nt`, `--continue/-c`, `--session <path|id>`, `--no-session`,
-`--session-dir <dir>`, `--agent-dir <dir>` (extracted before argument
+`--no-tools/-nt`, `--no-builtin-tools/-nbt`, `--continue/-c`,
+`--session <path|id>`, `--session-id <id>`, `--fork <path|id>`,
+`--name/-n <text>`, `--no-session`, `--session-dir <dir>`, `--agent-dir <dir>` (extracted before argument
 parsing, last one wins), `--mode <mode>` (`text`, `json`, or `rpc`; the last
 valid value wins), `--models <patterns>` (model scope overrides
 `enabledModels`), `--list-models [search]`, `--exclude-tools/-xt <list>`,
 `--approve/-a`, `--no-approve/-na` (project trust override), `--skill <path>`,
 `--no-skills/-ns`, `--prompt-template <path>`, `--no-prompt-templates/-np`,
-`--no-context-files/-nc`, `--offline`
-(skip the RPC catalog refresh), `--version`, `--help`. Unsupported pi flags
+`--no-context-files/-nc`, `--offline` (skip the RPC catalog refresh),
+declared extension flags (listed by `--help` without starting a session),
+`--version`, `--help`. Unsupported pi flags
 and subcommands are rejected by name. In text mode without `-p` (and with a
 terminal on stdin and stdout) `ovo` exits with
 "Interactive mode is not available in ovo yet". Exit codes: 0 success; 1 for
@@ -243,6 +245,29 @@ If recording results fails, stderr reports how many shell results were lost,
 including results deferred during an agent turn. The commands have already
 run; do not retry them to restore history.
 
+### Extension UI
+
+Linked extensions with interactive UI emit `extension_ui_request` records with
+a unique UUID v4 `id` and one of 9 methods: `select`, `confirm`, `input`,
+`editor` (dialog requests expecting an answer), or `notify`, `setStatus`,
+`setWidget`, `setTitle`, `set_editor_text` (fire-and-forget notices).
+
+Clients read stdin/stdout concurrently during startup, service, and session
+replacement, and reply to dialogs with:
+
+```json
+{ "type": "extension_ui_response", "id": "<uuid>", "value": "choice" }
+{ "type": "extension_ui_response", "id": "<uuid>", "confirmed": true }
+{ "type": "extension_ui_response", "id": "<uuid>", "cancelled": true }
+```
+
+Responses produce no `type: "response"` acknowledgement, even when unmatched,
+duplicate, or malformed, and keep draining even when 256 commands are in
+flight. At most 256 interactive dialogs can be open concurrently; additional
+dialogs immediately resolve as cancelled without emitting a frame. Session
+replacement cancels outgoing dialog waiters while allowing the incoming
+session to open fresh dialogs.
+
 ### Shutdown
 
 Closing stdin cancels active runs and shells without waiting for stdout.
@@ -317,10 +342,10 @@ discovery up the tree with git-worktree shadowing),
 `/skill:name` and prompt templates expanding `/name args` — everything
 gated by project trust, stricter than pi in one place: an untrusted
 project yields only the agent-dir context file where pi still reads the
-tree. Every resource file is capped at 4 MiB. Rust hosts can link extensions
-at build time. The CLI does not load external extensions. Not yet implemented
-(absent, not stubbed): interactive mode, packages, themes, MCP,
-slash commands other than template/skill expansion.
+tree. Every resource file is capped at 4 MiB. Rust hosts can link extensions at build time (including tools, hooks, commands,
+CLI flags, and RPC extension UI). The CLI does not load external extensions.
+Not yet implemented (absent, not stubbed): interactive mode, packages, themes,
+and MCP.
 
 Use `ovo auth login <provider> [--api-key] [--no-browser]` and
 `ovo auth logout <provider>` in an interactive terminal to save or remove

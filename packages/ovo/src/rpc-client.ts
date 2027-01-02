@@ -22,17 +22,22 @@ import type {
   QueueMode,
   QueuedInputDisposition,
   RpcCommand,
+  RpcExtensionUiRequest,
+  RpcExtensionUiResponse,
   RpcImageAttachment,
   RpcSessionState,
   RpcSlashCommand,
   SessionStats,
   StreamingBehavior,
 } from "./protocol.gen.ts";
-import { isEnvelope, responseData } from "./rpc-record.ts";
+import { isEnvelope, isExtensionUiResponse, responseData } from "./rpc-record.ts";
 import type { RpcData } from "./rpc-record.ts";
 
 /** Listener invoked for each non-response session event record. */
 export type RpcEventListener = (event: JsonSessionEvent) => void;
+
+/** Listener invoked for each `extension_ui_request` record. */
+export type RpcExtensionUiListener = (request: RpcExtensionUiRequest) => void;
 
 const DEFAULT_COMMAND_TIMEOUT_MS = 30_000;
 const DEFAULT_WAIT_TIMEOUT_MS = 60_000;
@@ -93,10 +98,16 @@ export class OvoRpcClient {
   readonly #readDone: Promise<void>;
   readonly #writer: WritableStreamDefaultWriter<Uint8Array>;
   readonly #queued = new Map<string, { request: Request; bytes: Uint8Array }>();
+  readonly #uiResponses: Array<{
+    bytes: Uint8Array;
+    resolve: () => void;
+    reject: (error: Error) => void;
+  }> = [];
   // A command tag alone is a tombstone: never retain a timed-out caller or its payload.
   readonly #dispatched = new Map<string, Request | Command>();
   readonly #waiters = new Set<Waiter>();
   readonly #eventListeners: RpcEventListener[] = [];
+  readonly #extensionUiListeners: RpcExtensionUiListener[] = [];
   #requestId = 0;
   #writing = false;
   #watchedReady: Promise<void> | undefined;
@@ -132,6 +143,40 @@ export class OvoRpcClient {
         this.#eventListeners.splice(index, 1);
       }
     };
+  }
+
+  /** Subscribe to extension UI requests emitted during startup, service, or replacement. */
+  onExtensionUi(listener: RpcExtensionUiListener): () => void {
+    if (this.#terminalError) {
+      throw this.#terminalError;
+    }
+    this.#extensionUiListeners.push(listener);
+    return () => {
+      const index = this.#extensionUiListeners.indexOf(listener);
+      if (index !== -1) {
+        this.#extensionUiListeners.splice(index, 1);
+      }
+    };
+  }
+
+  /** Send an `extension_ui_response` without creating a command waiter or expecting an ack. */
+  async respondExtensionUi(response: RpcExtensionUiResponse): Promise<void> {
+    if (this.#terminalError) {
+      throw this.#terminalError;
+    }
+    if (!isExtensionUiResponse(response)) {
+      throw new TypeError("Invalid extension UI response");
+    }
+    if (this.#uiResponses.length >= MAX_OUTSTANDING) {
+      throw new RangeError("Too many outstanding extension UI responses");
+    }
+    const bytes = textEncoder.encode(encodeJsonl(response));
+    return new Promise((resolve, reject) => {
+      this.#uiResponses.push({ bytes, resolve, reject });
+      if (!this.#writing) {
+        void this.#drain();
+      }
+    });
   }
 
   /** Close the client, reject in-flight waiters, clear timers, and release both stream locks. */
@@ -482,6 +527,16 @@ export class OvoRpcClient {
     if (!isEnvelope(raw)) {
       throw new TypeError("Invalid RPC record");
     }
+    if (raw.type === "extension_ui_request") {
+      const snapshot = [...this.#extensionUiListeners];
+      for (const listener of snapshot) {
+        if (this.#terminalError) {
+          break;
+        }
+        listener(raw);
+      }
+      return;
+    }
     if (raw.type !== "response") {
       for (const waiter of this.#waiters) {
         waiter.receive(raw, bytes);
@@ -603,7 +658,26 @@ export class OvoRpcClient {
   async #drain(): Promise<void> {
     this.#writing = true;
     try {
-      for (const [id, { request, bytes }] of this.#queued) {
+      while (this.#uiResponses.length > 0 || this.#queued.size > 0) {
+        const [uiResponse] = this.#uiResponses;
+        if (uiResponse !== undefined) {
+          const write = this.#writer.write(uiResponse.bytes);
+          this.#monitorWrite();
+          // oxlint-disable-next-line no-await-in-loop -- only write completion advances the queue
+          await write;
+          this.#stopWriteCheck();
+          if (this.#terminalError !== undefined) {
+            break;
+          }
+          this.#uiResponses.shift();
+          uiResponse.resolve();
+          continue;
+        }
+        const first = this.#queued.entries().next().value;
+        if (first === undefined) {
+          break;
+        }
+        const [id, { request, bytes }] = first;
         this.#queued.delete(id);
         this.#dispatched.set(id, request);
         const write = this.#writer.write(bytes);
@@ -626,6 +700,11 @@ export class OvoRpcClient {
     this.#terminalError = reason;
     this.#stopWriteCheck();
     this.#eventListeners.length = 0;
+    this.#extensionUiListeners.length = 0;
+    for (const uiResponse of this.#uiResponses) {
+      uiResponse.reject(reason);
+    }
+    this.#uiResponses.length = 0;
     for (const { request } of this.#queued.values()) {
       request.reject(reason);
     }

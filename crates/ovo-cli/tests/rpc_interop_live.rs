@@ -282,3 +282,73 @@ fn rpc_sessions_round_trip() {
         "resumed leaf untouched"
     );
 }
+
+/// parity: RPC-EXT-UI
+#[test]
+fn extension_ui_interop() {
+    let root = repo_root();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let work_root = temp.path().canonicalize().expect("canonicalize");
+    if !require_node(&root, &work_root) {
+        return;
+    }
+    let summary = run_driver(&root, "extension-ui", &work_root);
+    assert_eq!(summary["ok"], true, "{summary}");
+    assert_eq!(summary["survivingPids"], 0, "{summary}");
+
+    let methods: std::collections::HashSet<&str> = summary["methodsSeen"]
+        .as_array()
+        .expect("methodsSeen")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    for required in [
+        "select",
+        "confirm",
+        "input",
+        "editor",
+        "notify",
+        "setStatus",
+        "setWidget",
+        "setTitle",
+        "set_editor_text",
+    ] {
+        assert!(
+            methods.contains(required),
+            "missing method {required}: {summary}"
+        );
+    }
+    assert_eq!(
+        summary["uniqueIdCount"].as_u64(),
+        summary["methodsSeen"]
+            .as_array()
+            .map(|items| items.len() as u64),
+        "every extension UI request must carry a unique id"
+    );
+
+    let records = summary["records"].as_array().expect("records");
+    assert!(
+        records
+            .iter()
+            .any(|r| r["event"] == "project_trust" && r["confirmed"] == true),
+        "missing trust confirmation: {summary}"
+    );
+    assert!(
+        records.iter().any(|r| {
+            r["event"] == "ui_flow"
+                && r["selected"] == "two"
+                && r["input"] == "typed"
+                && r["edited"] == "edited"
+                && r["cancelled"].is_null()
+        }),
+        "unexpected ui_flow record: {summary}"
+    );
+    assert!(
+        records.iter().any(|r| {
+            r["event"] == "replace_dialogs"
+                && r["first"] == "rev-r0-first"
+                && r["second"] == "rev-r0-second"
+        }),
+        "unexpected replace_dialogs record: {summary}"
+    );
+}

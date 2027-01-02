@@ -2224,6 +2224,22 @@
       }
     },
     {
+      "id": "RPC-EXT-UI",
+      "upstream": [
+        "packages/coding-agent/src/modes/rpc/rpc-mode.ts",
+        "packages/coding-agent/src/modes/rpc/rpc-types.ts",
+        "packages/coding-agent/src/modes/rpc/rpc-client.ts"
+      ],
+      "vectors": [],
+      "rust": ["crates/ovo-rpc/tests/extension_ui.rs", "crates/ovo-cli/tests/rpc_interop_live.rs"],
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
+    },
+    {
       "id": "SDK-JSONL",
       "upstream": ["packages/coding-agent/src/modes/rpc/jsonl.ts"],
       "vectors": ["vectors/sdk/jsonl.json"],

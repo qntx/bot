@@ -42,6 +42,8 @@ fn protocol_types_are_current() {
     for required in [
         "export type RpcCommand =",
         "export type RpcResponse =",
+        "export type RpcExtensionUiRequest =",
+        "export type RpcExtensionUiResponse =",
         "export type RpcSessionState =",
         "export type RpcSlashCommand =",
         "export type RpcTreeNode =",

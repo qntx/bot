@@ -119,7 +119,7 @@ mod tests {
         let (mut client, input) = tokio::io::duplex(32);
         let mut errors = vec![];
         let server = run_rpc_mode(
-            std::future::ready(Startup::Session(runtime, refresh)),
+            |_| std::future::ready(Startup::Session(runtime, refresh)),
             executor,
             tokio::runtime::Handle::current(),
             input,

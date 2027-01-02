@@ -5,6 +5,8 @@ import type {
   JsonSessionEvent,
   ModelThinkingLevel,
   RpcCommand,
+  RpcExtensionUiRequest,
+  RpcExtensionUiResponse,
   RpcResponse,
   RpcSessionState,
   RpcSlashCommand,
@@ -448,5 +450,56 @@ describe("protocol types", () => {
       "threshold",
       "branchSummary",
     ]);
+  });
+
+  /// parity: RPC-EXT-UI
+  test("narrows extension UI request and response unions", () => {
+    const requests: RpcExtensionUiRequest[] = [
+      { type: "extension_ui_request", id: "1", method: "select", title: "Pick", options: ["a"] },
+      {
+        type: "extension_ui_request",
+        id: "2",
+        method: "confirm",
+        title: "Ok",
+        message: "Sure?",
+        timeout: 100,
+      },
+      { type: "extension_ui_request", id: "3", method: "input", title: "In", placeholder: "x" },
+      { type: "extension_ui_request", id: "4", method: "editor", title: "Ed", prefill: "y" },
+      {
+        type: "extension_ui_request",
+        id: "5",
+        method: "notify",
+        message: "Note",
+        notifyType: "info",
+      },
+      { type: "extension_ui_request", id: "6", method: "setStatus", statusKey: "s" },
+      {
+        type: "extension_ui_request",
+        id: "7",
+        method: "setWidget",
+        widgetKey: "w",
+        widgetLines: ["a"],
+        widgetPlacement: "belowEditor",
+      },
+      { type: "extension_ui_request", id: "8", method: "setTitle", title: "T" },
+      { type: "extension_ui_request", id: "9", method: "set_editor_text", text: "draft" },
+    ];
+    expect(new Set(requests.map((req) => req.method)).size).toBe(9);
+
+    const responses: RpcExtensionUiResponse[] = [
+      { type: "extension_ui_response", id: "1", value: "a" },
+      { type: "extension_ui_response", id: "2", confirmed: false },
+      { type: "extension_ui_response", id: "3", cancelled: true },
+    ];
+    expect(responses).toHaveLength(3);
+
+    const badCancelled: RpcExtensionUiResponse = {
+      type: "extension_ui_response",
+      id: "3",
+      // @ts-expect-error -- cancelled must be literal true
+      cancelled: false,
+    };
+    expect(badCancelled.id).toBe("3");
   });
 });

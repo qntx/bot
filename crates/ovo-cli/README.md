@@ -36,9 +36,15 @@ shadowing), `SYSTEM.md`/`APPEND_SYSTEM.md` and the
 and prompt templates (`/name args`), all trust-gated (stricter than pi:
 an untrusted project yields only the agent-dir context file) with a
 4 MiB per-file cap. Compaction is implemented (automatic threshold
-compaction and one overflow/truncation compact-and-retry); extensions,
-packages, themes, slash commands other than template/skill expansion,
-and interactive mode are not implemented yet.
+compaction and one overflow/truncation compact-and-retry).
+`--session-id <id>` opens or creates an exact project-local session id.
+`--fork <path|id>` forks a local or cross-project v3 session into the current
+project. `--name`/`-n <text>` normalizes whitespace and records the initial
+session name. `--no-builtin-tools`/`-nbt` disables the built-in tools while
+keeping contributed extension tools active (`--no-tools` disables all tools).
+Linked Rust extensions register tools, commands, hooks, UI handlers, and CLI
+flags (shown by `--help` without running `session_start`); external dynamic
+extensions, packages, themes, and interactive mode are not implemented yet.
 
 Manage credentials and remote model catalogs with `ovo auth` and
 `ovo update --models`:

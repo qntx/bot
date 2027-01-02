@@ -149,6 +149,10 @@ impl StdoutWriter {
         Ok(())
     }
 
+    pub(crate) fn has_pending(&self) -> bool {
+        matches!(*self.progress.borrow(), Ok(written) if written < self.submitted)
+    }
+
     pub(crate) async fn drain(&mut self) -> Result<(), StdoutWriteError> {
         while self.progress.borrow_and_update().clone()? < self.submitted {
             self.progress
