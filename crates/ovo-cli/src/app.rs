@@ -76,6 +76,7 @@ pub(crate) async fn run() -> ExitCode {
             "sessions" => return crate::sessions::run(rest, &agent, &cwd),
             "import-pi" => return crate::import_pi::run(rest, &agent),
             "update" => return crate::auth::run_update(rest, &agent, &cwd).await,
+            "auth" => return crate::auth::run_auth(rest, &agent, &cwd).await,
             _ => {}
         }
     }

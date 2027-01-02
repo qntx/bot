@@ -1561,6 +1561,22 @@
       }
     },
     {
+      "id": "CLI-AUTH",
+      "upstream": [
+        "packages/coding-agent/src/cli/auth-check.ts",
+        "packages/coding-agent/src/cli/auth-command.ts",
+        "packages/coding-agent/src/cli/credential-print.ts"
+      ],
+      "vectors": [],
+      "rust": ["crates/ovo-cli/tests/auth.rs"],
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
+    },
+    {
       "id": "RPC-FRAMING",
       "upstream": ["packages/coding-agent/src/modes/rpc/jsonl.ts"],
       "vectors": ["vectors/harness/rpc.json"],
@@ -3031,14 +3047,8 @@
     "packages/coding-agent/test/suite/regressions/5868-rpc-unknown-command-id.test.ts": [
       "RPC-RESPONSE"
     ],
-    "packages/coding-agent/test/auth-check.test.ts": {
-      "milestone": "M5",
-      "capability": "CLI-AUTH"
-    },
-    "packages/coding-agent/test/credential-print.test.ts": {
-      "milestone": "M5",
-      "capability": "CLI-AUTH"
-    },
+    "packages/coding-agent/test/auth-check.test.ts": ["CLI-AUTH"],
+    "packages/coding-agent/test/credential-print.test.ts": ["CLI-AUTH"],
     "packages/coding-agent/test/auth-login.test.ts": {
       "milestone": "M5",
       "capability": "CLI-LOGIN"

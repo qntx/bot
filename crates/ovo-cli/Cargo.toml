@@ -87,6 +87,11 @@ name              = "export"
 path              = "tests/export.rs"
 required-features = ["test-faux"]
 
+[[test]]
+name              = "auth"
+path              = "tests/auth.rs"
+required-features = ["test-faux"]
+
 [dev-dependencies]
 tokio    = { workspace = true, features = ["process", "io-util", "time", "macros"] }
 base64   = { workspace = true }

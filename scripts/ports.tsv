@@ -198,6 +198,9 @@ crates/ovo-cli/src/app.rs	packages/tui/src/fuzzy.ts
 crates/ovo-cli/src/args.rs	packages/coding-agent/src/cli/agent-dir-arg.ts
 crates/ovo-cli/src/args.rs	packages/coding-agent/src/cli/args.ts
 crates/ovo-cli/src/args.rs	packages/coding-agent/test/agent-dir-arg.test.ts
+crates/ovo-cli/src/auth.rs	packages/coding-agent/src/cli/auth-check.ts
+crates/ovo-cli/src/auth.rs	packages/coding-agent/src/cli/auth-command.ts
+crates/ovo-cli/src/auth.rs	packages/coding-agent/src/cli/credential-print.ts
 crates/ovo-cli/src/auth.rs	packages/coding-agent/src/package-manager-cli.ts
 crates/ovo-cli/src/help.rs	packages/coding-agent/src/cli/args.ts
 crates/ovo-cli/src/input.rs	packages/coding-agent/src/cli/file-processor.ts

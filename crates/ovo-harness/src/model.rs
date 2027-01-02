@@ -578,6 +578,27 @@ fn build_fallback_model(anchor: &Model, provider_models: &[Model], model_id: &st
     model
 }
 
+/// Resolve one model reference within a single provider using strict thinking
+/// suffix parsing and fuzzy matching (`credential-print.ts`).
+#[must_use]
+pub fn resolve_model_reference_for_provider(
+    models: &[Model],
+    provider: &str,
+    pattern: &str,
+) -> Option<Model> {
+    match resolve_reference_mode(
+        pattern,
+        Some(provider),
+        models,
+        &|_| true,
+        SuffixMode::Strict,
+        true,
+    ) {
+        ReferenceResult::Resolved { model, .. } => Some(model),
+        ReferenceResult::Ambiguous { .. } | ReferenceResult::NotFound { .. } => None,
+    }
+}
+
 /// Resolve `--provider`/`--model` exactly as `resolveCliModel`. The function
 /// is async because ovo auth state is resolved asynchronously.
 ///

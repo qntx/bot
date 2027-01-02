@@ -96,6 +96,242 @@ fn validate_selection(selection: &crate::ModelSelection) -> Result<(), HostError
     Ok(())
 }
 
+/// Mode controlling which host side effects [`build_auth_models`] may perform.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AuthPurpose {
+    /// `ovo auth check --no-refresh`: read-only snapshot, in-memory catalog,
+    /// zero file creation, zero locks, and zero `!command` execution.
+    CheckReadOnly,
+    /// `ovo auth check`: writable auth store for OAuth refresh, in-memory catalog.
+    CheckRefresh,
+    /// `ovo auth print-api-key` / `print-bearer-token`: writable auth store and
+    /// offline-restored catalog store.
+    Print,
+    /// `ovo auth login` / `logout`: writable auth store, offline-restored catalog
+    /// store, and remote catalog wrappers for post-login single-provider refresh.
+    LoginLogout,
+}
+
+/// Model registry and credential store assembled for `ovo auth` commands.
+pub struct AuthModels {
+    /// Configured model registry.
+    pub models: Arc<ovo_ai::models::Models>,
+    /// Underlying credential store matching the requested [`AuthPurpose`].
+    pub credentials: Arc<dyn ovo_ai::auth::store::CredentialStore>,
+    /// Error encountered while loading `models.json`, if any.
+    pub models_error: Option<String>,
+}
+
+impl std::fmt::Debug for AuthModels {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AuthModels")
+            .field("models_error", &self.models_error)
+            .finish_non_exhaustive()
+    }
+}
+
+struct NoopCommandRunner;
+
+impl ovo_ai::auth::config_value::CommandRunner for NoopCommandRunner {
+    fn run(
+        &self,
+        _command: &str,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Option<String>> + Send + '_>> {
+        Box::pin(async { None })
+    }
+}
+
+struct AuthOnlyChatApi;
+
+impl ovo_ai::provider::ChatApi for AuthOnlyChatApi {
+    fn stream(
+        &self,
+        model: &Model,
+        _context: ovo_ai::transcript::TranscriptContext,
+        _options: ovo_ai::options::StreamOptions,
+    ) -> ovo_ai::stream::AssistantStream {
+        let base = ovo_ai::types::message::AssistantMessage::empty(model, 0);
+        ovo_ai::stream::AssistantStream::failed(base, "Auth-only model registry cannot stream")
+    }
+
+    fn stream_simple(
+        &self,
+        model: &Model,
+        context: ovo_ai::transcript::TranscriptContext,
+        _options: ovo_ai::options::SimpleStreamOptions,
+    ) -> ovo_ai::stream::AssistantStream {
+        self.stream(model, context, ovo_ai::options::StreamOptions::default())
+    }
+}
+
+fn auth_only_apis() -> std::collections::BTreeMap<String, Arc<dyn ovo_ai::provider::ChatApi>> {
+    let api: Arc<dyn ovo_ai::provider::ChatApi> = Arc::new(AuthOnlyChatApi);
+    [
+        "anthropic-messages",
+        "azure-openai-responses",
+        "bedrock-converse-stream",
+        "google-generative-ai",
+        "google-interactions",
+        "google-vertex",
+        "mistral-conversations",
+        "openai-codex-responses",
+        "openai-completions",
+        "openai-responses",
+        "pi-messages",
+    ]
+    .into_iter()
+    .map(|name| (name.to_owned(), Arc::clone(&api)))
+    .collect()
+}
+
+fn build_http_client(
+    startup_settings: &ovo_config::SettingsManager,
+) -> Result<Arc<ovo_ai::http::client::HttpClient>, HostError> {
+    let mut http_config = ovo_ai::http::client::HttpClientConfig::default();
+    if let Some(proxy) = startup_settings.http_proxy() {
+        let process_env = process_proxy_env();
+        http_config.env = Some(proxy_env_snapshot(proxy.trim(), &process_env)?);
+    }
+    if let Ok(idle) = startup_settings.http_idle_timeout_ms() {
+        http_config.idle_timeout = if idle == 0.0 {
+            None
+        } else {
+            Some(std::time::Duration::from_millis(
+                ovo_config::settings::json_number_as_u64(idle),
+            ))
+        };
+    }
+    Ok(Arc::new(ovo_ai::http::client::HttpClient::new(http_config)))
+}
+
+fn register_models_json_radius(
+    models: &ovo_ai::models::Models,
+    load: &ovo_config::models::ModelsLoad,
+    http: &Arc<ovo_ai::http::client::HttpClient>,
+    env: &Arc<dyn ovo_ai::auth::env::Env>,
+) -> Result<(), HostError> {
+    if load.error.is_some() {
+        return Ok(());
+    }
+    for provider_id in load.config.providers() {
+        let Some(config) = load.config.provider(provider_id) else {
+            continue;
+        };
+        if config.oauth() != Some("radius") {
+            continue;
+        }
+        let Some(base_url) = config.base_url().filter(|url| !url.trim().is_empty()) else {
+            continue;
+        };
+        let trimmed = base_url.trim_end_matches('/');
+        let gateway = trimmed.strip_suffix("/v1").unwrap_or(trimmed).to_owned();
+        let mut radius_opts = ovo_ai::providers::RadiusOptions::default();
+        radius_opts.id = Some(provider_id.to_owned());
+        radius_opts.name = Some(config.name().unwrap_or(provider_id).to_owned());
+        radius_opts.gateway = Some(gateway);
+        models.set_provider(ovo_ai::providers::radius(http, env, radius_opts)?);
+    }
+    Ok(())
+}
+
+async fn restore_offline_catalogs(models: &ovo_ai::models::Models, early: &mut Vec<Diagnostic>) {
+    let mut refresh = ovo_ai::models::ModelsRefreshOptions::default();
+    refresh.allow_network = Some(false);
+    let restore = models.refresh(refresh).await;
+    let mut failed = restore.errors.into_iter().collect::<Vec<_>>();
+    failed.sort_by(|left, right| left.0.cmp(&right.0));
+    for (provider, error) in failed {
+        early.push(Diagnostic::warning(format!(
+            "Model catalog restore failed for {provider}: {error}"
+        )));
+    }
+}
+
+/// Build the model registry and credential store for `ovo auth` subcommands.
+///
+/// Loads global settings only (never untrusted project settings). Under
+/// [`AuthPurpose::CheckReadOnly`] and [`AuthPurpose::LoginLogout`] this never
+/// eagerly creates `auth.json` or lockfiles.
+///
+/// # Errors
+/// Returns [`HostError`] if proxy configuration or provider assembly fails.
+pub async fn build_auth_models(
+    purpose: AuthPurpose,
+    agent_dir: &ovo_config::AgentDir,
+    working_dir: &Path,
+    catalog_base_url: Option<String>,
+) -> Result<AuthModels, HostError> {
+    let mut options = HostOptions::new(
+        working_dir.to_path_buf(),
+        agent_dir.clone(),
+        Arc::new(ovo_session::SystemSources),
+    );
+    options.catalog_base_url = catalog_base_url;
+    let settings = ovo_config::SettingsManager::load(agent_dir, working_dir, false);
+    let http = build_http_client(&settings)?;
+    let env: Arc<dyn ovo_ai::auth::env::Env> = Arc::new(ovo_ai::auth::env::ProcessEnv);
+    let runner: Arc<dyn ovo_ai::auth::config_value::CommandRunner> = match purpose {
+        AuthPurpose::CheckReadOnly => Arc::new(NoopCommandRunner),
+        AuthPurpose::CheckRefresh | AuthPurpose::Print | AuthPurpose::LoginLogout => {
+            Arc::<ovo_ai::auth::resolve::ProcessCommandRunner>::clone(&options.command_runner)
+        }
+    };
+    let cache = Arc::new(ovo_ai::auth::config_value::CommandCache::default());
+    let auth_store = Arc::new(ovo_config::AuthStore::new(&agent_dir.auth_path()));
+    let credentials: Arc<dyn ovo_ai::auth::store::CredentialStore> = match purpose {
+        AuthPurpose::CheckReadOnly => {
+            Arc::new(ovo_harness::credentials::ReadOnlyAuthStoreCredentials::new(
+                auth_store,
+                Arc::clone(&env),
+            ))
+        }
+        AuthPurpose::CheckRefresh | AuthPurpose::Print | AuthPurpose::LoginLogout => {
+            Arc::new(ovo_harness::credentials::AuthStoreCredentials::new(
+                auth_store,
+                Arc::clone(&env),
+                Arc::clone(&runner),
+                Arc::clone(&cache),
+            ))
+        }
+    };
+    let mut create = CreateModelsOptions::default();
+    create.env = Some(Arc::clone(&env));
+    create.file_exists = Some(Arc::new(ovo_ai::auth::file_exists::ProcessFileExists));
+    create.file_read = Some(Arc::new(ovo_ai::auth::file_exists::ProcessFileExists));
+    create.credentials = Some(Arc::clone(&credentials));
+    create.models_store = Some(match purpose {
+        AuthPurpose::CheckReadOnly | AuthPurpose::CheckRefresh => {
+            Arc::new(ovo_ai::models::InMemoryModelsStore::default())
+        }
+        AuthPurpose::Print | AuthPurpose::LoginLogout => {
+            Arc::new(ovo_harness::providers::FileModelsStore::new(
+                ovo_config::CatalogStore::new(&agent_dir.models_store_path()),
+            ))
+        }
+    });
+    let models = ovo_ai::providers::builtin_models(create, &http)?;
+    if matches!(purpose, AuthPurpose::LoginLogout) {
+        wrap_remote_catalogs(&models, &http, &options);
+    }
+    let load = ovo_config::ModelsConfig::load(&agent_dir.models_path());
+    let models_error = load.error.as_ref().map(ToString::to_string);
+    register_models_json_radius(&models, &load, &http, &env)?;
+    let apis = auth_only_apis();
+    let _diagnostics =
+        ovo_harness::providers::compose_providers(&models, &load, &runner, &cache, &apis);
+    if matches!(purpose, AuthPurpose::Print | AuthPurpose::LoginLogout) {
+        let mut ignored = Vec::new();
+        restore_offline_catalogs(&models, &mut ignored).await;
+    }
+    Ok(AuthModels {
+        models,
+        credentials,
+        models_error,
+    })
+}
+
 /// Build the model registry from the built-in providers over the auth.json
 /// credential chain (runtime overrides → auth.json → models.json → env),
 /// compose every models.json provider, plus host-registered providers.
@@ -113,21 +349,7 @@ async fn build_models(
     ),
     HostError,
 > {
-    let mut http_config = ovo_ai::http::client::HttpClientConfig::default();
-    if let Some(proxy) = startup_settings.http_proxy() {
-        let process_env = process_proxy_env();
-        http_config.env = Some(proxy_env_snapshot(proxy.trim(), &process_env)?);
-    }
-    if let Ok(idle) = startup_settings.http_idle_timeout_ms() {
-        http_config.idle_timeout = if idle == 0.0 {
-            None
-        } else {
-            Some(std::time::Duration::from_millis(
-                ovo_config::settings::json_number_as_u64(idle),
-            ))
-        };
-    }
-    let http = Arc::new(ovo_ai::http::client::HttpClient::new(http_config));
+    let http = build_http_client(startup_settings)?;
     let env: Arc<dyn ovo_ai::auth::env::Env> = Arc::new(ovo_ai::auth::env::ProcessEnv);
     let runner: Arc<dyn ovo_ai::auth::config_value::CommandRunner> =
         Arc::<ovo_ai::auth::resolve::ProcessCommandRunner>::clone(&options.command_runner);
@@ -172,26 +394,7 @@ async fn build_models(
     }
 
     let load = ovo_config::ModelsConfig::load(&options.agent_dir.models_path());
-    if load.error.is_none() {
-        for provider_id in load.config.providers() {
-            let Some(config) = load.config.provider(provider_id) else {
-                continue;
-            };
-            if config.oauth() != Some("radius") {
-                continue;
-            }
-            let Some(base_url) = config.base_url().filter(|url| !url.trim().is_empty()) else {
-                continue;
-            };
-            let trimmed = base_url.trim_end_matches('/');
-            let gateway = trimmed.strip_suffix("/v1").unwrap_or(trimmed).to_owned();
-            let mut radius_opts = ovo_ai::providers::RadiusOptions::default();
-            radius_opts.id = Some(provider_id.to_owned());
-            radius_opts.name = Some(config.name().unwrap_or(provider_id).to_owned());
-            radius_opts.gateway = Some(gateway);
-            models.set_provider(ovo_ai::providers::radius(&http, &env, radius_opts)?);
-        }
-    }
+    register_models_json_radius(&models, &load, &http, &env)?;
     for diagnostic in ovo_harness::providers::compose_providers(
         &models,
         &load,
@@ -202,16 +405,7 @@ async fn build_models(
         diagnostics.push(diagnostic);
     }
 
-    let mut refresh = ovo_ai::models::ModelsRefreshOptions::default();
-    refresh.allow_network = Some(false);
-    let restore = models.refresh(refresh).await;
-    let mut failed = restore.errors.into_iter().collect::<Vec<_>>();
-    failed.sort_by(|left, right| left.0.cmp(&right.0));
-    for (provider, error) in failed {
-        early.push(Diagnostic::warning(format!(
-            "Model catalog restore failed for {provider}: {error}"
-        )));
-    }
+    restore_offline_catalogs(&models, early).await;
 
     Ok((models, runtime_credentials))
 }
