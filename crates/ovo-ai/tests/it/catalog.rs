@@ -105,7 +105,7 @@ mod remote {
     use ovo_ai::auth::types::{ApiKeyCredential, Credential};
     use ovo_ai::catalog::{
         REMOTE_CATALOG_REFRESH_INTERVAL_MS, RemoteCatalogOptions, generated_at_ms, openrouter_cost,
-        personalize_openrouter_catalog, with_remote_catalog,
+        personalize_openrouter_catalog, with_personalized_catalog, with_remote_catalog,
     };
     use ovo_ai::http::client::{DEFAULT_GET_MAX_BYTES, HttpClient, HttpClientConfig};
     use ovo_ai::models::{
@@ -459,11 +459,103 @@ mod remote {
         );
     }
 
+    async fn verify_catalog_url_redaction() {
+        let marker = format!("cat-url-marker-{}", std::process::id());
+        let bad_url = format!("https://acct:{marker}@pi.dev:99999");
+        let http = Arc::new(HttpClient::new(HttpClientConfig::default()));
+
+        let mut remote_opts = RemoteCatalogOptions::default();
+        remote_opts.base_url = Some(bad_url.clone());
+        let opts_dbg = format!("{remote_opts:?}");
+        assert!(
+            !opts_dbg.contains(&marker),
+            "RemoteCatalogOptions Debug leaked URL credential: {opts_dbg}"
+        );
+
+        let base: Arc<dyn Provider> =
+            Arc::new(openai(&http).unwrap_or_else(|e| panic!("openai: {e}")));
+        let wrapped = with_remote_catalog(base, &http, remote_opts);
+
+        let mut m_opts = CreateModelsOptions::default();
+        m_opts.env = Some(Arc::new(MapEnv::new([
+            (String::from("OPENAI_API_KEY"), String::from("k")),
+            (String::from("OPENROUTER_API_KEY"), String::from("k")),
+        ])));
+        let models = create_models(m_opts);
+        models.set_provider(wrapped);
+
+        let mut or_opts = RemoteCatalogOptions::default();
+        or_opts.base_url = Some(bad_url);
+        let or_base: Arc<dyn Provider> =
+            Arc::new(openrouter(&http).unwrap_or_else(|e| panic!("openrouter: {e}")));
+        let or_wrapped = with_personalized_catalog(or_base, &http, or_opts);
+        models.set_provider(or_wrapped);
+
+        let res = models.refresh(ModelsRefreshOptions::default()).await;
+        for id in ["openai", "openrouter"] {
+            let msg = res.errors.get(id).map_or_default(ToString::to_string);
+            assert!(
+                !msg.is_empty() && !msg.contains(&marker),
+                "{id} catalog URL error leaked credential: {msg}"
+            );
+        }
+    }
+
+    async fn verify_offline_remote_skips_credential_read() {
+        use ovo_ai::auth::store::CredentialStore;
+        use ovo_ai::auth::types::{AuthError, CredentialInfo};
+        use ovo_ai::models_error::ModelsErrorCode;
+        use ovo_ai::provider::BoxFuture;
+
+        struct RejectReadCredStore;
+        impl CredentialStore for RejectReadCredStore {
+            fn read<'a>(
+                &'a self,
+                provider_id: &'a str,
+            ) -> BoxFuture<'a, Result<Option<Credential>, AuthError>> {
+                let message = format!("unexpected credential read for {provider_id}");
+                Box::pin(async move { Err(AuthError::models(ModelsErrorCode::Auth, message)) })
+            }
+            fn list(&self) -> BoxFuture<'_, Result<Vec<CredentialInfo>, AuthError>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+            fn mutate<'a>(
+                &'a self,
+                _provider_id: &'a str,
+                _update: ovo_ai::auth::store::CredentialMutation,
+            ) -> BoxFuture<'a, Result<Option<Credential>, AuthError>> {
+                Box::pin(async { Ok(None) })
+            }
+            fn delete<'a>(&'a self, _provider_id: &'a str) -> BoxFuture<'a, Result<(), AuthError>> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        let http = Arc::new(HttpClient::new(HttpClientConfig::default()));
+        let base: Arc<dyn Provider> =
+            Arc::new(openai(&http).unwrap_or_else(|e| panic!("openai: {e}")));
+        let wrapped = with_remote_catalog(base, &http, RemoteCatalogOptions::default());
+        let mut opts = CreateModelsOptions::default();
+        opts.credentials = Some(Arc::new(RejectReadCredStore));
+        let models = create_models(opts);
+        models.set_provider(wrapped);
+        let mut refresh = ModelsRefreshOptions::default();
+        refresh.allow_network = Some(false);
+        let res = models.refresh(refresh).await;
+        assert!(
+            res.errors.is_empty(),
+            "offline remote catalog restore must not read credentials: {:?}",
+            res.errors
+        );
+    }
+
     /// parity: AI-CATALOG-REMOTE
     #[tokio::test]
     async fn catalog_refresh() {
         verify_overlay_throttle_and_304().await;
         verify_stale_and_unsafe_preserve_store().await;
         verify_openrouter_cost_and_personalize().await;
+        verify_catalog_url_redaction().await;
+        verify_offline_remote_skips_credential_read().await;
     }
 }

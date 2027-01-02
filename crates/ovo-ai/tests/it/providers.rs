@@ -4576,6 +4576,7 @@ fn builtin_models_registers_every_provider() {
             "qwen-token-plan-cn",
             "qwen-token-plan-individual",
             "qwen-token-plan-individual-cn",
+            "radius",
             "together",
             "vercel-ai-gateway",
             "xai",
@@ -6394,6 +6395,8 @@ async fn verify_radius_failures_redact_and_reject_unsafe_inputs() {
         "not json".to_owned(),
         json!({ "models": [] }).to_string(),
         json!({ "baseUrl": "file:///etc/passwd", "models": [] }).to_string(),
+        json!({ "baseUrl": "http://evil.example.invalid/v1", "models": [radius_chat_json("rad-chat")] }).to_string(),
+        json!({ "baseUrl": "https://acct:secret@example.invalid/v1", "models": [radius_chat_json("rad-chat")] }).to_string(),
         json!({ "baseUrl": bad_server.uri(), "models": "nope" }).to_string(),
         json!({
             "baseUrl": bad_server.uri(),
@@ -6429,11 +6432,9 @@ async fn verify_radius_failures_redact_and_reject_unsafe_inputs() {
             .respond_with(ResponseTemplate::new(200).set_body_string(body))
             .mount(&srv)
             .await;
-        let bad_models = radius_models_with_store(
-            &srv.uri(),
-            Some(&marker),
-            Arc::new(ovo_ai::models::InMemoryModelsStore::new()),
-        );
+        let store = Arc::new(ovo_ai::models::InMemoryModelsStore::new());
+        let store_check = Arc::clone(&store);
+        let bad_models = radius_models_with_store(&srv.uri(), Some(&marker), store);
         let bad_res = bad_models
             .refresh(ovo_ai::models::ModelsRefreshOptions::default())
             .await;
@@ -6443,7 +6444,19 @@ async fn verify_radius_failures_redact_and_reject_unsafe_inputs() {
             .map_or_default(ToString::to_string);
         assert!(
             !bad_err.is_empty() && !bad_err.contains(&marker),
-            "malformed/credential-header config rejected without secret echo: {bad_err}"
+            "malformed/unsafe/credential-header config rejected without secret echo: {bad_err}"
+        );
+        assert!(
+            bad_models.get_model("radius", "rad-chat").is_none(),
+            "rejected config must not publish rad-chat"
+        );
+        assert!(
+            ovo_ai::models::ModelsStore::read(store_check.as_ref(), "radius", None)
+                .await
+                .ok()
+                .flatten()
+                .is_none(),
+            "rejected config must not persist to store"
         );
     }
 
@@ -6464,6 +6477,176 @@ async fn verify_radius_failures_redact_and_reject_unsafe_inputs() {
     );
 }
 
+async fn verify_radius_unsafe_offline_restore() {
+    let marker = format!("rad-off-{}", std::process::id());
+    // Legacy OAuth `gatewayConfig` and stored Radius models must reject
+    // non-loopback cleartext or userinfo `baseUrl` values on offline restore.
+    let legacy_store = Arc::new(ovo_ai::models::InMemoryModelsStore::new());
+    let legacy_cred: Arc<dyn CredentialStore> = Arc::new(InMemoryCredentialStore::new());
+    let mut legacy_extra = Map::new();
+    legacy_extra.insert(
+        String::from("gatewayConfig"),
+        radius_config_body("http://evil.example.invalid/v1", &["rad-legacy-evil"]),
+    );
+    let legacy_marker = marker.clone();
+    legacy_cred
+        .modify(
+            "radius",
+            Box::new(move |_| {
+                Box::pin(async move {
+                    Ok(Some(Credential::OAuth(OAuthCredential {
+                        access: secrecy::SecretString::from(legacy_marker),
+                        refresh: secrecy::SecretString::from("unused"),
+                        expires: f64::MAX,
+                        extra: legacy_extra,
+                        key_order: vec![],
+                    })))
+                })
+            }),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("legacy cred: {e}"));
+    let mut legacy_opts = CreateModelsOptions::default();
+    legacy_opts.credentials = Some(legacy_cred);
+    let legacy_store_check = Arc::clone(&legacy_store);
+    legacy_opts.models_store = Some(legacy_store);
+    let legacy_models = ovo_ai::models::create_models(legacy_opts);
+    let mut legacy_rad_opts = ovo_ai::providers::RadiusOptions::default();
+    legacy_rad_opts.gateway = Some(String::from("https://private.radius.invalid"));
+    legacy_models.set_provider(
+        ovo_ai::providers::radius(&http(), &empty_env(), legacy_rad_opts)
+            .unwrap_or_else(|e| panic!("radius: {e}")),
+    );
+    let mut offline_opts = ovo_ai::models::ModelsRefreshOptions::default();
+    offline_opts.allow_network = Some(false);
+    let _ = legacy_models.refresh(offline_opts).await;
+    assert!(
+        legacy_models
+            .get_model("radius", "rad-legacy-evil")
+            .is_none(),
+        "cleartext legacy gatewayConfig must not be imported"
+    );
+    assert!(
+        ovo_ai::models::ModelsStore::read(legacy_store_check.as_ref(), "radius", None)
+            .await
+            .ok()
+            .flatten()
+            .is_none(),
+        "cleartext legacy gatewayConfig must not be persisted"
+    );
+
+    let poisoned_model: ovo_ai::types::model::AnyModel = serde_json::from_value(json!({
+        "id": "rad-poisoned-http",
+        "name": "Poisoned",
+        "api": "pi-messages",
+        "provider": "radius",
+        "baseUrl": "http://evil.example.invalid/v1",
+        "reasoning": false,
+        "input": ["text"],
+        "cost": { "input": 1, "output": 2, "cacheRead": 0, "cacheWrite": 0 },
+        "contextWindow": 128_000,
+        "maxTokens": 8_192
+    }))
+    .unwrap_or_else(|e| panic!("poisoned model: {e}"));
+    let poisoned_store = Arc::new(ovo_ai::models::InMemoryModelsStore::new());
+    ovo_ai::models::ModelsStore::write(
+        poisoned_store.as_ref(),
+        "radius",
+        &ovo_ai::types::model::ModelsStoreEntry {
+            models: vec![poisoned_model],
+            checked_at: Some(1_700_000_000_000),
+            last_modified: None,
+            etag: None,
+        },
+        None,
+    )
+    .await
+    .unwrap_or_else(|e| panic!("write poisoned: {e}"));
+    let mut restore_opts = CreateModelsOptions::default();
+    let poisoned_store_dyn: Arc<dyn ovo_ai::models::ModelsStore> = poisoned_store;
+    restore_opts.models_store = Some(poisoned_store_dyn);
+    let restore_models = ovo_ai::models::create_models(restore_opts);
+    let mut restore_rad_opts = ovo_ai::providers::RadiusOptions::default();
+    restore_rad_opts.gateway = Some(String::from("https://private.radius.invalid"));
+    restore_models.set_provider(
+        ovo_ai::providers::radius(&http(), &empty_env(), restore_rad_opts)
+            .unwrap_or_else(|e| panic!("radius: {e}")),
+    );
+    let mut restore_offline = ovo_ai::models::ModelsRefreshOptions::default();
+    restore_offline.allow_network = Some(false);
+    let _ = restore_models.refresh(restore_offline).await;
+    assert!(
+        restore_models
+            .get_model("radius", "rad-poisoned-http")
+            .is_none(),
+        "poisoned cleartext stored Radius model must be dropped on restore"
+    );
+}
+
+async fn verify_radius_gateway_url_redaction() {
+    let marker = format!("rad-key-{}", std::process::id());
+    // Gateway URLs with userinfo or query credentials must be rejected before
+    // I/O and redacted in Debug output and ModelsError messages.
+    let url_marker = format!("rad-url-marker-{}", std::process::id());
+    let query_marker = format!("rad-query-marker-{}", std::process::id());
+    let no_hit = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(&no_hit)
+        .await;
+    let addr = no_hit.address();
+    for (gw, secret, expect_zero_hits) in [
+        (
+            format!("https://acct:{url_marker}@{addr}/v1"),
+            url_marker.as_str(),
+            true,
+        ),
+        (
+            format!("https://127.0.0.1:1/v1?token={query_marker}"),
+            query_marker.as_str(),
+            false,
+        ),
+        (
+            format!("https://acct:{url_marker}@host:99999/v1"),
+            url_marker.as_str(),
+            false,
+        ),
+    ] {
+        let mut rad_opts = ovo_ai::providers::RadiusOptions::default();
+        rad_opts.gateway = Some(gw.clone());
+        let opts_dbg = format!("{rad_opts:?}");
+        assert!(
+            !opts_dbg.contains(secret),
+            "RadiusOptions Debug leaked URL credential: {opts_dbg}"
+        );
+        let provider = ovo_ai::providers::radius(&http(), &empty_env(), rad_opts)
+            .unwrap_or_else(|e| panic!("radius: {e}"));
+        let mut m_opts = CreateModelsOptions::default();
+        m_opts.env = Some(Arc::new(MapEnv::new([(
+            String::from("RADIUS_API_KEY"),
+            marker.clone(),
+        )])));
+        let m = ovo_ai::models::create_models(m_opts);
+        m.set_provider(provider);
+        let r = m
+            .refresh(ovo_ai::models::ModelsRefreshOptions::default())
+            .await;
+        let msg = r.errors.get("radius").map_or_default(ToString::to_string);
+        assert!(!msg.is_empty(), "unsafe/failing gateway must report error");
+        assert!(
+            !msg.contains(secret),
+            "Radius gateway error leaked URL credential: {msg}"
+        );
+        if expect_zero_hits {
+            assert_eq!(
+                no_hit.received_requests().await.unwrap_or_default().len(),
+                0,
+                "gateway URL with userinfo must not perform network I/O"
+            );
+        }
+    }
+}
+
 /// parity: AI-PROVIDER-DYNAMIC
 #[tokio::test]
 async fn radius_catalog() {
@@ -6472,6 +6655,8 @@ async fn radius_catalog() {
     verify_radius_generation_monotonic().await;
     verify_get_bounded_redirect_limit_and_timeout().await;
     verify_radius_failures_redact_and_reject_unsafe_inputs().await;
+    verify_radius_unsafe_offline_restore().await;
+    verify_radius_gateway_url_redaction().await;
 }
 
 #[tokio::test]

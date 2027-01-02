@@ -1,5 +1,5 @@
-// Ported from earendil-works/pi packages/ai/src/providers/radius.ts (MIT).
 // Ported from earendil-works/pi packages/ai/src/providers/radius-config.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/radius.ts (MIT).
 //! Radius gateway provider with a persisted, dynamically refreshed catalog.
 
 use std::sync::{Arc, Mutex};
@@ -14,6 +14,7 @@ use crate::auth::redact::CredentialRedactor;
 use crate::auth::resolve::ApiKeyAuth;
 use crate::auth::types::Credential;
 use crate::http::client::{BoundedGetError, BoundedGetPolicy, HttpClient};
+use crate::http::url::redact_url_for_diagnostics;
 use crate::models_error::{ModelsError, ModelsErrorCode};
 use crate::options::{SimpleStreamOptions, StreamOptions};
 use crate::provider::{
@@ -30,7 +31,7 @@ pub const DEFAULT_RADIUS_GATEWAY: &str = "https://radius.pi.dev";
 const MAX_ERROR_PREVIEW_CHARS: usize = 512;
 
 /// Construction options for [`radius`].
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct RadiusOptions {
     /// Registered provider id (default: `"radius"`).
@@ -39,6 +40,17 @@ pub struct RadiusOptions {
     pub name: Option<String>,
     /// Gateway origin URL (default: [`DEFAULT_RADIUS_GATEWAY`]).
     pub gateway: Option<String>,
+}
+
+impl std::fmt::Debug for RadiusOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let safe_gateway = self.gateway.as_deref().map(redact_url_for_diagnostics);
+        f.debug_struct("RadiusOptions")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("gateway", &safe_gateway)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Normalize a Radius gateway URL: prepend `https://` if no `http(s)://`
@@ -134,9 +146,10 @@ struct RadiusProvider {
 
 impl std::fmt::Debug for RadiusProvider {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let safe_gateway = redact_url_for_diagnostics(&self.gateway);
         f.debug_struct("RadiusProvider")
             .field("id", &self.id)
-            .field("gateway", &self.gateway)
+            .field("gateway", &safe_gateway)
             .finish_non_exhaustive()
     }
 }
@@ -246,16 +259,21 @@ impl RadiusProvider {
         api_key: Option<&str>,
         signal: &tokio_util::sync::CancellationToken,
     ) -> Result<Option<Vec<AnyModel>>, ModelsError> {
+        let safe_gateway = redact_url_for_diagnostics(&self.gateway);
         let base = url::Url::parse(&self.gateway).map_err(|_| {
-            Self::model_source_error(format!("Invalid Radius gateway URL: {}", self.gateway))
+            Self::model_source_error(format!("Invalid Radius gateway URL: {safe_gateway}"))
         })?;
+        if !base.username().is_empty() || base.password().is_some() {
+            return Err(Self::model_source_error(format!(
+                "Refusing unsafe Radius gateway URL: {safe_gateway}"
+            )));
+        }
         let url = base.join("/v1/config").map_err(|_| {
-            Self::model_source_error(format!("Invalid Radius gateway URL: {}", self.gateway))
+            Self::model_source_error(format!("Invalid Radius gateway URL: {safe_gateway}"))
         })?;
         if api_key.is_some() && !is_secure_or_loopback(&url) {
             return Err(Self::model_source_error(format!(
-                "Refusing to send Radius credential over non-https gateway: {}",
-                self.gateway
+                "Refusing to send Radius credential over non-https gateway: {safe_gateway}"
             )));
         }
         let mut headers = vec![("accept", "application/json")];
@@ -273,8 +291,7 @@ impl RadiusProvider {
             Err(BoundedGetError::Aborted) => return Ok(None),
             Err(error) => {
                 return Err(Self::model_source_error(format!(
-                    "Could not load Radius config from {}: {error}",
-                    self.gateway
+                    "Could not load Radius config from {safe_gateway}: {error}"
                 )));
             }
         };
@@ -283,17 +300,17 @@ impl RadiusProvider {
             redactor.redact_field(&mut text);
             let preview = truncate_preview(&text);
             return Err(Self::model_source_error(format!(
-                "Could not load Radius config from {}: {}: {preview}",
-                self.gateway, response.status
+                "Could not load Radius config from {safe_gateway}: {}: {preview}",
+                response.status
             )));
         }
         let text = std::str::from_utf8(&response.body).map_err(|_| {
-            Self::model_source_error(format!("Invalid Radius config from {}", self.gateway))
+            Self::model_source_error(format!("Invalid Radius config from {safe_gateway}"))
         })?;
         let raw: Value = crate::json::from_str(text).map_err(|_| {
-            Self::model_source_error(format!("Invalid Radius config from {}", self.gateway))
+            Self::model_source_error(format!("Invalid Radius config from {safe_gateway}"))
         })?;
-        let models = parse_gateway_config(&self.id, &self.gateway, &raw).map_err(|error| {
+        let models = parse_gateway_config(&self.id, &safe_gateway, &raw).map_err(|error| {
             let mut message = error.to_string();
             redactor.redact_field(&mut message);
             Self::model_source_error(message)
@@ -318,12 +335,21 @@ fn store_entry(models: Vec<AnyModel>) -> ModelsStoreEntry {
     }
 }
 
+fn model_base_url(model: &AnyModel) -> &str {
+    match model {
+        AnyModel::Chat(m) => m.base_url.as_str(),
+        AnyModel::Image(m) => m.base_url.as_str(),
+        AnyModel::Classifier(m) => m.base_url.as_str(),
+    }
+}
+
 fn is_restorable_model(model: &AnyModel, provider_id: &str) -> bool {
     model_ids(model).0 == provider_id
         && matches!(
             model_type(model),
             ModelType::Chat | ModelType::Classifier | ModelType::Image
         )
+        && is_safe_http_base_url(model_base_url(model))
 }
 
 impl RadiusProvider {
@@ -515,12 +541,19 @@ fn decode_entry(
     })
 }
 
+fn is_safe_http_base_url(value: &str) -> bool {
+    !value.is_empty()
+        && url::Url::parse(value).is_ok_and(|parsed| {
+            is_secure_or_loopback(&parsed)
+                && parsed.username().is_empty()
+                && parsed.password().is_none()
+        })
+}
+
 fn valid_http_base_url(obj: &Map<String, Value>) -> Option<&str> {
-    obj.get("baseUrl").and_then(Value::as_str).filter(|value| {
-        !value.is_empty()
-            && url::Url::parse(value)
-                .is_ok_and(|parsed| matches!(parsed.scheme(), "http" | "https"))
-    })
+    obj.get("baseUrl")
+        .and_then(Value::as_str)
+        .filter(|value| is_safe_http_base_url(value))
 }
 
 fn parse_gateway_chat_only(provider_id: &str, raw: &Value) -> Result<Vec<AnyModel>, ModelsError> {
@@ -607,4 +640,34 @@ fn parse_gateway_config(
         )?);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::env::MapEnv;
+    use crate::http::client::HttpClientConfig;
+
+    #[test]
+    fn radius_provider_debug_redacts_url() {
+        let http = Arc::new(HttpClient::new(HttpClientConfig::default()));
+        let env: Arc<dyn Env> = Arc::new(MapEnv::new([]));
+        let provider = RadiusProvider {
+            id: String::from("radius"),
+            name: String::from("Radius"),
+            gateway: String::from("https://acct:rad-url-marker@127.0.0.1:1/v1?token=rad-q"),
+            auth: ProviderAuth {
+                api_key: None,
+                oauth: None,
+            },
+            http: Arc::clone(&http),
+            streams: PiMessagesApi::new(http, env),
+            catalog: Arc::new(Mutex::new(RadiusCatalog::new(Vec::new()))),
+        };
+        let debug = format!("{provider:?}");
+        assert!(
+            !debug.contains("rad-url-marker") && !debug.contains("rad-q"),
+            "RadiusProvider Debug leaked URL credential: {debug}"
+        );
+    }
 }

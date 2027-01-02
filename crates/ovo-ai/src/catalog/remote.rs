@@ -16,6 +16,7 @@ use crate::auth::is_credential_header;
 use crate::auth::resolve::AuthClock;
 use crate::http::client::{BoundedGetError, BoundedGetPolicy, BoundedResponse, HttpClient};
 use crate::http::retry::parse_http_date_ms;
+use crate::http::url::redact_url_for_diagnostics;
 use crate::identity::{ClientIdentity, OVO_PRODUCT, OVO_VERSION, format_user_agent};
 use crate::models_error::{ModelsError, ModelsErrorCode};
 use crate::options::{
@@ -63,8 +64,9 @@ pub struct RemoteCatalogOptions {
 
 impl std::fmt::Debug for RemoteCatalogOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let safe_base = self.base_url.as_deref().map(redact_url_for_diagnostics);
         f.debug_struct("RemoteCatalogOptions")
-            .field("base_url", &self.base_url)
+            .field("base_url", &safe_base)
             .field("local_generated_at", &self.local_generated_at)
             .field("user_agent", &self.user_agent)
             .finish_non_exhaustive()
@@ -349,9 +351,10 @@ const fn is_retryable_status(status: u16) -> bool {
 
 fn build_catalog_url(catalog_base_url: &str, provider_id: &str) -> Result<url::Url, ModelsError> {
     let base = url::Url::parse(catalog_base_url).map_err(|_| {
+        let safe_base = redact_url_for_diagnostics(catalog_base_url);
         ModelsError::new(
             ModelsErrorCode::ModelSource,
-            format!("Invalid model catalog base URL: {catalog_base_url}"),
+            format!("Invalid model catalog base URL: {safe_base}"),
         )
     })?;
     if !base.username().is_empty() || base.password().is_some() || !is_secure_or_loopback(&base) {
@@ -472,9 +475,10 @@ struct RemoteCatalogProvider {
 
 impl std::fmt::Debug for RemoteCatalogProvider {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let safe_base = redact_url_for_diagnostics(&self.catalog_base_url);
         f.debug_struct("RemoteCatalogProvider")
             .field("id", &self.base.id())
-            .field("catalog_base_url", &self.catalog_base_url)
+            .field("catalog_base_url", &safe_base)
             .finish_non_exhaustive()
     }
 }
@@ -789,5 +793,45 @@ impl Provider for RemoteCatalogProvider {
         options: ClassifierOptions,
     ) -> Option<BoxFuture<'static, ClassifierResult>> {
         self.base.classify(model, context, options)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http::client::HttpClientConfig;
+
+    fn debug_provider(base_url: &str) -> Result<String, ModelsError> {
+        let http = Arc::new(HttpClient::new(HttpClientConfig::default()));
+        let base: Arc<dyn Provider> = Arc::new(crate::providers::openai(&http)?);
+        let base_snapshot = base.get_all_models();
+        let all: Arc<[AnyModel]> = base_snapshot.as_ref().to_vec().into();
+        let chat = extract_chat(&all);
+        let allowlist = RoutingAllowlist::from_provider(base.as_ref());
+        let provider = RemoteCatalogProvider {
+            base,
+            http,
+            catalog_base_url: base_url.to_owned(),
+            local_generated_at: None,
+            clock: None,
+            user_agent: default_user_agent(None),
+            allowlist,
+            cache: Arc::new(Mutex::new(MergedCache {
+                base_snapshot,
+                all,
+                chat,
+                dynamic: Vec::new(),
+            })),
+        };
+        Ok(format!("{provider:?}"))
+    }
+
+    #[test]
+    fn remote_provider_debug_redacts_url() {
+        let debug = debug_provider("https://acct:cat-url-marker@pi.dev:99999");
+        assert!(
+            matches!(debug, Ok(ref text) if !text.contains("cat-url-marker")),
+            "RemoteCatalogProvider Debug leaked URL credential: {debug:?}"
+        );
     }
 }

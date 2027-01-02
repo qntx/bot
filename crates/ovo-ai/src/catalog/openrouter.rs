@@ -1,5 +1,5 @@
-// Ported from earendil-works/pi packages/ai/src/providers/openrouter.ts (MIT).
 // Ported from earendil-works/pi packages/ai/src/providers/openrouter-api.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/openrouter.ts (MIT).
 // Ported from earendil-works/pi packages/coding-agent/src/core/remote-catalog-provider.ts (MIT).
 //! `OpenRouter` pricing conversion and `/models/user` personalized catalog
 //! wrapper.
@@ -304,9 +304,10 @@ mod runtime {
 
     impl std::fmt::Debug for PersonalizedCatalogProvider {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            let safe_base = crate::http::url::redact_url_for_diagnostics(&self.catalog_base_url);
             f.debug_struct("PersonalizedCatalogProvider")
                 .field("id", &self.base.id())
-                .field("catalog_base_url", &self.catalog_base_url)
+                .field("catalog_base_url", &safe_base)
                 .finish_non_exhaustive()
         }
     }
@@ -608,7 +609,47 @@ mod runtime {
             self.base.classify(model, context, options)
         }
     }
+    #[cfg(test)]
+    pub(super) fn debug_provider(base_url: &str) -> Result<String, ModelsError> {
+        let http = Arc::new(HttpClient::new(
+            crate::http::client::HttpClientConfig::default(),
+        ));
+        let base: Arc<dyn Provider> = Arc::new(crate::providers::openrouter(&http)?);
+        let base_snapshot = base.get_all_models();
+        let all: Arc<[AnyModel]> = base_snapshot.as_ref().to_vec().into();
+        let chat = extract_chat(&all);
+        let allowlist = RoutingAllowlist::from_provider(base.as_ref());
+        let provider = PersonalizedCatalogProvider {
+            base,
+            http,
+            catalog_base_url: base_url.to_owned(),
+            local_generated_at: None,
+            clock: None,
+            user_agent: default_user_agent(None),
+            allowlist,
+            cache: Arc::new(Mutex::new(PersonalCache {
+                base_snapshot,
+                all,
+                chat,
+                personal: Vec::new(),
+            })),
+        };
+        Ok(format!("{provider:?}"))
+    }
 }
 
 #[cfg(feature = "http")]
 pub use runtime::{personalize_openrouter_catalog, with_personalized_catalog};
+
+#[cfg(test)]
+#[cfg(feature = "http")]
+mod tests {
+    #[test]
+    fn personalized_provider_debug_redacts_url() {
+        let debug = super::runtime::debug_provider("https://acct:cat-url-marker@pi.dev:99999");
+        assert!(
+            matches!(debug, Ok(ref text) if !text.contains("cat-url-marker")),
+            "PersonalizedCatalogProvider Debug leaked URL credential: {debug:?}"
+        );
+    }
+}

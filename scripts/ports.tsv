@@ -72,7 +72,12 @@ crates/ovo-ai/src/auth/store.rs	packages/coding-agent/src/core/runtime-credentia
 crates/ovo-ai/src/auth/types.rs	packages/ai/src/auth/resolve.ts
 crates/ovo-ai/src/auth/types.rs	packages/ai/src/auth/types.ts
 crates/ovo-ai/src/cache_warming.rs	packages/ai/src/cache-warming.ts
-crates/ovo-ai/src/catalog.rs	packages/ai/src/providers/all.ts
+crates/ovo-ai/src/catalog/mod.rs	packages/ai/src/providers/all.ts
+crates/ovo-ai/src/catalog/openrouter.rs	packages/ai/src/providers/openrouter-api.ts
+crates/ovo-ai/src/catalog/openrouter.rs	packages/ai/src/providers/openrouter.ts
+crates/ovo-ai/src/catalog/openrouter.rs	packages/coding-agent/src/core/remote-catalog-provider.ts
+crates/ovo-ai/src/catalog/remote.rs	packages/coding-agent/src/core/remote-catalog-provider.ts
+crates/ovo-ai/src/catalog/remote.rs	packages/coding-agent/src/utils/management-http.ts
 crates/ovo-ai/src/cost.rs	packages/ai/src/models.ts
 crates/ovo-ai/src/cost.rs	packages/ai/src/utils/openrouter-cost.ts
 crates/ovo-ai/src/estimate.rs	packages/ai/src/utils/estimate.ts
@@ -145,6 +150,8 @@ crates/ovo-ai/src/providers/cloudflare.rs	packages/ai/src/providers/cloudflare-a
 crates/ovo-ai/src/providers/cloudflare.rs	packages/ai/src/providers/cloudflare-auth.ts
 crates/ovo-ai/src/providers/cloudflare.rs	packages/ai/src/providers/cloudflare-stream.ts
 crates/ovo-ai/src/providers/cloudflare.rs	packages/ai/src/providers/cloudflare-workers-ai.ts
+crates/ovo-ai/src/providers/radius.rs	packages/ai/src/providers/radius-config.ts
+crates/ovo-ai/src/providers/radius.rs	packages/ai/src/providers/radius.ts
 crates/ovo-ai/src/retry.rs	packages/ai/src/utils/retry.ts
 crates/ovo-ai/src/simple_options.rs	packages/ai/src/api/simple-options.ts
 crates/ovo-ai/src/stream.rs	packages/ai/src/utils/event-stream.ts
@@ -176,6 +183,7 @@ crates/ovo-cli/src/app.rs	packages/tui/src/fuzzy.ts
 crates/ovo-cli/src/args.rs	packages/coding-agent/src/cli/agent-dir-arg.ts
 crates/ovo-cli/src/args.rs	packages/coding-agent/src/cli/args.ts
 crates/ovo-cli/src/args.rs	packages/coding-agent/test/agent-dir-arg.test.ts
+crates/ovo-cli/src/auth.rs	packages/coding-agent/src/package-manager-cli.ts
 crates/ovo-cli/src/help.rs	packages/coding-agent/src/cli/args.ts
 crates/ovo-cli/src/input.rs	packages/coding-agent/src/cli/file-processor.ts
 crates/ovo-cli/src/input.rs	packages/coding-agent/src/cli/initial-message.ts

@@ -348,7 +348,12 @@ impl Models {
         generation: u64,
         signal: &CancellationToken,
     ) -> Result<(), ModelsError> {
-        let stored_credential = self.read_credential(provider.as_ref()).await;
+        let auth_mode = provider.refresh_models_auth();
+        let stored_credential = if !allow_network && auth_mode == RefreshModelsAuth::Configured {
+            Ok(None)
+        } else {
+            self.read_credential(provider.as_ref()).await
+        };
         // Store failures propagate unchanged into `errors` — the
         // provider's whole refresh operation fails.
         let stored = match stored_snapshot {
@@ -378,7 +383,7 @@ impl Models {
         if !allow_network || signal.is_cancelled() {
             return Ok(());
         }
-        let credential = if provider.refresh_models_auth() == RefreshModelsAuth::Configured {
+        let credential = if auth_mode == RefreshModelsAuth::Configured {
             if self
                 .check_provider_auth(provider.as_ref(), stored_credential.as_ref(), signal)
                 .await?
