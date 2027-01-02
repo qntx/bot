@@ -62,6 +62,8 @@ pub struct SystemPromptOptions {
     pub skills: Vec<Skill>,
     /// Model the prompt is sent to, rendered as the `model` section.
     pub model: Option<SystemPromptModel>,
+    /// Generic extension-contributed sections applied by name before `cwd`.
+    pub extra_sections: Vec<(String, String)>,
 }
 
 impl SystemPromptOptions {
@@ -82,6 +84,7 @@ impl SystemPromptOptions {
             context_files: Vec::new(),
             skills: Vec::new(),
             model: None,
+            extra_sections: Vec::new(),
         }
     }
 }
@@ -168,8 +171,8 @@ pub(crate) fn bind_request_model(messages: &mut [Message], model: &Model) {
         Message::System(system) => system.sections.as_mut()?.get_mut("model"),
         _ => None,
     });
-    if let Some(section) = current {
-        *section = Value::String(render_model(&SystemPromptModel::from(model)));
+    if let Some(Value::String(section)) = current {
+        *section = render_model(&SystemPromptModel::from(model));
     }
 }
 
@@ -287,6 +290,13 @@ pub fn build_system_prompt_sections(options: &SystemPromptOptions) -> Vec<(Strin
     }
     if let Some(model) = &options.model {
         sections.push(("model".to_owned(), render_model(model)));
+    }
+    for (name, body) in &options.extra_sections {
+        if let Some(slot) = sections.iter_mut().find(|(existing, _)| existing == name) {
+            slot.1.clone_from(body);
+        } else {
+            sections.push((name.clone(), body.clone()));
+        }
     }
     sections.push((
         "cwd".to_owned(),

@@ -34,6 +34,7 @@ mod catalog;
 mod compaction_properties;
 mod compaction_vectors;
 mod credentials;
+mod extensions;
 mod lifecycle_vectors;
 mod queue_vectors;
 mod reload;
@@ -854,7 +855,7 @@ async fn plain_and_normalized_delivery() {
         }
     }
     assert!(reached, "provider never reached within the event budget");
-    assert!(
+    assert!(matches!(
         runtime
             .follow_up(
                 "queued bmp".to_owned(),
@@ -862,10 +863,13 @@ async fn plain_and_normalized_delivery() {
                     data: "AAAA".to_owned(),
                     mime_type: "image/bmp".to_owned(),
                 }],
+                ovo_harness::InputSource::Interactive,
             )
-            .await
-            .is_none()
-    );
+            .await,
+        Ok(ovo_harness::QueueOutcome::Queued {
+            expansion_error: None
+        })
+    ));
     release.cancel();
     let second_events = collect(&mut second).await;
     second.outcome().await.expect("second outcome");

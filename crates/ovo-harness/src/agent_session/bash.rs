@@ -171,6 +171,66 @@ pub(super) async fn refresh_finalized_context(shared: &Arc<Shared>) {
     }
 }
 
+/// In-process executor that replays an extension-provided [`ovo_ext::ShellOutput`]
+/// through [`ovo_tools::execute_user_bash`] without spawning a subprocess.
+struct SyntheticShellExecutor(std::sync::Mutex<Option<ovo_ext::ShellOutput>>);
+
+impl ovo_tools::Executor for SyntheticShellExecutor {
+    fn exec(&self, _request: ExecRequest) -> ovo_tools::ExecRun {
+        let output = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        let mut events = Vec::with_capacity(2);
+        let exit_code = match output {
+            Some(out) => {
+                if !out.output.is_empty() {
+                    events.push(ovo_tools::ExecEvent::Output(out.output.into()));
+                }
+                out.exit_code
+            }
+            None => None,
+        };
+        events.push(ovo_tools::ExecEvent::Exit(Ok(ovo_tools::ExecExit::new(
+            exit_code,
+        ))));
+        Box::pin(futures::stream::iter(events))
+    }
+
+    fn open_stdio(
+        &self,
+        _request: ExecRequest,
+    ) -> ovo_ai::provider::BoxFuture<'static, Result<ovo_tools::StdioRun, ovo_tools::ExecError>>
+    {
+        Box::pin(async {
+            Err(ovo_tools::ExecError::Backend(
+                "stdio unsupported".to_owned(),
+            ))
+        })
+    }
+}
+
+/// Replay an extension-supplied shell output through `ovo_tools::execute_user_bash`,
+/// preserving its `cancelled` and `truncated` flags without spawning a process.
+pub(super) async fn execute_synthetic_output<OnChunk, OnChunkFuture>(
+    out: ovo_ext::ShellOutput,
+    request: ExecRequest,
+    on_chunk: OnChunk,
+) -> Result<UserBashResult, ovo_tools::UserBashError>
+where
+    OnChunk: FnMut(String) -> OnChunkFuture,
+    OnChunkFuture: Future<Output = ()>,
+{
+    let cancelled = out.cancelled;
+    let truncated = out.truncated;
+    let executor = SyntheticShellExecutor(std::sync::Mutex::new(Some(out)));
+    let mut result = ovo_tools::execute_user_bash(&executor, request, on_chunk).await?;
+    result.cancelled |= cancelled;
+    result.truncated |= truncated;
+    Ok(result)
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};

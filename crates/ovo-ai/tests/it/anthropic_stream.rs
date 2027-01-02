@@ -2844,7 +2844,7 @@ async fn verify_thread_on_payload_ordering() {
                 serde_json::json!([{ "type": "text", "text": format!("hook-{n}") }]),
             );
         }
-        Box::pin(async move { Some(next) })
+        Box::pin(async move { Ok(Some(next)) })
     }));
     let r1 = run_thread_turn(
         &api,
@@ -2965,7 +2965,7 @@ async fn anthropic_thread_result_shape() {
             {
                 last["content"][0]["content"] = json!([{"type":"text", "text":text}]);
             }
-            Box::pin(async move { Some(next) })
+            Box::pin(async move { Ok(Some(next)) })
         }));
         let reply = run_thread_turn(&api, &model, ctx.clone(), opts.clone()).await;
         ctx.messages.extend([assistant_msg(reply), user_msg("two")]);
@@ -3032,7 +3032,7 @@ async fn check_thread_hook_betas(case: &Value) {
         } else if let Some(map) = next.as_object_mut() {
             map.shift_remove("betas");
         }
-        Box::pin(async move { Some(next) })
+        Box::pin(async move { Ok(Some(next)) })
     }));
     for _ in 0..2 {
         let reply = run_thread_turn(&api, &model, ctx.clone(), opts.clone()).await;
@@ -3079,6 +3079,7 @@ async fn check_thread_hook_betas(case: &Value) {
 }
 
 /// parity: AI-API-ANTHROPIC
+/// parity: EXT-COMPOSE
 #[tokio::test]
 async fn anthropic_thread_cancel_payload() {
     use std::time::Duration;
@@ -3096,6 +3097,26 @@ async fn anthropic_thread_cancel_payload() {
     let mut ctx = simple_context();
     let seed = run_thread_turn(&api, &model, ctx.clone(), opts.clone()).await;
     ctx.messages.extend([assistant_msg(seed), user_msg("two")]);
+    let mut rejected = opts.clone();
+    rejected.base.on_payload = Some(Arc::new(|_, _| {
+        Box::pin(std::future::ready(Err(ovo_ai::options::TransformError)))
+    }));
+    let failure = api
+        .stream_with(&model, normalize_context(&ctx), rejected)
+        .result()
+        .await;
+    assert_eq!(
+        failure.stop_reason,
+        ovo_ai::types::content::StopReason::Error
+    );
+    assert_eq!(
+        failure.error_message.as_deref(),
+        Some("extension transform failed")
+    );
+    assert_eq!(
+        server.received_requests().await.unwrap_or_default().len(),
+        1
+    );
     for pending in [true, false] {
         let signal = CancellationToken::new();
         let mut cancelled = opts.clone();
@@ -3111,7 +3132,7 @@ async fn anthropic_thread_cancel_payload() {
             let cancel = cancel.clone();
             Box::pin(async move {
                 cancel.cancel();
-                None
+                Ok(None)
             })
         }));
         let stream = api.stream_with(&model, normalize_context(&ctx), cancelled);

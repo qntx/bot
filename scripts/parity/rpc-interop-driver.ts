@@ -120,7 +120,7 @@ type ClientLike = {
   }>;
   exportHtml: (outputPath?: string) => Promise<{ path: string }>;
   clone: () => Promise<{ cancelled: boolean }>;
-  fork: (entryId: string) => Promise<{ text: string; cancelled: boolean }>;
+  fork: RpcClient["fork"] | OvoRpcClient["fork"];
   switchSession: (sessionPath: string) => Promise<{ cancelled: boolean }>;
   newSession: (parentSession?: string) => Promise<{ cancelled: boolean }>;
 };

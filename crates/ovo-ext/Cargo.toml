@@ -13,7 +13,7 @@ readme                 = "README.md"
 ovo-ai               = { path = "../ovo-ai", version = "=0.10.0", default-features = false, features = ["runtime"] }
 ovo-agent            = { path = "../ovo-agent", version = "=0.10.0", default-features = false, features = ["runtime"] }
 ovo-session          = { path = "../ovo-session", version = "=0.10.0", default-features = false }
-tokio                = { workspace = true, features = ["time", "sync", "macros"] }
+tokio                = { workspace = true, features = ["rt", "time", "sync", "macros"] }
 serde_json.workspace = true
 thiserror.workspace  = true
 

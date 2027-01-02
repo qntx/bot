@@ -25,6 +25,8 @@ use specta::datatype::{DataType, Fields, NamedReferenceType, Primitive, Referenc
 use specta::{Format, FormatError, Type, Types};
 use specta_typescript::Typescript;
 
+use crate::protocol::{PromptDisposition, QueuedInputDisposition};
+
 /// Errors returned when rendering the RPC protocol TypeScript bindings.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -198,21 +200,6 @@ enum RpcImageAttachment {
 }
 
 #[derive(Serialize, Type)]
-#[serde(rename_all = "lowercase")]
-#[allow(dead_code, reason = "wire schema definition for specta export")]
-enum PromptDisposition {
-    Started,
-    Queued,
-}
-
-#[derive(Serialize, Type)]
-#[serde(rename_all = "lowercase")]
-#[allow(dead_code, reason = "wire schema definition for specta export")]
-enum QueuedInputDisposition {
-    Queued,
-}
-
-#[derive(Serialize, Type)]
 #[allow(dead_code, reason = "wire schema definition for specta export")]
 struct PromptDispositionData {
     disposition: PromptDisposition,
@@ -239,10 +226,18 @@ struct CancelledData {
 }
 
 #[derive(Serialize, Type)]
+#[serde(untagged)]
 #[allow(dead_code, reason = "wire schema definition for specta export")]
-struct ForkResultData {
-    text: String,
-    cancelled: bool,
+enum ForkResultData {
+    Cancelled {
+        #[specta(type = LiteralTrue)]
+        cancelled: bool,
+    },
+    Applied {
+        #[specta(type = LiteralFalse)]
+        cancelled: bool,
+        text: String,
+    },
 }
 
 #[derive(Serialize, Type)]

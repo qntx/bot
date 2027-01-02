@@ -1,5 +1,5 @@
-//! Serialize session replacements off the async executor. The factory reads
-//! configuration synchronously and can itself need Tokio's blocking pool.
+//! Serialize session replacements off the async executor. Validation and
+//! branch creation can perform synchronous storage operations.
 
 use std::sync::Arc;
 
@@ -30,8 +30,9 @@ impl Binding {
 }
 
 impl RebindSession for Binding {
-    fn retire(&mut self) -> BoxFuture<'_, ()> {
-        Box::pin(self.acknowledge(Transition::Retire))
+    fn retire(&mut self) -> BoxFuture<'static, ()> {
+        let binding = Self(self.0.clone());
+        Box::pin(async move { binding.acknowledge(Transition::Retire).await })
     }
 
     fn rebind<'a>(&'a mut self, runtime: &'a mut AgentSessionRuntime) -> BoxFuture<'a, ()> {

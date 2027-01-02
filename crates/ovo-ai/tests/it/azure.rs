@@ -86,13 +86,13 @@ fn install_payload_hook(case: &Value, options: &mut StreamOptions) -> Arc<Mutex<
                     "catalogId": catalog_id,
                 }));
             if null_replacement {
-                return Some(Value::Null);
+                return Ok(Some(Value::Null));
             }
             if undefined {
-                return None;
+                return Ok(None);
             }
             if patch.is_null() {
-                return None;
+                return Ok(None);
             }
             let mut params = payload.as_object().cloned().unwrap_or_default();
             if let Some(keys) = patch["delete"].as_array() {
@@ -105,7 +105,7 @@ fn install_payload_hook(case: &Value, options: &mut StreamOptions) -> Arc<Mutex<
                     params.insert(key.clone(), value.clone());
                 }
             }
-            Some(Value::Object(params))
+            Ok(Some(Value::Object(params)))
         })
     }));
     seen

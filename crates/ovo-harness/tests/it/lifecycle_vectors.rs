@@ -99,7 +99,12 @@ async fn perform_lifecycle(
                 .and_then(Value::as_str)
                 .map(|value| file_path(value, refs, root));
             match runtime.new_session(parent.as_deref()).await {
-                Ok(()) => cancelled_result(),
+                Ok(ovo_harness::TransitionOutcome::Applied(())) => cancelled_result(),
+                Ok(ovo_harness::TransitionOutcome::Cancelled) => {
+                    let mut object = Map::new();
+                    object.insert("result".to_owned(), json!({ "cancelled": true }));
+                    object
+                }
                 Err(error) => error_object(error),
             }
         }
@@ -116,7 +121,12 @@ async fn perform_lifecycle(
                 .switch_session(Path::new(&path), cwd_override.as_deref().map(Path::new))
                 .await
             {
-                Ok(()) => cancelled_result(),
+                Ok(ovo_harness::TransitionOutcome::Applied(())) => cancelled_result(),
+                Ok(ovo_harness::TransitionOutcome::Cancelled) => {
+                    let mut object = Map::new();
+                    object.insert("result".to_owned(), json!({ "cancelled": true }));
+                    object
+                }
                 Err(error) => error_object(error),
             }
         }
@@ -141,7 +151,7 @@ async fn perform_lifecycle(
                 _ => ForkPosition::Before,
             };
             match runtime.fork(&target_id, position).await {
-                Ok(selected_text) => {
+                Ok(ovo_harness::TransitionOutcome::Applied(selected_text)) => {
                     let mut object = Map::new();
                     object.insert("targetId".to_owned(), json!(target_id));
                     let mut result = Map::new();
@@ -150,6 +160,12 @@ async fn perform_lifecycle(
                         result.insert("selectedText".to_owned(), json!(text));
                     }
                     object.insert("result".to_owned(), Value::Object(result));
+                    object
+                }
+                Ok(ovo_harness::TransitionOutcome::Cancelled) => {
+                    let mut object = Map::new();
+                    object.insert("targetId".to_owned(), json!(target_id));
+                    object.insert("result".to_owned(), json!({ "cancelled": true }));
                     object
                 }
                 Err(error) => error_object(error),
@@ -168,7 +184,12 @@ async fn perform_lifecycle(
                 .import_from_jsonl(Path::new(&source), cwd_override.as_deref().map(Path::new))
                 .await
             {
-                Ok(()) => cancelled_result(),
+                Ok(ovo_harness::TransitionOutcome::Applied(())) => cancelled_result(),
+                Ok(ovo_harness::TransitionOutcome::Cancelled) => {
+                    let mut object = Map::new();
+                    object.insert("result".to_owned(), json!({ "cancelled": true }));
+                    object
+                }
                 Err(error) => error_object(error),
             }
         }
@@ -702,7 +723,7 @@ async fn long_prompt_subscription() {
     let mut subscriber = session.subscribe();
     let step = json!({"op": "prompt", "text": "stream long"});
     let refs = HashMap::new();
-    let (recorded, events) = super::support::bounded(
+    let (recorded, events) = Box::pin(super::support::bounded(
         &session,
         execute_lifecycle_step(
             &mut runtime,
@@ -712,7 +733,7 @@ async fn long_prompt_subscription() {
             &refs,
             &root_text,
         ),
-    )
+    ))
     .await;
     assert_eq!(recorded.get("result"), Some(&Value::Null));
     let deltas = events

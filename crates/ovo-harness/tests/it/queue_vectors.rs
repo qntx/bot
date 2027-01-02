@@ -70,19 +70,37 @@ async fn steer_carries_skill_expansion_error() {
 
     // Idle, the queued text still lands in the mirror unchanged, and the
     // error carries the failing file.
-    let error = runtime
-        .steer(String::from("/skill:demo args"), Vec::new())
+    let ovo_harness::QueueOutcome::Queued {
+        expansion_error: Some(error),
+    } = runtime
+        .steer(
+            String::from("/skill:demo args"),
+            Vec::new(),
+            ovo_harness::InputSource::Interactive,
+        )
         .await
-        .expect("expansion error");
+        .expect("steer ok")
+    else {
+        panic!("expected queued expansion error");
+    };
     assert_eq!(error.skill_file, missing);
     assert_eq!(
         runtime.steering_messages(),
         vec![String::from("/skill:demo args")]
     );
-    let error = runtime
-        .follow_up(String::from("/skill:demo"), Vec::new())
+    let ovo_harness::QueueOutcome::Queued {
+        expansion_error: Some(error),
+    } = runtime
+        .follow_up(
+            String::from("/skill:demo"),
+            Vec::new(),
+            ovo_harness::InputSource::Interactive,
+        )
         .await
-        .expect("expansion error");
+        .expect("follow_up ok")
+    else {
+        panic!("expected queued expansion error");
+    };
     assert_eq!(error.skill_file, missing);
     assert_eq!(
         runtime.follow_up_messages(),
@@ -91,9 +109,19 @@ async fn steer_carries_skill_expansion_error() {
 
     // An unknown skill passes through without an error, like upstream.
     let none = runtime
-        .steer(String::from("/skill:unknown"), Vec::new())
-        .await;
-    assert!(none.is_none());
+        .steer(
+            String::from("/skill:unknown"),
+            Vec::new(),
+            ovo_harness::InputSource::Interactive,
+        )
+        .await
+        .expect("steer ok");
+    assert!(matches!(
+        none,
+        ovo_harness::QueueOutcome::Queued {
+            expansion_error: None
+        }
+    ));
     runtime.clear_queue().await;
     runtime.close().await;
 }
