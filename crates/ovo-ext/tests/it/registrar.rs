@@ -66,7 +66,7 @@ fn command(name: &str) -> Command {
     Command {
         name: name.into(),
         description: None,
-        handler: Arc::new(|_| Box::pin(async { Ok(()) })),
+        handler: Arc::new(|_, _| Box::pin(async { Ok(()) })),
     }
 }
 

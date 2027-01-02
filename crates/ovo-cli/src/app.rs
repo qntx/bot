@@ -576,6 +576,11 @@ fn host_options(
         options.command_runner = Arc::new(ovo_ai::auth::resolve::ProcessCommandRunner::scoped());
     }
     options.trust_override = args.project_trust_override;
+    options.mode = match args.mode {
+        Some(Mode::Rpc) => ovo_host::Mode::Rpc,
+        Some(Mode::Json) => ovo_host::Mode::Json,
+        Some(Mode::Text) | None => ovo_host::Mode::Print,
+    };
     options.session.directory.clone_from(&args.session_dir);
     options.session.mode = if args.no_session {
         ovo_host::SessionMode::InMemory

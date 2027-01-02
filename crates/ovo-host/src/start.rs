@@ -486,6 +486,7 @@ impl HostSessionFactory {
                 resource_loader,
                 agent,
                 extensions: self.extensions.clone(),
+                project_trusted: session_trusted,
             },
             early,
         )
@@ -513,6 +514,7 @@ struct RuntimeParts<'a> {
     resource_loader: ovo_harness::resources::ResourceLoader,
     agent: &'a ovo_config::AgentDir,
     extensions: ovo_ext::RunnerBinding,
+    project_trusted: bool,
 }
 
 fn create_session_error(error: ovo_harness::CreateError) -> HostError {
@@ -547,6 +549,7 @@ async fn build_session(
         resource_loader,
         agent,
         extensions,
+        project_trusted,
     } = parts;
     let tools = parse_tools_option(host_options.tools.entries.clone(), host_options.tools.none)?;
     let startup = tokio::runtime::Handle::try_current()
@@ -582,6 +585,8 @@ async fn build_session(
     }
     options.resource_loader = resource_loader;
     options.extensions = extensions;
+    options.mode = host_options.mode;
+    options.project_trusted = project_trusted;
 
     AgentSession::new(options, manager)
         .await

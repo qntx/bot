@@ -1373,6 +1373,26 @@
       }
     },
     {
+      "id": "EXT-CONTEXT",
+      "upstream": [
+        "packages/coding-agent/src/core/extensions/types.ts",
+        "packages/coding-agent/src/core/extensions/runner.ts",
+        "packages/coding-agent/src/core/agent-session.ts"
+      ],
+      "vectors": [],
+      "rust": [
+        "crates/ovo-harness/tests/it/extensions.rs",
+        "crates/ovo-host/tests/it/start.rs",
+        "crates/ovo-cli/tests/rpc_vectors.rs"
+      ],
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
+    },
+    {
       "id": "TOOLS-GREP",
       "upstream": [
         "packages/coding-agent/src/core/tools/grep.ts",

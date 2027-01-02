@@ -43,7 +43,7 @@ pub use agent_session::{
     PromptOutcome, PromptRun, QueueOutcome, ReloadError, SessionEvents, SessionStats,
     StreamingBehavior, TokenTotals, TreeNavigation,
 };
-pub use ovo_ext::InputSource;
+pub use ovo_ext::{InputSource, Mode};
 pub use runtime::{
     AgentSessionRuntime, CreatedSession, FactoryError, ForkPosition, RebindSession, RuntimeError,
     SessionFactory, SessionRequest, TransitionOutcome,

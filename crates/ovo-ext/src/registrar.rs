@@ -7,7 +7,7 @@ use ovo_ai::provider::BoxFuture;
 use serde_json::Value;
 
 use crate::runner::Listener;
-use crate::{ExtensionError, ExtensionKind, Handler, Subscription};
+use crate::{CommandContext, ExtensionError, ExtensionKind, Handler, Subscription};
 
 /// A resolved registration and its provenance.
 #[derive(Debug)]
@@ -42,9 +42,10 @@ pub enum FlagKind {
     String(Option<String>),
 }
 
-/// Slash command callback receiving the argument text.
-pub type CommandHandler =
-    Arc<dyn Fn(String) -> BoxFuture<'static, Result<(), ExtensionError>> + Send + Sync>;
+/// Slash command callback receiving argument text and a live command context.
+pub type CommandHandler = Arc<
+    dyn Fn(String, CommandContext) -> BoxFuture<'static, Result<(), ExtensionError>> + Send + Sync,
+>;
 
 /// Slash command declaration.
 pub struct Command {

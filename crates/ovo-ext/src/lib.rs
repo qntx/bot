@@ -2,9 +2,15 @@
 
 use ovo_ai::provider::BoxFuture;
 
+mod context;
 mod registrar;
 mod runner;
 
+pub use context::{
+    CommandContext, CommandForkPosition, CommandHost, ContextGate, ContextSnapshot, ExecRequest,
+    ExecResult, ExtensionContext, HostContext, Mode, NavigateOptions, NavigateResult,
+    TransitionResult,
+};
 pub use registrar::{
     Command, CommandHandler, Contribution, Flag, FlagKind, Registrar, Renderer, View,
 };
@@ -80,6 +86,15 @@ pub enum ExtensionError {
     /// The handler did not finish before the host deadline.
     #[error("handler timed out")]
     Timeout,
+    /// The extension context belongs to a retired session generation.
+    #[error("extension context belongs to a retired session")]
+    StaleContext,
+    /// The session sandbox refused or could not enforce execution.
+    #[error("extension command execution denied by session sandbox")]
+    SandboxDenied,
+    /// The requested action is unavailable in this context.
+    #[error("operation unsupported in this context")]
+    Unsupported,
     /// The runner adds the owner and operation to the failure.
     #[error("{owner} ({event}): {source}")]
     At {

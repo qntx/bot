@@ -1143,4 +1143,212 @@ mod tests {
         };
         assert_eq!(tokio::join!(server, client).0, 0);
     }
+
+    struct DupCmd {
+        id: &'static str,
+        tag: &'static str,
+        seen: Arc<std::sync::Mutex<Vec<(String, ovo_ext::Mode)>>>,
+        inputs: Arc<std::sync::atomic::AtomicUsize>,
+        old_ctx: Arc<std::sync::Mutex<Option<ovo_ext::ExtensionContext>>>,
+        register_switch: bool,
+    }
+
+    async fn run_dup_cmd(
+        tag: &'static str,
+        args: String,
+        ctx: ovo_ext::CommandContext,
+        seen: Arc<std::sync::Mutex<Vec<(String, ovo_ext::Mode)>>>,
+        old_ctx: Arc<std::sync::Mutex<Option<ovo_ext::ExtensionContext>>>,
+    ) -> Result<(), ovo_ext::ExtensionError> {
+        let snap = ctx.snapshot().await?;
+        seen.lock()
+            .expect("seen")
+            .push((format!("{tag}:{args}"), snap.mode));
+        *old_ctx.lock().expect("old") = Some((*ctx).clone());
+        Ok(())
+    }
+
+    async fn run_switch_cmd(
+        path: String,
+        ctx: ovo_ext::CommandContext,
+    ) -> Result<(), ovo_ext::ExtensionError> {
+        let res = ctx.switch_session(std::path::PathBuf::from(path)).await?;
+        if res.cancelled {
+            return Err(ovo_ext::ExtensionError::Veto);
+        }
+        Ok(())
+    }
+
+    impl DupCmd {
+        fn dup_handler(&self) -> ovo_ext::CommandHandler {
+            let seen = Arc::clone(&self.seen);
+            let old_ctx = Arc::clone(&self.old_ctx);
+            let tag = self.tag;
+            Arc::new(move |args, ctx| {
+                Box::pin(run_dup_cmd(
+                    tag,
+                    args,
+                    ctx,
+                    Arc::clone(&seen),
+                    Arc::clone(&old_ctx),
+                ))
+            })
+        }
+
+        fn switch_handler() -> ovo_ext::CommandHandler {
+            Arc::new(|path, ctx| Box::pin(run_switch_cmd(path, ctx)))
+        }
+    }
+
+    impl ovo_ext::Extension for DupCmd {
+        fn id(&self) -> &str {
+            self.id
+        }
+
+        fn register<'a>(
+            &'a self,
+            r: &'a mut ovo_ext::Registrar,
+        ) -> futures::future::BoxFuture<'a, Result<(), ovo_ext::ExtensionError>> {
+            let inputs = Arc::clone(&self.inputs);
+            r.on(ovo_ext::Handler::Input(Box::new(move |_| {
+                inputs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Box::pin(std::future::ready(Ok(ovo_ext::InputAction::Continue)))
+            })));
+            let dup = r.register_command(ovo_ext::Command {
+                name: "dup".into(),
+                description: Some(format!("dup {}", self.tag)),
+                handler: self.dup_handler(),
+            });
+            let switch = if self.register_switch {
+                r.register_command(ovo_ext::Command {
+                    name: "switch-to".into(),
+                    description: Some("switch session".into()),
+                    handler: Self::switch_handler(),
+                })
+            } else {
+                Ok(())
+            };
+            Box::pin(std::future::ready(dup.and(switch)))
+        }
+    }
+
+    /// parity: EXT-CONTEXT
+    #[tokio::test]
+    async fn extension_context_commands() {
+        let dir = tempfile::tempdir().expect("temp");
+        let target = dir.path().join("target.jsonl");
+        let header = json!({
+            "type": "session",
+            "version": 3,
+            "id": "rpc-target",
+            "timestamp": "2027-01-01T00:00:00.000Z",
+            "cwd": dir.path()
+        });
+        std::fs::write(&target, format!("{header}\n")).expect("target");
+
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let inputs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let old_ctx = Arc::new(std::sync::Mutex::new(None));
+        let mut options = ovo_host::HostOptions::new(
+            dir.path().to_owned(),
+            ovo_config::AgentDir::new(dir.path().join("agent")),
+            Arc::new(ovo_session::SystemSources),
+        );
+        options.mode = ovo_host::Mode::Rpc;
+        options.extensions.push(Arc::new(DupCmd {
+            id: "ext-1",
+            tag: "first",
+            seen: Arc::clone(&seen),
+            inputs: Arc::clone(&inputs),
+            old_ctx: Arc::clone(&old_ctx),
+            register_switch: true,
+        }));
+        options.extensions.push(Arc::new(DupCmd {
+            id: "ext-2",
+            tag: "second",
+            seen: Arc::clone(&seen),
+            inputs: Arc::clone(&inputs),
+            old_ctx: Arc::clone(&old_ctx),
+            register_switch: false,
+        }));
+        let executor = Arc::new(LocalExecutor::new());
+        let runtime = ovo_host::start(options, Arc::<LocalExecutor>::clone(&executor), |_| {})
+            .await
+            .expect("host");
+        let (mut client, input) = tokio::io::duplex(512);
+        let (tx, mut rx) = mpsc::channel(4);
+        let server = Box::pin(run_rpc_mode(
+            std::future::ready(Startup::Session(runtime, CatalogRefresh::Offline)),
+            executor,
+            tokio::runtime::Handle::current(),
+            input,
+            Box::new(Output(tx)),
+            futures::stream::pending(),
+            |e| panic!("{e}"),
+        ));
+        let seen_check = Arc::clone(&seen);
+        let inputs_check = Arc::clone(&inputs);
+        let old_ctx_check = Arc::clone(&old_ctx);
+        let dialogue = async move {
+            request(&mut client, json!({"type":"get_commands","id":"cmds"})).await;
+            let cmds_reply = record(&mut rx).await;
+            assert_eq!(cmds_reply["id"], "cmds");
+            let cmds = cmds_reply["data"]["commands"].as_array().expect("commands");
+            let names: Vec<_> = cmds
+                .iter()
+                .filter(|c| c["source"] == "extension")
+                .map(|c| c["name"].as_str().expect("name"))
+                .collect();
+            assert_eq!(names, vec!["dup:1", "switch-to", "dup:2"]);
+
+            request(
+                &mut client,
+                json!({"type":"prompt","id":"run-dup","message":"/dup:2 hello world"}),
+            )
+            .await;
+            assert_eq!(
+                record(&mut rx).await,
+                json!({"type":"response","id":"run-dup","command":"prompt","success":true,"data":{"disposition":"handled"}})
+            );
+            assert_eq!(
+                *seen_check.lock().expect("seen"),
+                vec![("second:hello world".into(), ovo_ext::Mode::Rpc)]
+            );
+            assert_eq!(inputs_check.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+            let captured = old_ctx_check
+                .lock()
+                .expect("old")
+                .take()
+                .expect("captured ctx");
+            request(
+                &mut client,
+                json!({"type":"prompt","id":"do-switch","message":format!("/switch-to {}", target.display())}),
+            )
+            .await;
+            assert_eq!(
+                record(&mut rx).await,
+                json!({"type":"response","id":"do-switch","command":"prompt","success":true,"data":{"disposition":"handled"}})
+            );
+            request(&mut client, json!({"type":"get_state","id":"state"})).await;
+            let state = record(&mut rx).await;
+            assert_eq!(state["data"]["sessionId"], "rpc-target");
+            assert_eq!(
+                captured.set_session_name("nope".into()).await,
+                Err(ovo_ext::ExtensionError::StaleContext)
+            );
+            assert_eq!(
+                captured.snapshot().await,
+                Err(ovo_ext::ExtensionError::StaleContext)
+            );
+            drop(client);
+            assert!(rx.recv().await.is_none());
+        };
+        let (code, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(server, dialogue)
+        })
+        .await
+        .expect("rpc context commands stalled");
+        assert_eq!(code, 0);
+    }
 }

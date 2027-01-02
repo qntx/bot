@@ -19,6 +19,7 @@ pub use options::{
     HostOptions, ModelSelection, ProviderRegistration, ResourceSelection, SessionMode,
     SessionOptions, ToolSelection,
 };
+pub use ovo_ext::Mode;
 pub use paths::{custom_session_dir, home_dir, package_dir, resolve_agent_dir};
 pub use sessions::{ResolvedSession, resolve_session_arg};
 pub use settings::{StartupSettings, load_startup_settings};

@@ -1515,6 +1515,32 @@ impl Runner {
         &self.registrations.commands
     }
 
+    /// Whether a resolved slash command name is registered.
+    #[must_use]
+    pub fn has_command(&self, name: &str) -> bool {
+        self.registrations.commands.iter().any(|c| c.name == name)
+    }
+
+    /// Invoke a registered command by its resolved invocation name under the
+    /// handler timeout. Returns `Ok(false)` when no command matches.
+    ///
+    /// # Errors
+    /// Propagates handler failures or [`ExtensionError::Timeout`] wrapped with
+    /// the owning extension id.
+    pub async fn invoke_command(
+        &self,
+        name: &str,
+        args: String,
+        ctx: crate::CommandContext,
+    ) -> Result<bool, ExtensionError> {
+        let Some(command) = self.registrations.commands.iter().find(|c| c.name == name) else {
+            return Ok(false);
+        };
+        let handler = Arc::clone(&command.value.handler);
+        timed(&command.owner, "command", move || handler(args, ctx)).await?;
+        Ok(true)
+    }
+
     /// Winning flags in load order.
     #[must_use]
     pub fn flags(&self) -> &[Contribution<Flag>] {

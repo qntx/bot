@@ -125,6 +125,8 @@ pub struct HostOptions {
     pub extensions: Vec<Arc<dyn ovo_ext::Extension>>,
     /// Built-in extension identifiers to skip before invoking their factories.
     pub disabled_extensions: Vec<String>,
+    /// Host interaction mode exposed to extension contexts.
+    pub mode: ovo_ext::Mode,
 }
 
 impl HostOptions {
@@ -148,6 +150,7 @@ impl HostOptions {
             providers: Vec::new(),
             extensions: Vec::new(),
             disabled_extensions: Vec::new(),
+            mode: ovo_ext::Mode::default(),
         }
     }
 }

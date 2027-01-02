@@ -106,12 +106,19 @@ impl Dispatcher {
             .await
             .map_err(|_| RpcError::Runtime)?;
         loop {
-            let change = self
-                .owner
-                .transitions
-                .recv()
-                .await
-                .ok_or(RpcError::Runtime)?;
+            let change = tokio::select! {
+                biased;
+                change = self.owner.transitions.recv() => change.ok_or(RpcError::Runtime)?,
+                Some(result) = self.pending.next() => {
+                    let reservation = result?;
+                    if let Some(kind) = reservation { self.reserved.remove(&kind); }
+                    continue;
+                }
+                Some(result) = self.queries.next() => {
+                    result?;
+                    continue;
+                }
+            };
             match change {
                 Transition::Retire(ready) => {
                     self.refresh = None;
@@ -155,6 +162,10 @@ impl Dispatcher {
             Decoded::Reject(record) => return Ok(Some(record)),
             Decoded::Run(request) => request,
             Decoded::Replace(command) => return self.replace(command, replies).await.map(Some),
+        };
+        let request = match request.into_extension_command(&self.session) {
+            Ok(command) => return self.replace(command, replies).await.map(Some),
+            Err(request) => request,
         };
         // Only queries can safely wait for stdout capacity: no running
         // command needs us to read a later cancellation in that case.
