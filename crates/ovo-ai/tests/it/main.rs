@@ -64,6 +64,8 @@ mod mistral;
 #[cfg(feature = "http")]
 mod mistral_stream;
 mod models;
+#[cfg(feature = "http")]
+mod oauth;
 mod openai_completions;
 #[cfg(feature = "http")]
 mod openai_completions_stream;

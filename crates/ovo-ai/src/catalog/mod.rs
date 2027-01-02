@@ -47,7 +47,7 @@ pub fn generated_at_ms() -> Option<i64> {
 }
 
 /// The embedded catalog files, by provider id.
-const CATALOGS: [(&str, &str); 42] = [
+const CATALOGS: [(&str, &str); 43] = [
     (
         "amazon-bedrock",
         include_str!("../../catalog/amazon-bedrock.json"),
@@ -72,6 +72,10 @@ const CATALOGS: [(&str, &str); 42] = [
         include_str!("../../catalog/github-copilot.json"),
     ),
     ("google", include_str!("../../catalog/google.json")),
+    (
+        "google-ai-ultra",
+        include_str!("../../catalog/google-ai-ultra.json"),
+    ),
     (
         "google-vertex",
         include_str!("../../catalog/google-vertex.json"),

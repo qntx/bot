@@ -143,7 +143,7 @@ const catalogProviders = readdirSync(join(root, "crates/ovo-ai/catalog"))
   .map((file) => file.slice(0, -".json".length));
 const missingCatalogs = EXPECTED_PROVIDERS.filter((id) => !catalogProviders.includes(id));
 const extraCatalogs = catalogProviders.filter(
-  (id) => !(EXPECTED_PROVIDERS as ReadonlyArray<string>).includes(id),
+  (id) => !(EXPECTED_PROVIDERS as ReadonlyArray<string>).includes(id) && id !== "google-ai-ultra",
 );
 if (missingCatalogs.length > 0 || extraCatalogs.length > 0) {
   throw new Error(

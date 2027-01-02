@@ -397,9 +397,17 @@ pub type ApiKeyCheck = Arc<
         + Sync,
 >;
 
+/// `ApiKeyAuth.login` — interactive setup returning an API-key credential.
+pub type ApiKeyLogin = Arc<
+    dyn Fn(
+            Arc<dyn crate::auth::types::AuthInteraction>,
+        ) -> crate::provider::BoxFuture<'static, Result<ApiKeyCredential, ModelsError>>
+        + Send
+        + Sync,
+>;
+
 /// `ApiKeyAuth`-shaped provider hook (`name` + `resolve` + optional
-/// `check`), the M1 subset of upstream's `ApiKeyAuth` (`login` is
-/// app-side).
+/// `check`/`login`).
 pub struct ApiKeyAuth {
     /// Display name ("Anthropic API key").
     pub name: String,
@@ -409,6 +417,8 @@ pub struct ApiKeyAuth {
     /// env auth exactly like upstream's `envApiKeyAuth`, present on
     /// models.json-composed auth.
     pub check: Option<ApiKeyCheck>,
+    /// `login` — optional interactive setup.
+    pub login: Option<ApiKeyLogin>,
 }
 
 impl Clone for ApiKeyAuth {
@@ -417,6 +427,7 @@ impl Clone for ApiKeyAuth {
             name: self.name.clone(),
             resolve: Arc::clone(&self.resolve),
             check: self.check.clone(),
+            login: self.login.clone(),
         }
     }
 }
@@ -438,6 +449,7 @@ impl ApiKeyAuth {
         Self {
             name: name.to_owned(),
             check: None,
+            login: None,
             resolve: Arc::new(move |input| {
                 let result = resolve_api_key_names(
                     vars.iter().map(String::as_str),
@@ -457,6 +469,7 @@ impl ApiKeyAuth {
             name: name.to_owned(),
             resolve,
             check: None,
+            login: None,
         }
     }
 
@@ -464,6 +477,13 @@ impl ApiKeyAuth {
     #[must_use]
     pub fn with_check(mut self, check: ApiKeyCheck) -> Self {
         self.check = Some(check);
+        self
+    }
+
+    /// Attach an interactive `login` hook.
+    #[must_use]
+    pub fn with_login(mut self, login: ApiKeyLogin) -> Self {
+        self.login = Some(login);
         self
     }
 }
@@ -474,6 +494,16 @@ pub type OauthToAuthFuture = crate::provider::BoxFuture<'static, Result<ModelAut
 /// `toAuth(credential)` — side-effect-free derivation of request auth
 /// from a valid credential.
 pub type OauthToAuth = Arc<dyn Fn(&OAuthCredential) -> OauthToAuthFuture + Send + Sync>;
+
+/// `login(interaction, options)` — interactive OAuth sign-in flow.
+pub type OauthLogin = Arc<
+    dyn Fn(
+            Arc<dyn crate::auth::types::AuthInteraction>,
+            crate::auth::types::LoginOptions,
+        ) -> crate::provider::BoxFuture<'static, Result<OAuthCredential, ModelsError>>
+        + Send
+        + Sync,
+>;
 
 /// `refresh(credential, signal)` — exchange the refresh token.
 ///
@@ -693,42 +723,21 @@ pub fn openai_codex_oauth(
     http: &Arc<crate::http::client::HttpClient>,
     clock: &AuthClock,
 ) -> OAuthAuth {
-    OAuthAuth {
-        name: "OpenAI (ChatGPT Plus/Pro)".into(),
-        to_auth: Arc::new(|credential| {
-            let access = credential.access.clone();
-            Box::pin(async move {
-                Ok(ModelAuth {
-                    api_key: Some(access),
-                    ..ModelAuth::default()
-                })
-            })
-        }),
-        refresh: {
-            let http = Arc::clone(http);
-            let clock = Arc::clone(clock);
-            Arc::new(move |credential, signal| {
-                let http = Arc::clone(&http);
-                let clock = Arc::clone(&clock);
-                Box::pin(async move {
-                    crate::auth::oauth::refresh_access_token_for_url(
-                        &http,
-                        &credential,
-                        &signal,
-                        crate::auth::oauth::OPENAI_CODEX_TOKEN_URL,
-                        &clock,
-                    )
-                    .await
-                })
-            })
-        },
-    }
+    crate::auth::oauth::openai_codex_oauth(http, clock)
 }
 
 /// Provider conversion of a valid stored OAuth credential into request auth.
 pub struct OAuthAuth {
     /// Display name ("Anthropic (Claude Pro/Max)").
     pub name: String,
+    /// Whether access through this method is backed by a provider subscription.
+    pub is_subscription: bool,
+    /// Optional selector label for the OAuth login option.
+    pub login_label: Option<String>,
+    /// Optional confirmation label shown after successful login.
+    pub signed_in_label: Option<String>,
+    /// Optional interactive login flow.
+    pub login: Option<OauthLogin>,
     /// `toAuth(credential)` — request auth from a valid credential.
     pub to_auth: OauthToAuth,
     /// `refresh(credential, signal)` — the refresh-token exchange.
@@ -739,6 +748,10 @@ impl Clone for OAuthAuth {
     fn clone(&self) -> Self {
         Self {
             name: self.name.clone(),
+            is_subscription: self.is_subscription,
+            login_label: self.login_label.clone(),
+            signed_in_label: self.signed_in_label.clone(),
+            login: self.login.clone(),
             to_auth: Arc::clone(&self.to_auth),
             refresh: Arc::clone(&self.refresh),
         }

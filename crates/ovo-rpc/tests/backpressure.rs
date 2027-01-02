@@ -71,6 +71,8 @@ mod tests {
             images: BTreeMap::new(),
             classifiers: BTreeMap::new(),
             fetch_models: None,
+            filter_models: None,
+            filter_all_models: None,
         })
         .expect("provider");
         let provider: Arc<dyn ovo_ai::provider::Provider> = Arc::new(provider);

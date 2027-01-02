@@ -328,6 +328,7 @@ pub fn compose_api_key_auth(
     };
     ApiKeyAuth {
         check: Some(check),
+        login: None,
         name: inherited
             .as_ref()
             .map_or_else(|| String::from("API key"), |auth| auth.name.clone()),
@@ -912,6 +913,8 @@ fn compose_provider(
             images: BTreeMap::new(),
             classifiers: BTreeMap::new(),
             fetch_models: None,
+            filter_models: None,
+            filter_all_models: None,
         };
         if spec.name.is_none() {
             spec.name = Some(provider_id.to_owned());

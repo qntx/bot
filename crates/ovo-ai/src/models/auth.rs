@@ -359,49 +359,178 @@ impl Models {
             e => ModelsError::new(ModelsErrorCode::Auth, e.to_string()),
         }
     }
-    /// Store a credential for a provider with OAuth support. The caller
-    /// supplies the result of login; this does not start an interactive flow.
+    /// `login(providerId, type, interaction, options)` — run the provider's
+    /// interactive login flow and persist the resulting credential under the
+    /// credential-store lock. Cancellation or login failure performs zero
+    /// writes; once the locked commit has started, this waits for it to finish.
     ///
     /// # Errors
-    /// [`ModelsErrorCode::Provider`] when the provider has no OAuth auth
-    /// or is unknown; [`ModelsErrorCode::Auth`] for storage failures.
+    /// [`ModelsErrorCode::Provider`] when the provider is unknown;
+    /// [`ModelsErrorCode::Auth`] on cancellation, unsupported login kind,
+    /// flow failure, or storage failure.
     pub async fn login(
         &self,
         provider_id: &str,
-        credential: Credential,
-    ) -> Result<(), ModelsError> {
+        kind: AuthType,
+        interaction: Arc<dyn crate::auth::types::AuthInteraction>,
+        options: crate::auth::types::LoginOptions,
+    ) -> Result<Credential, ModelsError> {
+        let signal = interaction.signal();
+        if signal.is_cancelled() {
+            return Err(ModelsError::new(
+                ModelsErrorCode::Auth,
+                "This operation was aborted",
+            ));
+        }
         let Some(provider) = self.get_provider(provider_id) else {
             return Err(ModelsError::new(
                 ModelsErrorCode::Provider,
                 format!("Unknown provider: {provider_id}"),
             ));
         };
-        if provider.auth().oauth.is_none() {
-            return Err(ModelsError::new(
-                ModelsErrorCode::Provider,
-                format!("Provider {provider_id} does not support OAuth login"),
-            ));
+        let auth = provider.auth();
+        let login_future = match kind {
+            AuthType::OAuth => {
+                let Some(login) = auth.oauth.as_ref().and_then(|method| method.login.clone())
+                else {
+                    return Err(ModelsError::new(
+                        ModelsErrorCode::Auth,
+                        format!("{} does not support oauth login", provider.name()),
+                    ));
+                };
+                let fut = login(interaction, options);
+                let boxed: crate::provider::BoxFuture<'static, Result<Credential, ModelsError>> =
+                    Box::pin(async move { fut.await.map(Credential::OAuth) });
+                boxed
+            }
+            AuthType::ApiKey => {
+                let Some(login) = auth
+                    .api_key
+                    .as_ref()
+                    .and_then(|method| method.login.clone())
+                else {
+                    return Err(ModelsError::new(
+                        ModelsErrorCode::Auth,
+                        format!("{} does not support api_key login", provider.name()),
+                    ));
+                };
+                let fut = login(interaction);
+                let boxed: crate::provider::BoxFuture<'static, Result<Credential, ModelsError>> =
+                    Box::pin(async move { fut.await.map(Credential::ApiKey) });
+                boxed
+            }
+        };
+        let credential = tokio::select! {
+            biased;
+            () = signal.cancelled() => {
+                return Err(ModelsError::new(
+                    ModelsErrorCode::Auth,
+                    "This operation was aborted",
+                ));
+            }
+            result = login_future => result?,
+        };
+        self.commit_login_credential(provider_id, credential, &signal)
+            .await
+    }
+
+    async fn commit_login_credential(
+        &self,
+        provider_id: &str,
+        credential: Credential,
+        signal: &CancellationToken,
+    ) -> Result<Credential, ModelsError> {
+        let store = Arc::clone(&self.registry.credentials);
+        let provider = provider_id.to_owned();
+        let to_store = credential.clone();
+        let commit_signal = signal.clone();
+        let commit_state = Arc::new(std::sync::atomic::AtomicU8::new(COMMIT_WAITING));
+        let mut task = tokio::spawn(run_commit_modify(
+            store,
+            provider,
+            to_store,
+            commit_signal,
+            Arc::clone(&commit_state),
+        ));
+        let result = tokio::select! {
+            biased;
+            () = signal.cancelled() => {
+                if commit_state
+                    .compare_exchange(
+                        COMMIT_WAITING,
+                        COMMIT_CANCELLED,
+                        std::sync::atomic::Ordering::SeqCst,
+                        std::sync::atomic::Ordering::SeqCst,
+                    )
+                    .is_ok()
+                {
+                    task.abort();
+                    return Err(ModelsError::new(
+                        ModelsErrorCode::Auth,
+                        "This operation was aborted",
+                    ));
+                }
+                task.await
+            }
+            result = &mut task => result,
+        };
+        match result {
+            Ok(Ok(_)) => Ok(credential),
+            Ok(Err(_)) | Err(_)
+                if commit_state.load(std::sync::atomic::Ordering::SeqCst) != COMMIT_STARTED
+                    && signal.is_cancelled() =>
+            {
+                Err(ModelsError::new(
+                    ModelsErrorCode::Auth,
+                    "This operation was aborted",
+                ))
+            }
+            Ok(Err(_)) | Err(_) => Err(ModelsError::credential_write_failed(provider_id)),
         }
+    }
+    /// `listCredentials` — non-secret metadata for stored credentials.
+    ///
+    /// # Errors
+    /// [`ModelsError`] on store failures.
+    pub async fn list_credentials(
+        &self,
+    ) -> Result<Vec<crate::auth::types::CredentialInfo>, ModelsError> {
         self.registry
             .credentials
-            .modify(
-                provider_id,
-                Box::new(move |_existing| Box::pin(async move { Ok(Some(credential)) })),
-            )
+            .list()
             .await
-            .map_err(|_| ModelsError::credential_write_failed(provider_id))?;
-        Ok(())
+            .map_err(|_| ModelsError::new(ModelsErrorCode::Auth, "Credential store list failed"))
     }
     /// `logout` — remove the provider's credential.
     ///
     /// # Errors
-    /// [`ModelsError`] on store failures.
-    pub async fn logout(&self, provider_id: &str) -> Result<(), ModelsError> {
-        self.registry
-            .credentials
-            .delete(provider_id)
-            .await
-            .map_err(|_| ModelsError::credential_write_failed(provider_id))
+    /// [`ModelsError`] on cancellation or store failures.
+    pub async fn logout(
+        &self,
+        provider_id: &str,
+        signal: Option<&CancellationToken>,
+    ) -> Result<(), ModelsError> {
+        if signal.is_some_and(CancellationToken::is_cancelled) {
+            return Err(ModelsError::new(
+                ModelsErrorCode::Auth,
+                "This operation was aborted",
+            ));
+        }
+        let delete = self.registry.credentials.delete(provider_id);
+        let result = match signal {
+            Some(signal) => tokio::select! {
+                biased;
+                () = signal.cancelled() => {
+                    return Err(ModelsError::new(
+                        ModelsErrorCode::Auth,
+                        "This operation was aborted",
+                    ));
+                }
+                result = delete => result,
+            },
+            None => delete.await,
+        };
+        result.map_err(|_| ModelsError::credential_write_failed(provider_id))
     }
     /// `checkAuth` — check one credential snapshot without refreshing OAuth.
     ///
@@ -523,4 +652,45 @@ impl Models {
             kind: AuthType::ApiKey,
         }))
     }
+}
+
+const COMMIT_WAITING: u8 = 0;
+const COMMIT_CANCELLED: u8 = 1;
+const COMMIT_STARTED: u8 = 2;
+
+async fn run_commit_modify(
+    store: Arc<dyn crate::auth::store::CredentialStore>,
+    provider: String,
+    to_store: Credential,
+    commit_signal: CancellationToken,
+    commit_state: Arc<std::sync::atomic::AtomicU8>,
+) -> Result<Option<Credential>, crate::auth::types::AuthError> {
+    store
+        .modify(
+            &provider,
+            Box::new(move |_existing| {
+                let state = Arc::clone(&commit_state);
+                let sig = commit_signal.clone();
+                let val = to_store;
+                Box::pin(async move {
+                    if sig.is_cancelled()
+                        || state
+                            .compare_exchange(
+                                COMMIT_WAITING,
+                                COMMIT_STARTED,
+                                std::sync::atomic::Ordering::SeqCst,
+                                std::sync::atomic::Ordering::SeqCst,
+                            )
+                            .is_err()
+                    {
+                        return Err(crate::auth::types::AuthError::models(
+                            ModelsErrorCode::Auth,
+                            "This operation was aborted",
+                        ));
+                    }
+                    Ok(Some(val))
+                })
+            }),
+        )
+        .await
 }
