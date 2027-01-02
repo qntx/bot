@@ -1221,6 +1221,87 @@ async fn failing_authentication_store_is_a_typed_host_error() {
     ));
 }
 
+/// parity: AI-PROVIDER-DYNAMIC
+#[tokio::test(flavor = "multi_thread")]
+async fn radius_configured_gateway_restores_offline() {
+    let (_temp, work, agent) = fixture();
+    std::fs::write(
+        agent.join("models.json"),
+        serde_json::json!({
+            "providers": {
+                "acme-radius": {
+                    "oauth": "radius",
+                    "name": "Acme Radius",
+                    "baseUrl": "https://acme.radius.invalid/v1"
+                }
+            }
+        })
+        .to_string(),
+    )
+    .expect("models.json");
+    std::fs::write(
+        agent.join("models-store.json"),
+        serde_json::json!({
+            "acme-radius": {
+                "checkedAt": 1,
+                "models": [{
+                    "id": "acme-chat",
+                    "name": "Acme Chat",
+                    "api": "pi-messages",
+                    "provider": "acme-radius",
+                    "baseUrl": "https://acme.radius.invalid/v1",
+                    "reasoning": false,
+                    "input": ["text"],
+                    "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+                    "contextWindow": 128_000,
+                    "maxTokens": 16384
+                }]
+            }
+        })
+        .to_string(),
+    )
+    .expect("models-store.json");
+    let mut options = in_memory_options(work.clone(), agent.clone());
+    options.model.provider = Some("acme-radius".to_owned());
+    options.model.pattern = Some("acme-chat".to_owned());
+    let runtime = start(options, Arc::new(ovo_tools::LocalExecutor::new()), |_| {})
+        .await
+        .expect("configured radius provider restores offline");
+    let model = runtime.session().model().expect("selected model");
+    assert_eq!(model.provider.as_str(), "acme-radius");
+    assert_eq!(model.id.as_str(), "acme-chat");
+    runtime.dispose().await;
+
+    // Overriding the built-in "radius" provider with a custom baseUrl and no
+    // stored catalog hides the shipped radius.pi.dev baseline models.
+    let (_temp2, work2, agent2) = fixture();
+    std::fs::write(
+        agent2.join("models.json"),
+        serde_json::json!({
+            "providers": {
+                "radius": {
+                    "oauth": "radius",
+                    "baseUrl": "https://private.radius.invalid/v1"
+                }
+            }
+        })
+        .to_string(),
+    )
+    .expect("models.json");
+    let mut override_opts = in_memory_options(work2, agent2);
+    override_opts.model.provider = Some("radius".to_owned());
+    override_opts.model.pattern = Some("deepseek-v4.1-flash".to_owned());
+    let error = start_error(override_opts).await;
+    assert!(
+        matches!(
+            error,
+            HostError::Model(ovo_harness::model::ModelError::UnknownProvider { ref provider })
+                if provider == "radius"
+        ),
+        "custom radius gateway without stored catalog hides default baseline: {error:?}"
+    );
+}
+
 struct HostExt {
     id: &'static str,
     kind: ovo_ext::ExtensionKind,

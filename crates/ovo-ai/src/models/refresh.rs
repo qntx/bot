@@ -10,7 +10,7 @@ use super::registry::{Models, Registry};
 use crate::auth::types::{ApiKeyCredential, Credential};
 use crate::models_error::{ModelsError, ModelsErrorCode};
 use crate::provider::{
-    BoxFuture, ModelsPublication, PersistAction, Provider, RefreshModelsContext,
+    BoxFuture, ModelsPublication, PersistAction, Provider, RefreshModelsAuth, RefreshModelsContext,
 };
 use crate::types::model::ModelsStoreEntry;
 
@@ -36,6 +36,11 @@ pub struct ModelsRefreshResult {
     /// Errors by provider id.
     pub errors: HashMap<String, ModelsError>,
 }
+pub(super) enum StoredSnapshot {
+    Unread,
+    Read(Option<ModelsStoreEntry>),
+}
+
 /// The pieces `refresh_phase` threads into
 /// `runProviderRefreshPhase`.
 pub(super) struct RefreshPhase<'a> {
@@ -46,6 +51,28 @@ pub(super) struct RefreshPhase<'a> {
     generation: u64,
     signal: &'a CancellationToken,
 }
+fn record_snapshot_error(
+    refreshable: &[Arc<dyn Provider>],
+    caller: &CancellationToken,
+    error: &ModelsError,
+    errors: &mut HashMap<String, ModelsError>,
+) {
+    if caller.is_cancelled() {
+        return;
+    }
+    let detail = error.to_string();
+    for provider in refreshable {
+        errors.insert(
+            provider.id().to_owned(),
+            ModelsError::with_cause(
+                error.code,
+                format!("Model catalog store read failed for {}", provider.id()),
+                &detail,
+            ),
+        );
+    }
+}
+
 /// One `publishProviderModels` execution — serialized per provider,
 /// persistence before `update`, superseded/cancelled → `false`.
 /// One `publish` call — serialized per provider through the chain
@@ -98,6 +125,15 @@ async fn publish_one(
                     .store
                     .write(&provider_id, &entry, Some(&signal))
                     .await?;
+            }
+            PersistAction::Revalidate { expected, entry } => {
+                if !registry
+                    .store
+                    .revalidate(&provider_id, expected.as_ref(), &entry, Some(&signal))
+                    .await?
+                {
+                    return Ok(false);
+                }
             }
             PersistAction::Unchanged => {}
         }
@@ -179,6 +215,29 @@ impl Models {
             .filter(|p| selected.as_ref().is_none_or(|s| s.contains(p.id())))
             .filter(|p| p.refresh_models().is_some())
             .collect();
+        let snapshot = if refreshable.is_empty() {
+            None
+        } else {
+            let outcome = tokio::select! {
+                outcome = self.registry.store.read_all(Some(&caller)) => outcome,
+                () = caller.cancelled() => {
+                    return ModelsRefreshResult {
+                        aborted: true,
+                        errors,
+                    };
+                }
+            };
+            match outcome {
+                Ok(snapshot) => snapshot,
+                Err(error) => {
+                    record_snapshot_error(&refreshable, &caller, &error, &mut errors);
+                    return ModelsRefreshResult {
+                        aborted: caller.is_cancelled(),
+                        errors,
+                    };
+                }
+            }
+        };
         // `AbortSignal.any([callerSignal, controller.signal])` — a
         // child token is cancelled by either. Generations and
         // controllers are set up before the concurrent run.
@@ -198,8 +257,13 @@ impl Models {
                 .iter()
                 .zip(&signals)
                 .map(|(provider, (generation, signal))| {
+                    let stored_snapshot =
+                        snapshot.as_ref().map_or(StoredSnapshot::Unread, |entries| {
+                            StoredSnapshot::Read(entries.get(provider.id()).cloned())
+                        });
                     self.refresh_operation(
                         provider,
+                        stored_snapshot,
                         allow_network,
                         options.force,
                         *generation,
@@ -252,6 +316,7 @@ impl Models {
     pub(super) async fn refresh_operation(
         &self,
         provider: &Arc<dyn Provider>,
+        stored_snapshot: StoredSnapshot,
         allow_network: bool,
         force: Option<bool>,
         generation: u64,
@@ -259,7 +324,14 @@ impl Models {
     ) -> Result<(), ModelsError> {
         // Upstream races the *whole* operation against the linked
         // signal — a cancel resolves `Ok(())` and cleanup always runs.
-        let body = self.refresh_operation_body(provider, allow_network, force, generation, signal);
+        let body = self.refresh_operation_body(
+            provider,
+            stored_snapshot,
+            allow_network,
+            force,
+            generation,
+            signal,
+        );
         tokio::select! {
             result = body => result,
             () = signal.cancelled() => Ok(()),
@@ -270,19 +342,29 @@ impl Models {
     pub(super) async fn refresh_operation_body(
         &self,
         provider: &Arc<dyn Provider>,
+        stored_snapshot: StoredSnapshot,
         allow_network: bool,
         force: Option<bool>,
         generation: u64,
         signal: &CancellationToken,
     ) -> Result<(), ModelsError> {
-        let stored_credential = self.read_credential(provider.as_ref()).await;
+        let auth_mode = provider.refresh_models_auth();
+        let stored_credential = if !allow_network && auth_mode == RefreshModelsAuth::Configured {
+            Ok(None)
+        } else {
+            self.read_credential(provider.as_ref()).await
+        };
         // Store failures propagate unchanged into `errors` — the
         // provider's whole refresh operation fails.
-        let stored = self
-            .registry
-            .store
-            .read(provider.id(), Some(signal))
-            .await?;
+        let stored = match stored_snapshot {
+            StoredSnapshot::Read(entry) => entry,
+            StoredSnapshot::Unread => {
+                self.registry
+                    .store
+                    .read(provider.id(), Some(signal))
+                    .await?
+            }
+        };
         self.refresh_phase(
             provider,
             RefreshPhase {
@@ -301,16 +383,28 @@ impl Models {
         if !allow_network || signal.is_cancelled() {
             return Ok(());
         }
-        let credential = self
-            .resolve_refresh_credential(provider.as_ref(), stored_credential.as_ref(), signal)
-            .await?;
-        let Some(credential) = credential else {
-            return Ok(());
+        let credential = if auth_mode == RefreshModelsAuth::Configured {
+            if self
+                .check_provider_auth(provider.as_ref(), stored_credential.as_ref(), signal)
+                .await?
+                .is_none()
+            {
+                return Ok(());
+            }
+            None
+        } else {
+            let Some(credential) = self
+                .resolve_refresh_credential(provider.as_ref(), stored_credential.as_ref(), signal)
+                .await?
+            else {
+                return Ok(());
+            };
+            Some(credential)
         };
         self.refresh_phase(
             provider,
             RefreshPhase {
-                credential: Some(credential),
+                credential,
                 stored,
                 allow_network: true,
                 force,

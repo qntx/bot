@@ -11,7 +11,7 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 use futures::stream::FuturesUnordered;
 use futures::{FutureExt as _, Stream, StreamExt as _, TryFutureExt as _};
-use ovo_ai::models::ModelsRefreshOptions;
+use ovo_ai::models::{ModelsRefreshOptions, ModelsRefreshResult};
 use ovo_harness::{AgentSession, AgentSessionRuntime, SessionEvent, SessionEvents};
 use ovo_tools::LocalExecutor;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
@@ -70,8 +70,6 @@ enum RpcError {
     Projection(#[from] crate::JsonEventError),
     #[error("RPC reply capacity exceeded; connection closed")]
     Overloaded,
-    #[error("Catalog refresh task failed")]
-    Refresh,
     #[error("RPC session runtime worker failed")]
     Runtime,
     #[error("RPC event stream closed unexpectedly")]
@@ -250,6 +248,7 @@ impl Dispatcher {
         input: &mut (impl AsyncRead + Unpin),
         writer: &mut StdoutWriter,
         shutdown: &mut watch::Receiver<Option<ShutdownSignal>>,
+        mut refresh: Option<InlineRefresh>,
         report: &mut impl FnMut(&str),
     ) -> Result<Option<u8>, RpcError> {
         let (output, requests) = mpsc::channel(MAX_IN_FLIGHT);
@@ -268,14 +267,41 @@ impl Dispatcher {
             session: Arc::clone(&self.session),
             closing,
         };
-        // Poll handlers and admission under one owner. Closing the route
-        // cannot race a queue insertion, even on a multi-worker runtime.
-        let stopped = tokio::select! {
-            biased;
-            _ = shutdown.changed() => Ok(None),
-            result = forward.run(writer, report) => result.and(Err(RpcError::Closed)),
-            result = self.serve(input, &mut replies) => result.map(Some),
+        // Poll handlers, admission, and optional startup catalog refresh under
+        // one owner without spawning a background task. Pin all three
+        // long-lived futures outside the loop so partial-line buffers and
+        // in-progress replacements survive refresh completion or timeout.
+        let diag_tx = replies.output.clone();
+        let (stopped, timeout_unreported) = {
+            let mut timeout_unreported = false;
+            let mut shutdown_fut = std::pin::pin!(shutdown.changed());
+            let mut forward_fut = std::pin::pin!(forward.run(writer, report));
+            let mut serve_fut = std::pin::pin!(self.serve(input, &mut replies));
+            let stopped = loop {
+                tokio::select! {
+                    biased;
+                    _ = &mut shutdown_fut => break Ok(None),
+                    result = &mut forward_fut => break result.and(Err(RpcError::Closed)),
+                    result = &mut serve_fut => break result.map(Some),
+                    outcome = poll_inline_refresh(&mut refresh), if refresh.is_some() => {
+                        refresh = None;
+                        if outcome == RefreshOutcome::TimedOut
+                            && diag_tx
+                                .try_send(Output::Diagnostic(CATALOG_REFRESH_TIMEOUT_MESSAGE.to_owned()))
+                                .is_err()
+                        {
+                            timeout_unreported = true;
+                        }
+                    }
+                }
+            };
+            (stopped, timeout_unreported)
         };
+        drop(refresh);
+        drop(diag_tx);
+        if timeout_unreported {
+            report(CATALOG_REFRESH_TIMEOUT_MESSAGE);
+        }
         self.refresh = None;
         forward.events.close();
         let failed = self.stop.take().is_none();
@@ -453,31 +479,62 @@ fn report_history_failure(session: &AgentSession, report: &mut impl FnMut(&str))
 
 /// Whether RPC startup may refresh dynamic provider catalogs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CatalogRefresh {
+pub enum CatalogStartup {
     /// Use the host's local registry only.
-    Offline,
-    /// Refresh in the background with pi's 15-second budget.
-    Background,
+    RestoreOnly,
+    /// Refresh inline inside the RPC loop with pi's 15-second budget.
+    Refresh,
 }
 
-fn refresh_catalog(
-    session: &AgentSession,
-    handle: &tokio::runtime::Handle,
-) -> (tokio_util::sync::DropGuard, tokio::task::JoinHandle<()>) {
+const CATALOG_REFRESH_TIMEOUT_MESSAGE: &str = "Model catalog refresh timed out";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RefreshOutcome {
+    Done,
+    TimedOut,
+    Cancelled,
+}
+
+struct InlineRefresh {
+    token: CancellationToken,
+    future: BoxFuture<'static, ModelsRefreshResult>,
+    deadline: std::pin::Pin<Box<tokio::time::Sleep>>,
+}
+
+fn start_inline_refresh(session: &AgentSession) -> (tokio_util::sync::DropGuard, InlineRefresh) {
     let models = Arc::clone(session.models());
     let token = CancellationToken::new();
     let cancel = token.clone().drop_guard();
-    let task = handle.spawn(async move {
+    let refresh_token = token.clone();
+    let future = Box::pin(async move {
         let mut options = ModelsRefreshOptions::default();
-        options.signal = Some(token.clone());
-        // pi 1.10 main.ts:854-861. Per-provider failure keeps the local
-        // catalog; Models also cancels superseded provider generations.
-        tokio::select! {
-            _ = models.refresh(options) => {}
-            () = tokio::time::sleep(std::time::Duration::from_secs(15)) => token.cancel(),
-        }
+        options.signal = Some(refresh_token);
+        models.refresh(options).await
     });
-    (cancel, task)
+    let deadline = Box::pin(tokio::time::sleep(std::time::Duration::from_secs(15)));
+    (
+        cancel,
+        InlineRefresh {
+            token,
+            future,
+            deadline,
+        },
+    )
+}
+
+async fn poll_inline_refresh(refresh: &mut Option<InlineRefresh>) -> RefreshOutcome {
+    let Some(state) = refresh.as_mut() else {
+        return std::future::pending().await;
+    };
+    tokio::select! {
+        biased;
+        () = state.token.cancelled() => RefreshOutcome::Cancelled,
+        _ = &mut state.future => RefreshOutcome::Done,
+        () = &mut state.deadline => {
+            state.token.cancel();
+            RefreshOutcome::TimedOut
+        }
+    }
 }
 
 /// The live part of a prepared host result: outcomes that produce output
@@ -487,14 +544,14 @@ enum Service {
     /// A complete listing, including its final newline.
     Listing(String),
     /// A live session, ready to accept requests.
-    Session(AgentSessionRuntime, CatalogRefresh),
+    Session(AgentSessionRuntime, CatalogStartup),
 }
 
 /// A prepared host result. Only a session transfers disposal to the RPC loop.
 #[derive(Debug)]
 pub enum Startup {
     /// A live session, ready to accept requests.
-    Session(AgentSessionRuntime, CatalogRefresh),
+    Session(AgentSessionRuntime, CatalogStartup),
     /// Startup failed and the caller already reported the diagnostic.
     Failure,
     /// A complete listing, including its final newline.
@@ -594,8 +651,8 @@ pub async fn run_rpc_mode(
                 None
             }
             Service::Session(runtime, refresh) => {
-                let (cancel, task) = (refresh == CatalogRefresh::Background)
-                    .then(|| refresh_catalog(runtime.session(), &handle))
+                let (cancel, inline_refresh) = (refresh == CatalogStartup::Refresh)
+                    .then(|| start_inline_refresh(runtime.session()))
                     .unzip();
                 let mut live = Dispatcher {
                     session: Arc::clone(runtime.session()),
@@ -607,7 +664,13 @@ pub async fn run_rpc_mode(
                     reserved: HashSet::new(),
                 };
                 let stopped = live
-                    .drive(&mut input, &mut writer, &mut shutdown, &mut report)
+                    .drive(
+                        &mut input,
+                        &mut writer,
+                        &mut shutdown,
+                        inline_refresh,
+                        &mut report,
+                    )
                     .await;
                 // EOF already drained queries. After a signal or pipe failure
                 // no reply can be delivered; don't wait on credential probes.
@@ -615,9 +678,6 @@ pub async fn run_rpc_mode(
                 // A shell still owns its cancellation, recording and token cleanup.
                 let settled = live.settle().await;
                 live.owner.dispose().await?;
-                if let Some(task) = task {
-                    task.await.map_err(|_| RpcError::Refresh)?;
-                }
                 report_history_failure(&live.session, &mut report);
                 stopped.and_then(|code| settled.map(|()| code)).transpose()
             }
@@ -760,7 +820,7 @@ mod tests {
             // pre-existing signal only exists because the inspected stream
             // already yielded it, and every yield runs executor.kill_all.
             let signaled_session = serve(
-                Startup::Session(agent_runtime, CatalogRefresh::Offline),
+                Startup::Session(agent_runtime, CatalogStartup::RestoreOnly),
                 futures::stream::iter([ShutdownSignal::Hup]),
                 Arc::clone(&executor),
             )

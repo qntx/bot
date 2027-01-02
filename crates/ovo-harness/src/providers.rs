@@ -19,7 +19,7 @@ use ovo_ai::auth::env::{Env, OverlayEnv};
 use ovo_ai::auth::resolve::{ApiKeyAuth, ApiKeyResolveInput};
 use ovo_ai::auth::types::{ApiKeyCredential, AuthResult, ModelAuth};
 use ovo_ai::provider::{
-    ApiDispatch, ChatApi, Provider, ProviderAuth, ProviderSpec, RefreshModels,
+    ApiDispatch, ChatApi, Provider, ProviderAuth, ProviderSpec, RefreshModels, RefreshModelsAuth,
     RefreshModelsContext, create_provider,
 };
 use ovo_config::models::ProviderConfig;
@@ -130,6 +130,54 @@ impl ovo_ai::models::ModelsStore for FileModelsStore {
                 .await
                 .map_err(|error| Self::join_error(&error))?
                 .map_err(|error| Self::store_error(provider_id, "delete", &error))
+        })
+    }
+
+    fn read_all<'a>(
+        &'a self,
+        signal: Option<&'a CancellationToken>,
+    ) -> ovo_ai::provider::BoxFuture<
+        'a,
+        Result<
+            Option<std::collections::HashMap<String, ovo_ai::types::model::ModelsStoreEntry>>,
+            ovo_ai::models_error::ModelsError,
+        >,
+    > {
+        Box::pin(async move {
+            let store = Arc::clone(&self.store);
+            let cancelled = cancellation_check(signal.cloned());
+            let entries = tokio::task::spawn_blocking(move || store.read_all(cancelled))
+                .await
+                .map_err(|error| Self::join_error(&error))?
+                .map_err(|error| {
+                    ovo_ai::models_error::ModelsError::new(
+                        ovo_ai::models_error::ModelsErrorCode::ModelSource,
+                        error.to_string(),
+                    )
+                })?;
+            Ok(Some(entries.into_iter().collect()))
+        })
+    }
+
+    fn revalidate<'a>(
+        &'a self,
+        provider_id: &'a str,
+        expected: Option<&'a ovo_ai::types::model::ModelsStoreEntry>,
+        entry: &'a ovo_ai::types::model::ModelsStoreEntry,
+        signal: Option<&'a CancellationToken>,
+    ) -> ovo_ai::provider::BoxFuture<'a, Result<bool, ovo_ai::models_error::ModelsError>> {
+        Box::pin(async move {
+            let store = Arc::clone(&self.store);
+            let provider = provider_id.to_owned();
+            let expected = expected.cloned();
+            let entry = entry.clone();
+            let cancelled = cancellation_check(signal.cloned());
+            tokio::task::spawn_blocking(move || {
+                store.revalidate(&provider, expected.as_ref(), &entry, cancelled)
+            })
+            .await
+            .map_err(|error| Self::join_error(&error))?
+            .map_err(|error| Self::store_error(provider_id, "write", &error))
         })
     }
 }
@@ -475,6 +523,10 @@ impl Provider for AuthComposedProvider {
         self.base.refresh_models()
     }
 
+    fn refresh_models_auth(&self) -> RefreshModelsAuth {
+        self.base.refresh_models_auth()
+    }
+
     fn filter_models(
         &self,
         models: &[ovo_ai::types::model::Model],
@@ -720,6 +772,10 @@ impl Provider for ModelsConfigProvider {
         } else {
             None
         }
+    }
+
+    fn refresh_models_auth(&self) -> RefreshModelsAuth {
+        self.base.refresh_models_auth()
     }
 
     fn filter_models(

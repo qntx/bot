@@ -164,8 +164,18 @@ pub(crate) fn codex_retry_after_delay_ms(
         .map(|date| (date - now_ms).max(0.0))
 }
 
+/// Parse an RFC 1123 HTTP-date (`day, DD mon YYYY HH:MM:SS GMT`) to epoch ms.
+#[cfg(feature = "http")]
+pub(crate) fn parse_http_date_ms(header: &str) -> Option<i64> {
+    httpdate_ms_with(header, str::eq_ignore_ascii_case)
+}
+
 /// RFC 1123 `day, DD mon YYYY HH:MM:SS GMT`.
 fn httpdate_ms(header: &str, month_matches: fn(&str, &str) -> bool) -> Option<f64> {
+    httpdate_ms_with(header, month_matches).map(|ms| ms as f64)
+}
+
+fn httpdate_ms_with(header: &str, month_matches: fn(&str, &str) -> bool) -> Option<i64> {
     let after_comma = header.split_once(',')?.1;
     let mut parts = after_comma.split_whitespace();
     let field = |text: &str, width: std::ops::RangeInclusive<usize>| {
@@ -199,7 +209,7 @@ fn httpdate_ms(header: &str, month_matches: fn(&str, &str) -> bool) -> Option<f6
         return None;
     }
     let days = crate::text::js_days_from_civil(year, month, day);
-    Some((days * 86_400_000 + hour * 3_600_000 + minute * 60_000 + second * 1_000) as f64)
+    Some(days * 86_400_000 + hour * 3_600_000 + minute * 60_000 + second * 1_000)
 }
 
 /// Exponential backoff with jitter:

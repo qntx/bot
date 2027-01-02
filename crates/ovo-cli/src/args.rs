@@ -186,15 +186,7 @@ const BUILTIN_LONG_FLAGS: [&str; 42] = [
 const VALID_THINKING_LEVELS: [&str; 7] =
     ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
-const SUBCOMMANDS: [&str; 7] = [
-    "install",
-    "remove",
-    "uninstall",
-    "update",
-    "list",
-    "config",
-    "auth",
-];
+const SUBCOMMANDS: [&str; 6] = ["install", "remove", "uninstall", "list", "config", "auth"];
 
 fn thinking_level(level: &str) -> Option<ModelThinkingLevel> {
     match level {
