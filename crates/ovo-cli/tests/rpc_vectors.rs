@@ -460,13 +460,35 @@ mod tests {
         assert!(!target.exists());
     }
 
+    async fn assert_fork_lifecycle(observer: &mut ovo_ext::Observer) {
+        use futures::FutureExt as _;
+        use ovo_ext::{ObserveItem, ObservedEvent, SessionShutdownReason};
+
+        assert_eq!(
+            observer.next().await,
+            Some(ObserveItem::Event(ObservedEvent::SessionShutdown(
+                SessionShutdownReason::Fork
+            )))
+        );
+        assert!(matches!(
+            observer.next().await,
+            Some(ObserveItem::Event(ObservedEvent::SessionStart(
+                ovo_ext::SessionStartReason::Fork
+            )))
+        ));
+        assert!(matches!(
+            observer.next().await,
+            Some(ObserveItem::Event(ObservedEvent::ResourcesDiscover(_)))
+        ));
+        assert!(observer.next().now_or_never().is_none());
+    }
+
     /// parity: EXT-EVENTS
     #[tokio::test]
     async fn extension_gate_clone() {
         use std::sync::atomic::{AtomicBool, Ordering};
 
         use futures::FutureExt as _;
-        use ovo_ext::{ObserveItem, ObservedEvent, SessionShutdownReason};
 
         let dir = tempfile::tempdir().expect("temp");
         let file = dir.path().join("history.jsonl");
@@ -512,27 +534,24 @@ mod tests {
             check_vetoes(&mut client, &mut rx, &mut observer, &target).await;
             assert_eq!(std::fs::read_to_string(file).expect("history"), history);
             veto.store(false, Ordering::SeqCst);
+            request(&mut client, json!({"type":"clone","id":"ok"})).await;
+            assert_eq!(
+                record(&mut rx).await,
+                json!({"type":"response","command":"clone","id":"ok","success":true,"data":{"cancelled":false}})
+            );
+            assert_fork_lifecycle(&mut observer).await;
             request(&mut client, json!({"type":"fork","entryId":"first"})).await;
             assert_eq!(
                 record(&mut rx).await,
                 json!({"type":"response","command":"fork","success":true,"data":{"cancelled":false,"text":"root"}})
             );
+            assert_fork_lifecycle(&mut observer).await;
+            // After forking before "first", the new session is unsaved.
+            request(&mut client, json!({"type":"clone","id":"unsaved"})).await;
             assert_eq!(
-                observer.next().await,
-                Some(ObserveItem::Event(ObservedEvent::SessionShutdown(
-                    SessionShutdownReason::Fork
-                )))
+                record(&mut rx).await,
+                json!({"type":"response","command":"clone","id":"unsaved","success":false,"error":"This session has not been saved yet. Send a message before cloning or forking it."})
             );
-            assert!(matches!(
-                observer.next().await,
-                Some(ObserveItem::Event(ObservedEvent::SessionStart(
-                    ovo_ext::SessionStartReason::Fork
-                )))
-            ));
-            assert!(matches!(
-                observer.next().await,
-                Some(ObserveItem::Event(ObservedEvent::ResourcesDiscover(_)))
-            ));
             assert!(observer.next().now_or_never().is_none());
             drop(client);
             assert!(rx.recv().await.is_none());
