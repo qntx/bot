@@ -401,7 +401,7 @@
             continue;
           }
           const parentId = typeof entry.parentId === "string" ? entry.parentId : null;
-          if (parentId && byId.has(parentId)) {
+          if (parentId && parentId !== entry.id && byId.has(parentId)) {
             let list = childrenMap.get(parentId);
             if (!list) {
               list = [];
@@ -735,44 +735,67 @@
           }
           container.replaceChildren();
           const branchIds = new Set(branchEntries(activeLeafId).map((entry) => entry.id));
+          const visited = new Set();
+          const expandedIds = new Set();
           let shown = 0;
 
-          const visit = (entry, depth) => {
-            if (matchesFilter(entry) && matchesSearch(entry)) {
-              shown += 1;
-              const btn = document.createElement("button");
-              btn.type = "button";
-              btn.className = "tree-node";
-              btn.dataset.entryId = entry.id;
-              btn.style.paddingLeft = String(0.5 + Math.min(depth, 8) * 0.75) + "rem";
-              if (entry.id === activeLeafId) {
-                btn.classList.add("active");
-              }
-              if (branchIds.has(entry.id)) {
-                btn.classList.add("on-branch");
-              }
-              const label = labelsByTarget.get(entry.id);
-              if (label) {
-                btn.appendChild(el("span", "tree-node-label", "[" + label + "]"));
-              }
-              const text = document.createTextNode(entrySummary(entry).slice(0, 120));
-              btn.appendChild(text);
-              btn.addEventListener("click", () => {
-                activeLeafId = entry.id;
-                renderTree();
-                renderMessages();
-                setSidebarOpen(false);
-              });
-              container.appendChild(btn);
+          const drain = (seedEntries) => {
+            const stack = [];
+            for (let i = seedEntries.length - 1; i >= 0; i -= 1) {
+              stack.push({ entry: seedEntries[i], depth: 0 });
             }
-            const kids = childrenMap.get(entry.id) || [];
-            for (const kid of kids) {
-              visit(kid, depth + 1);
+            while (stack.length > 0) {
+              const frame = stack.pop();
+              const entry = frame.entry;
+              const depth = frame.depth;
+              if (!entry || visited.has(entry)) {
+                continue;
+              }
+              visited.add(entry);
+              if (matchesFilter(entry) && matchesSearch(entry)) {
+                shown += 1;
+                const btn = document.createElement("button");
+                btn.type = "button";
+                btn.className = "tree-node";
+                btn.dataset.entryId = entry.id;
+                btn.style.paddingLeft = String(0.5 + Math.min(depth, 8) * 0.75) + "rem";
+                if (entry.id === activeLeafId) {
+                  btn.classList.add("active");
+                }
+                if (branchIds.has(entry.id)) {
+                  btn.classList.add("on-branch");
+                }
+                const label = labelsByTarget.get(entry.id);
+                if (label) {
+                  btn.appendChild(el("span", "tree-node-label", "[" + label + "]"));
+                }
+                const text = document.createTextNode(entrySummary(entry).slice(0, 120));
+                btn.appendChild(text);
+                btn.addEventListener("click", () => {
+                  activeLeafId = entry.id;
+                  renderTree();
+                  renderMessages();
+                  setSidebarOpen(false);
+                });
+                container.appendChild(btn);
+              }
+              if (!expandedIds.has(entry.id)) {
+                expandedIds.add(entry.id);
+                const kids = childrenMap.get(entry.id) || [];
+                for (let i = kids.length - 1; i >= 0; i -= 1) {
+                  if (!visited.has(kids[i])) {
+                    stack.push({ entry: kids[i], depth: depth + 1 });
+                  }
+                }
+              }
             }
           };
 
-          for (const root of roots) {
-            visit(root, 0);
+          drain(roots);
+          for (const entry of entries) {
+            if (entry && typeof entry.id === "string" && !visited.has(entry)) {
+              drain([entry]);
+            }
           }
           if (status) {
             status.textContent = String(shown) + " / " + String(entries.length) + " entries";

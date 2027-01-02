@@ -607,3 +607,49 @@ async fn live_export_follows_input_symlinks_and_guards_dangling_or_nonregular() 
     );
     assert!(!fifo_out.exists());
 }
+
+#[test]
+fn file_export_handles_deep_chain_and_duplicate_id_cycle() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cwd = dir.path();
+
+    let deep_path = cwd.join("deep.jsonl");
+    let mut deep_jsonl = format!(
+        "{{\"type\":\"session\",\"version\":3,\"id\":\"deep-1\",\"cwd\":\"{}\"}}\n",
+        cwd.display()
+    );
+    for i in 0_usize..12_000 {
+        let parent = if i == 0 {
+            "null".to_owned()
+        } else {
+            format!("\"e{}\"", i - 1)
+        };
+        deep_jsonl.push_str(&format!(
+            "{{\"type\":\"message\",\"id\":\"e{i}\",\"parentId\":{parent},\"timestamp\":\"2026-01-01T00:00:00.000Z\",\"message\":{{\"role\":\"user\",\"content\":\"m{i}\",\"timestamp\":1}}}}\n"
+        ));
+    }
+    fs::write(&deep_path, deep_jsonl).expect("write deep session");
+    let deep_out = cwd.join("deep.html");
+    export_from_file(&deep_path, Some(&deep_out), cwd).expect("export deep session");
+    let deep_snap = extract_session_data(&fs::read_to_string(&deep_out).expect("read deep html"));
+    assert_eq!(deep_snap["entries"].as_array().expect("entries").len(), 12_000);
+
+    let cycle_path = cwd.join("cycle.jsonl");
+    let cycle_jsonl = [
+        format!(
+            "{{\"type\":\"session\",\"version\":3,\"id\":\"cycle-1\",\"cwd\":\"{}\"}}",
+            cwd.display()
+        ),
+        "{\"type\":\"message\",\"id\":\"e0\",\"parentId\":null,\"timestamp\":\"2026-01-01T00:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"root\",\"timestamp\":1}}".to_owned(),
+        "{\"type\":\"message\",\"id\":\"e1\",\"parentId\":\"e0\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"first\",\"timestamp\":2}}".to_owned(),
+        "{\"type\":\"message\",\"id\":\"e2\",\"parentId\":\"e1\",\"timestamp\":\"2026-01-01T00:00:02.000Z\",\"message\":{\"role\":\"user\",\"content\":\"child\",\"timestamp\":3}}".to_owned(),
+        "{\"type\":\"message\",\"id\":\"e1\",\"parentId\":\"e2\",\"timestamp\":\"2026-01-01T00:00:03.000Z\",\"message\":{\"role\":\"user\",\"content\":\"dup\",\"timestamp\":4}}".to_owned(),
+    ]
+    .join("\n")
+        + "\n";
+    fs::write(&cycle_path, cycle_jsonl).expect("write cycle session");
+    let cycle_out = cwd.join("cycle.html");
+    export_from_file(&cycle_path, Some(&cycle_out), cwd).expect("export cycle session");
+    let cycle_snap = extract_session_data(&fs::read_to_string(&cycle_out).expect("read cycle html"));
+    assert_eq!(cycle_snap["entries"].as_array().expect("entries").len(), 4);
+}
