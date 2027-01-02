@@ -116,8 +116,11 @@ the same documentation lives at the source of each public surface:
   `DeferredRequest`; [`src/types/deferred.rs`](src/types/deferred.rs) defines
   the durable handle; [`src/models/dispatch.rs`](src/models/dispatch.rs)
   implements `Models::stream_deferred`, `fetch_deferred` and
-  `cancel_deferred`. [`src/provider.rs`](src/provider.rs) is the extension
-  point for providers and chat APIs.
+  `cancel_deferred`. With `http`,
+  [`src/agent_proxy.rs`](src/agent_proxy.rs) provides `stream_proxy` and
+  `ProxyStreamOptions` for bearer-authenticated proxy streams over
+  `<proxyUrl>/api/stream`. [`src/provider.rs`](src/provider.rs) is the
+  extension point for providers and chat APIs.
 
 Live smoke-test setup is with the tests in
 [`tests/e2e/main.rs`](tests/e2e/main.rs).

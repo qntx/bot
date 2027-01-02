@@ -3221,6 +3221,9 @@ dependencies = [
  "thiserror 2.0.27",
  "tokio",
  "tokio-util",
+ "url",
+ "uuid",
+ "winapi-util",
  "wiremock",
 ]
 

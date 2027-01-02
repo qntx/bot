@@ -100,6 +100,49 @@ pub fn cloudflare_ai_gateway(http: &Arc<HttpClient>) -> Result<SpecProvider, Mod
     )
 }
 
+async fn login_cloudflare(
+    kind: CloudflareKind,
+    interaction: Arc<dyn crate::auth::types::AuthInteraction>,
+) -> Result<ApiKeyCredential, ModelsError> {
+    use crate::auth::types::{AuthPrompt, AuthPromptKind};
+    let key = interaction
+        .prompt(AuthPrompt {
+            kind: AuthPromptKind::Secret {
+                message: String::from("Enter Cloudflare API key"),
+                placeholder: None,
+            },
+            signal: None,
+        })
+        .await?;
+    let account_id = interaction
+        .prompt(AuthPrompt {
+            kind: AuthPromptKind::Text {
+                message: String::from("Enter Cloudflare account ID"),
+                placeholder: None,
+            },
+            signal: None,
+        })
+        .await?;
+    let mut env = Map::new();
+    env.insert(String::from(CLOUDFLARE_ACCOUNT_ID), Value::from(account_id));
+    if matches!(kind, CloudflareKind::AiGateway) {
+        let gateway_id = interaction
+            .prompt(AuthPrompt {
+                kind: AuthPromptKind::Text {
+                    message: String::from("Enter Cloudflare AI Gateway ID"),
+                    placeholder: None,
+                },
+                signal: None,
+            })
+            .await?;
+        env.insert(String::from(CLOUDFLARE_GATEWAY_ID), Value::from(gateway_id));
+    }
+    Ok(ApiKeyCredential {
+        key: Some(secrecy::SecretString::from(key)),
+        env: Some(env),
+    })
+}
+
 fn cloudflare_auth(kind: CloudflareKind) -> ApiKeyAuth {
     ApiKeyAuth::custom(
         "Cloudflare API key",
@@ -107,6 +150,9 @@ fn cloudflare_auth(kind: CloudflareKind) -> ApiKeyAuth {
             Box::pin(async move { Ok(resolve_cloudflare_auth(kind, input.credential, input.env)) })
         }),
     )
+    .with_login(Arc::new(move |interaction| {
+        Box::pin(login_cloudflare(kind, interaction))
+    }))
 }
 
 /// `resolveValue`: each field prefers a present credential value, even an

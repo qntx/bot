@@ -23,4 +23,4 @@ pub use ovo_ext::Mode;
 pub use paths::{custom_session_dir, home_dir, package_dir, resolve_agent_dir};
 pub use sessions::{ResolvedSession, resolve_session_arg};
 pub use settings::{StartupSettings, load_startup_settings};
-pub use start::{refresh_model_catalogs, start};
+pub use start::{AuthModels, AuthPurpose, build_auth_models, refresh_model_catalogs, start};

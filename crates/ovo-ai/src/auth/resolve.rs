@@ -440,7 +440,49 @@ impl std::fmt::Debug for ApiKeyAuth {
     }
 }
 
+async fn prompt_secret_key(
+    prompt_message: String,
+    interaction: Arc<dyn crate::auth::types::AuthInteraction>,
+) -> Result<ApiKeyCredential, ModelsError> {
+    let signal = interaction.signal();
+    if signal.is_cancelled() {
+        return Err(ModelsError::new(
+            ModelsErrorCode::Auth,
+            "This operation was aborted",
+        ));
+    }
+    let key = interaction
+        .prompt(crate::auth::types::AuthPrompt {
+            kind: crate::auth::types::AuthPromptKind::Secret {
+                message: prompt_message,
+                placeholder: None,
+            },
+            signal: None,
+        })
+        .await?;
+    if signal.is_cancelled() {
+        return Err(ModelsError::new(
+            ModelsErrorCode::Auth,
+            "This operation was aborted",
+        ));
+    }
+    Ok(ApiKeyCredential {
+        key: Some(secrecy::SecretString::from(key)),
+        env: None,
+    })
+}
+
 impl ApiKeyAuth {
+    /// Standard interactive secret-key prompt used by `envApiKeyAuth`,
+    /// Anthropic's API-key login, and custom `models.json` providers.
+    #[must_use]
+    pub fn secret_key_login(name: &str) -> ApiKeyLogin {
+        let prompt_message = format!("Enter {name}");
+        Arc::new(move |interaction| {
+            Box::pin(prompt_secret_key(prompt_message.clone(), interaction))
+        })
+    }
+
     /// `envApiKeyAuth(name, envVars)` — resolve the stored key or first set
     /// variable synchronously when the resolver is called.
     #[must_use]
@@ -449,7 +491,7 @@ impl ApiKeyAuth {
         Self {
             name: name.to_owned(),
             check: None,
-            login: None,
+            login: Some(Self::secret_key_login(name)),
             resolve: Arc::new(move |input| {
                 let result = resolve_api_key_names(
                     vars.iter().map(String::as_str),
